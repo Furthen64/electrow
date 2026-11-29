@@ -35,18 +35,23 @@ export class Editor {
     this.onOpen = onOpen || (() => {});
     this.onNew = onNew || (() => {});
     this.selected = null;
+    this.selection = [];
     this.busy = false;
     this.registry = null;
     this.view.registry = this.registry;
 
     view.setDocument(document);
-    view.callbacks.onSelect = (id) => {
-      this.selected = id;
-      this.onStatus(id ? `Selected ${id}` : "Nothing selected");
+    view.callbacks.onSelect = ({ anchor, ids } = {}) => {
+      this.selection = Array.isArray(ids) ? [...ids] : [];
+      this.selected = anchor || null;
+      this.view.selected = this.selected;
+      const count = this.selection.length;
+      this.onStatus(count ? `Selected ${anchor || count + " element(s)"}${count > 1 ? ` (${count} selected)` : ""}` : "Nothing selected");
       this.refreshPropertiesPanel();
     };
-    view.callbacks.onMove = (id, dx, dy) => {
-      this.document.move(id, dx, dy);
+    view.callbacks.onMove = (ids, dx, dy) => {
+      const idList = Array.isArray(ids) ? ids : [ids];
+      this.document.moveSelection(idList, dx, dy);
       this.sync();
     };
     view.callbacks.onWire = (start, end) => {
@@ -83,9 +88,13 @@ export class Editor {
       this.refreshPropertiesPanel();
     };
     view.callbacks.onDoubleClick = (id) => {
-      this.selected = id;
-      this.view.selected = id;
-      if (id) this.openProperties();
+      if (id) {
+        this.selection = [id];
+        this.selected = id;
+        this.view.selected = id;
+        this.view.selection = new Set([id]);
+        this.openProperties();
+      }
     };
     view.callbacks.onContextMenu = (clientX, clientY, world, hit) => this.showContextMenu(clientX, clientY, world, hit);
 
@@ -160,7 +169,11 @@ export class Editor {
         this.onOpen(); event.preventDefault();
       } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "n") {
         this.onNew(); event.preventDefault();
-      } else if (event.key === "Delete" || event.key === "Backspace") {
+      } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
+      this.selectAll(); event.preventDefault();
+    } else if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "d") {
+      this.duplicateSelection(); event.preventDefault();
+    } else if (event.key === "Delete" || event.key === "Backspace") {
         this.deleteSelected(); event.preventDefault();
       } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
         if (event.shiftKey) this.redo(); else this.undo(); event.preventDefault();
@@ -193,13 +206,38 @@ export class Editor {
   }
 
   deleteSelected() {
-    if (!this.selected) return;
-    const id = this.selected;
-    this.document.remove(id);
+    const ids = this.selection.filter((id) => this.document.find(id));
+    if (!ids.length) return;
+    this.document.removeSelection(ids);
     this.selected = null;
+    this.selection = [];
     this.view.selected = null;
+    this.view.selection = new Set();
     this.sync();
-    this.status(`Deleted ${id}`);
+    this.status(ids.length === 1 ? `Deleted ${ids[0]}` : `Deleted ${ids.length} elements`);
+    this.refreshPropertiesPanel();
+  }
+
+  selectAll() {
+    this.selection = this.document.elements.map((element) => element.id);
+    this.selected = this.selection[0] || null;
+    this.view.selected = this.selected;
+    this.view.selection = new Set(this.selection);
+    this.status(this.selection.length ? `Selected ${this.selection.length} elements` : "Nothing selected");
+    this.refreshPropertiesPanel();
+  }
+
+  async duplicateSelection() {
+    const ids = this.selection.filter((id) => this.document.find(id));
+    if (!ids.length) return;
+    const newIds = this.document.duplicateSelection(ids);
+    if (!newIds.length) return;
+    this.selection = [...newIds];
+    this.selected = newIds[0];
+    this.view.selected = this.selected;
+    this.view.selection = new Set(this.selection);
+    this.sync();
+    this.status(`Duplicated ${newIds.length} element${newIds.length === 1 ? "" : "s"}`);
     this.refreshPropertiesPanel();
   }
 
@@ -575,7 +613,9 @@ export class Editor {
     const element = hit || (this.selected ? this.document.find(this.selected) : null);
     if (element) {
       this.selected = element.id;
+      this.selection = [element.id];
       this.view.selected = element.id;
+      this.view.selection = new Set([element.id]);
       this.refreshPropertiesPanel();
     }
     menu.replaceChildren();

@@ -135,6 +135,25 @@ function clone(elements) {
   return JSON.parse(JSON.stringify(elements));
 }
 
+export function elementBox(element) {
+  const points = terminalPoints(element);
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const point of points) {
+    minX = Math.min(minX, point.x);
+    maxX = Math.max(maxX, point.x);
+    minY = Math.min(minY, point.y);
+    maxY = Math.max(maxY, point.y);
+  }
+  if (element.kind === "ground") {
+    minX -= 18; maxX += 18; minY -= 4; maxY += 26;
+  }
+  const pad = 8;
+  return { minX: minX - pad, minY: minY - pad, maxX: maxX + pad, maxY: maxY + pad };
+}
+
 function geometryOf(element) {
   return { x1: element.x, y1: element.y, x2: element.x2, y2: element.y2 };
 }
@@ -146,6 +165,7 @@ export class CircuitDocument {
     this.undoStack = [];
     this.redoStack = [];
     this.nextId = 1;
+    this.nextNodeId = 1;
   }
 
   find(id) {
@@ -219,6 +239,59 @@ export class CircuitDocument {
       const index = elements.findIndex((element) => element.id === id);
       elements.splice(index, 1);
     });
+  }
+
+  moveSelection(ids, dx, dy) {
+    const idSet = new Set(ids);
+    if (!this.elements.some((element) => idSet.has(element.id))) return;
+    this.commit((elements) => {
+      for (const element of elements) {
+        if (!idSet.has(element.id)) continue;
+        element.x = snap(element.x + dx);
+        element.y = snap(element.y + dy);
+        element.x2 = snap(element.x2 + dx);
+        element.y2 = snap(element.y2 + dy);
+      }
+    });
+  }
+
+  removeSelection(ids) {
+    const idSet = new Set(ids);
+    if (!this.elements.some((element) => idSet.has(element.id))) return false;
+    this.commit((elements) => {
+      for (let index = elements.length - 1; index >= 0; index -= 1) {
+        if (idSet.has(elements[index].id)) elements.splice(index, 1);
+      }
+    });
+    return true;
+  }
+
+  duplicateSelection(ids, dx = GRID * 3, dy = GRID * 3) {
+    const sources = ids.map((id) => this.find(id)).filter(Boolean);
+    if (!sources.length) return [];
+    const nodeMap = new Map();
+    const newIds = [];
+    this.commit((elements) => {
+      for (const element of sources) {
+        const newId = `d${this.nextId++}`;
+        const freshNodes = element.nodes.map((node) => {
+          if (!nodeMap.has(node)) nodeMap.set(node, `n${this.nextNodeId++}`);
+          return nodeMap.get(node);
+        });
+        newIds.push(newId);
+        elements.push({
+          id: newId,
+          kind: element.kind,
+          x: snap(element.x + dx),
+          y: snap(element.y + dy),
+          x2: snap(element.x2 + dx),
+          y2: snap(element.y2 + dy),
+          nodes: freshNodes,
+          params: { ...element.params },
+        });
+      }
+    });
+    return newIds;
   }
 
   setParam(id, key, value) {

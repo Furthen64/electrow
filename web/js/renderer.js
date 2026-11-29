@@ -1,4 +1,4 @@
-import { GRID, snap, nodeId, terminalPoints } from "./circuit.js";
+import { GRID, snap, nodeId, terminalPoints, elementBox } from "./circuit.js";
 import { drawSymbol, hitTest, COLORS } from "./symbols.js";
 
 export class SchematicView {
@@ -12,6 +12,9 @@ export class SchematicView {
     this.camera = { x: 200, y: 160 };
     this.zoom = 1;
     this.selected = null;
+    this.selection = new Set();
+    this.anchor = null;
+    this.box = null;
     this.hover = null;
     this.pointer = null;
     this.wireStart = null;
@@ -120,17 +123,33 @@ export class SchematicView {
       return;
     }
     const hit = this.findHit(world);
-    this.selected = hit ? hit.id : null;
-    this.callbacks.onSelect?.(this.selected);
+    const modifier = event.shiftKey || event.ctrlKey || event.metaKey;
     if (hit) {
-      this.pointer = {
-        mode: "drag",
-        id: hit.id,
-        start: world,
-        original: { x: hit.x, y: hit.y, x2: hit.x2, y2: hit.y2 },
-      };
-      this.preview = { id: hit.id, dx: 0, dy: 0 };
+      this.anchor = hit.id;
+      if (modifier) {
+        if (this.selection.has(hit.id)) this.selection.delete(hit.id);
+        else this.selection.add(hit.id);
+      } else if (!this.selection.has(hit.id)) {
+        this.selection = new Set([hit.id]);
+      }
+      this.selected = this.anchor;
+      this.callbacks.onSelect?.({ anchor: this.anchor, ids: [...this.selection] });
+      if (this.selection.has(hit.id)) {
+        this.pointer = {
+          mode: "drag",
+          ids: [...this.selection],
+          start: world,
+        };
+        this.preview = { ids: [...this.selection], dx: 0, dy: 0 };
+      }
+      return;
     }
+    if (!modifier) this.selection = new Set();
+    this.anchor = null;
+    this.selected = null;
+    this.callbacks.onSelect?.({ anchor: null, ids: [...this.selection] });
+    this.pointer = { mode: "box", start: world, modifier };
+    this.preview = null;
   }
 
   onMove(event) {
@@ -143,9 +162,16 @@ export class SchematicView {
       this.camera.y = this.pointer.camera.y - (event.clientY - this.pointer.y) / this.zoom;
     } else if (this.pointer.mode === "drag") {
       this.preview = {
-        id: this.pointer.id,
+        ids: this.pointer.ids,
         dx: snap(world.x - this.pointer.start.x),
         dy: snap(world.y - this.pointer.start.y),
+      };
+    } else if (this.pointer.mode === "box") {
+      this.box = {
+        x0: this.pointer.start.x,
+        y0: this.pointer.start.y,
+        x1: world.x,
+        y1: world.y,
       };
     }
   }
@@ -156,10 +182,21 @@ export class SchematicView {
     }
     if (this.pointer?.mode === "drag" && this.preview) {
       const { dx, dy } = this.preview;
-      if (dx || dy) this.callbacks.onMove?.(this.pointer.id, dx, dy);
+      if (dx || dy) this.callbacks.onMove?.(this.pointer.ids, dx, dy);
+    } else if (this.pointer?.mode === "box" && this.box) {
+      const ids = this.elementsInBox(this.box);
+      if (this.pointer.modifier) {
+        this.selection = new Set([...this.selection, ...ids]);
+      } else {
+        this.selection = new Set(ids);
+      }
+      this.anchor = ids.length ? ids[ids.length - 1] : null;
+      this.selected = this.anchor;
+      this.callbacks.onSelect?.({ anchor: this.anchor, ids: [...this.selection] });
     }
     this.pointer = null;
     this.preview = null;
+    this.box = null;
   }
 
   snapToTerminal(world) {
@@ -196,6 +233,22 @@ export class SchematicView {
     const after = this.toWorld(event.clientX, event.clientY);
     this.camera.x += before.x - after.x;
     this.camera.y += before.y - after.y;
+  }
+
+  elementsInBox(box) {
+    const minX = Math.min(box.x0, box.x1);
+    const maxX = Math.max(box.x0, box.x1);
+    const minY = Math.min(box.y0, box.y1);
+    const maxY = Math.max(box.y0, box.y1);
+    if (maxX - minX < 4 && maxY - minY < 4) return [];
+    const ids = [];
+    for (const element of this.document?.elements || []) {
+      const bounds = elementBox(element);
+      if (bounds.maxX >= minX && bounds.minX <= maxX && bounds.maxY >= minY && bounds.minY <= maxY) {
+        ids.push(element.id);
+      }
+    }
+    return ids;
   }
 
   findHit(world) {
@@ -238,12 +291,12 @@ export class SchematicView {
     );
 
     for (const element of this.document.elements) {
-      const preview = this.preview?.id === element.id ? this.preview : null;
+      const preview = this.preview?.ids?.includes(element.id) ? this.preview : null;
       const shifted = preview
         ? { ...element, x: element.x + preview.dx, y: element.y + preview.dy,
             x2: element.x2 + preview.dx, y2: element.y2 + preview.dy }
         : element;
-      drawSymbol(ctx, shifted, { selected: this.selected === element.id });
+      drawSymbol(ctx, shifted, { selected: this.selection.has(element.id) });
       this.drawTerminals(ctx, shifted, voltages);
       this.drawCurrent(ctx, shifted, currents.get(`i:${element.id}`) || 0);
     }
@@ -262,6 +315,20 @@ export class SchematicView {
         params: { ...(this.placement.defaults || {}) },
       };
       this.drawPlacementGhost(ctx, ghost);
+    }
+    if (this.box) {
+      const minX = Math.min(this.box.x0, this.box.x1);
+      const minY = Math.min(this.box.y0, this.box.y1);
+      const width = Math.abs(this.box.x1 - this.box.x0);
+      const height = Math.abs(this.box.y1 - this.box.y0);
+      ctx.save();
+      ctx.strokeStyle = "#4f9dff";
+      ctx.setLineDash([5 / this.zoom, 4 / this.zoom]);
+      ctx.lineWidth = 1.5 / this.zoom;
+      ctx.fillStyle = "rgba(79, 157, 255, 0.12)";
+      ctx.fillRect(minX, minY, width, height);
+      ctx.strokeRect(minX, minY, width, height);
+      ctx.restore();
     }
     if (this.wireStart) {
       const end = this.pointerWorld || this.wireStart;
@@ -410,5 +477,8 @@ export class SchematicView {
     this.camera = { x: 200, y: 160 };
     this.zoom = 1;
     this.selected = null;
+    this.selection = new Set();
+    this.anchor = null;
+    this.box = null;
   }
 }

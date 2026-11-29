@@ -200,6 +200,8 @@ function bindMenus() {
     "undo": () => editor.undo(),
     "redo": () => editor.redo(),
     "delete": () => editor.deleteSelected(),
+    "duplicate": () => editor.duplicateSelection(),
+    "select-all": () => editor.selectAll(),
     "fit": () => document.getElementById("btn-fit").click(),
     "focus-schematic": () => focusField("schematic"),
     "focus-scope": () => focusField("scope"),

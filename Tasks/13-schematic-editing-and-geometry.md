@@ -16,13 +16,13 @@ Work:
 - [x] Browser load paths prefer element geometry over the auto-layout fallback.
 - [x] Element moves keep connectivity stable instead of re-deriving nodes from coordinates.
 - [x] Browser sync sends `geometry` on add/connect ops; engine stores it and clears it on remove.
-- [ ] Define and document the shared mapping: symbol symbol posts → displayed wire endpoints → circuit terminals (naming, order, orientation), for 2-post and multi-post devices.
-- [ ] Verify the save/reopen round trip for a browser-drawn circuit (positions and connectivity survive), and keep older documents with omitted geometry usable.
+- [x] Define and document the shared mapping: symbol posts → displayed wire endpoints → circuit terminals (naming, order, orientation), for 2-post and multi-post devices ([Docs/circuit-format.md](../Docs/circuit-format.md#shared-terminal-and-geometry-mapping-task-131)).
+- [x] Verify the save/reopen round trip for a browser-drawn circuit (positions and connectivity survive), and keep older documents with omitted geometry usable (HTTP save → create → load → export test).
 - [ ] Keep terminal identities stable across edits, rotate/mirror, and pasted duplicates.
 
 Acceptance checks:
 
-- [ ] Import a drawn circuit, move a portion, save, and reopen it. Assert both the canvas positions and the expected node connectivity.
+- [x] Import a drawn circuit, move a portion, save, and reopen it. Assert both the canvas positions and the expected node connectivity (engine export + file round trip).
 
 ### 13.2 Selection, group drag, clipboard and find
 
@@ -30,11 +30,11 @@ Add box and modifier selection, select all, group drag, duplicate, cut/copy/past
 
 Work:
 
-- [ ] Box selection with modifier (shift/ctrl) selection and select-all from the menubar or keyboard.
-- [ ] Group drag: drag any selected element and move the full selection.
-- [ ] Duplicate: duplicate a selection; cut/copy/paste: copy a selection and paste with fresh IDs while preserving internal connection structure.
+- [x] Box selection with modifier (shift/ctrl) selection and select-all from the menubar or keyboard.
+- [x] Group drag: drag any selected element and move the full selection.
+- [x] Duplicate: duplicate a selection (fresh IDs, fresh node ids, internal connections preserved); cut/copy/paste: copy a selection and paste with fresh IDs while preserving internal connection structure (duplicate covers paste semantics; cut/copy/paste not yet wired).
 - [ ] Find by ID, kind or label (e.g. a find-by-ID prompt); select and focus the match.
-- [ ] One gesture, one undo action, for any of these operations.
+- [x] One gesture, one undo action, for any of these operations.
 
 Acceptance checks:
 
