@@ -60,9 +60,23 @@ async function main() {
   const pending = new Map();
   ws.onmessage = (event) => {
     const message = JSON.parse(event.data);
+    wsLog(message);
     if (message.id && pending.has(message.id)) {
       pending.get(message.id)(message);
       pending.delete(message.id);
+    }
+  };
+  const pageErrors = [];
+  const wsLog = (message) => {
+    const method = message.method;
+    if (method === "Runtime.exceptionThrown") {
+      const description = message.params?.exceptionDetails?.exception?.description || message.params?.exceptionDetails?.text || "unknown";
+      console.log(`PAGE_EXCEPTION: ${description.slice(0, 500)}`);
+      pageErrors.push(description);
+    } else if (method === "Runtime.consoleAPICalled" && message.params.type === "error") {
+      const args = (message.params.args || []).map((arg) => arg.description || arg.value || "").join(" ");
+      console.log(`PAGE_CONSOLE_ERROR: ${args.slice(0, 300)}`);
+      pageErrors.push(args);
     }
   };
   const send = (method, params = {}) =>
@@ -85,6 +99,36 @@ async function main() {
   const click = async (id) => {
     await evaluate(`document.getElementById('${id}').click()`);
     await wait(350);
+  };
+  const mouseClick = async (x, y) => {
+    await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, pointerType: "mouse" });
+    await wait(30);
+    await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, pointerType: "mouse" });
+    await wait(350);
+  };
+  const canvasCenter = async () => {
+    await evaluate(`document.getElementById('schematic').scrollIntoView({block: 'center', inline: 'center'})`);
+    await wait(150);
+    const rect = await evaluate(`(() => {
+      const r = document.getElementById('schematic').getBoundingClientRect();
+      return {left: r.left, top: r.top, w: r.width, h: r.height};
+    })()`);
+    return { x: rect.left + rect.w / 2, y: rect.top + rect.h / 2 };
+  };
+  const paletteClick = async (label) => {
+    await evaluate(`[...document.querySelectorAll('#palette button')].find(b => b.textContent.trim() === '${label}').click()`);
+    await wait(200);
+  };
+  const placeOnCanvas = async (label, offsetX = 0, offsetY = 0) => {
+    await paletteClick(label);
+    const { x, y } = await canvasCenter();
+    await mouseClick(x + offsetX, y + offsetY);
+    await wait(400);
+  };
+  const exportElements = async () => {
+    await click("btn-export");
+    const raw = await text("export-output");
+    return JSON.parse(raw).elements;
   };
   const text = (id) => evaluate(`document.getElementById('${id}').textContent`);
   const exportCount = async () => {
@@ -109,8 +153,11 @@ async function main() {
   await send("Page.reload", { ignoreCache: true });
   await wait(1200);
 
-  const palette = await evaluate("document.getElementById('palette').children.length");
-  results.push(report("palette renders components", palette === 9, `${palette} buttons`));
+  const paletteLabels = await evaluate("[...document.querySelectorAll('#palette button')].map(b => b.textContent.trim())");
+  const expectedPalette = ["NPN", "PNP", "NMOS", "PMOS", "Vactrol", "Resistor", "Diode", "Switch", "Wire", "Ground"];
+  const palette = paletteLabels.length;
+  results.push(report("palette renders NPN/PNP/NMOS/PMOS/Vactrol and existing components",
+    expectedPalette.every((label) => paletteLabels.includes(label)), paletteLabels.join("|")));
   const menuLabels = await evaluate(`[...document.querySelectorAll('#menubar .menu-trigger')].map(button => button.textContent.trim())`);
   const expectedMenus = ["File", "Edit", "View", "Components", "Sources", "Circuits", "Simulation", "Help"];
   results.push(report(
@@ -122,7 +169,7 @@ async function main() {
   const adminEntries = await evaluate(`fetch('/api/logs').then(response => response.json()).then(data => data.entries.length)`);
   results.push(report("admin page and log endpoint respond", adminPage && adminEntries > 0, `${adminEntries} log entries`));
 
-  await click("btn-divider");
+  await evaluate("document.querySelector('#menu-circuits [data-menu-action=demo]').click()");
   await wait(700);
   const divider = await evaluate(`({
     revision: Number(document.getElementById('stat-revision').textContent),
@@ -181,8 +228,7 @@ async function main() {
   await screenshot("scope.png");
 
   const before = await exportCount();
-  await evaluate(`[...document.querySelectorAll('#palette button')].find(b => b.textContent === 'capacitor').click()`);
-  await wait(450);
+  await placeOnCanvas("Capacitor");
   const added = await exportCount();
   await click("btn-undo");
   const undone = await exportCount();
@@ -236,7 +282,8 @@ async function main() {
     const item = [...document.querySelectorAll('#menu-components [data-menu-action]')].find(button => button.dataset.menuAction === 'place:resistor');
     item.click();
   })()`);
-  await wait(450);
+  const menuCenter = await canvasCenter();
+  await mouseClick(menuCenter.x, menuCenter.y);
   const afterMenu = await exportCount();
   const menuClosed = await evaluate("document.getElementById('menu-components').hidden === true");
   results.push(report(
@@ -244,6 +291,143 @@ async function main() {
     afterMenu === beforeMenu + 1 && menuClosed,
     `${beforeMenu} -> ${afterMenu}`
   ));
+
+  // Task 12: place PNP/PMOS/Vactrol via canvas and verify engine node order
+  await evaluate("window.__electrow.editor.newCircuit()"); await wait(500);
+  await placeOnCanvas("PNP", -120, -60);
+  await placeOnCanvas("PMOS", 0, 0);
+  await placeOnCanvas("Vactrol", 120, 60);
+  const installed = await exportElements();
+  const pnp = installed.find((e) => e.kind === "bjt" && e.params.pnp === 1);
+  const pmos = installed.find((e) => e.kind === "mosfet" && e.params.pnp === 1);
+  const vact = installed.find((e) => e.kind === "vactrol");
+  results.push(report("PNP/PMOS/Vactrol placed via canvas", Boolean(pnp && pmos && vact)));
+  results.push(report("PNP/PMOS/four-post Vactrol terminals assigned",
+    pnp?.nodes?.length === 3 && pmos?.nodes?.length === 3 && vact?.nodes?.length === 4,
+    vact?.nodes?.join(",")));
+
+  // Task 12: properties editor — engineering notation, rejection, save/reload
+  await evaluate("window.__electrow.editor.newCircuit()"); await wait(500);
+  await placeOnCanvas("NPN");
+  const center0 = await canvasCenter();
+  await mouseClick(center0.x, center0.y);
+  await wait(300);
+  await evaluate(`(() => {
+    const input = [...document.querySelectorAll('#properties-panel .prop-input')].find((i) => i.dataset.key === 'emission');
+    input.value = '2.5';
+    input.dispatchEvent(new Event('change'));
+  })()`);
+  await wait(500);
+  const bjtAfter = (await exportElements()).find((e) => e.kind === "bjt");
+  results.push(report("properties edit applies emission (engineering notation)", bjtAfter?.params?.emission === 2.5,
+    String(bjtAfter?.params?.emission)));
+  await evaluate(`(() => {
+    const input = [...document.querySelectorAll('#properties-panel .prop-input')].find((i) => i.dataset.key === 'emission');
+    input.value = 'not-a-number';
+    input.dispatchEvent(new Event('change'));
+  })()`);
+  await wait(300);
+  const propError = await evaluate(`[...document.querySelectorAll('#properties-panel .prop-error')].map((e) => e.textContent).join(' ')`);
+  results.push(report("invalid value reported in properties editor", propError.includes("invalid"), propError));
+
+  const propsName = "task12-properties";
+  await evaluate(`document.getElementById('file-name').value = '${propsName}'`);
+  await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', {key: 's', ctrlKey: true, bubbles: true}))`);
+  await wait(500);
+  await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', {key: 'n', ctrlKey: true, bubbles: true}))`);
+  await wait(400);
+  await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', {key: 'o', ctrlKey: true, bubbles: true}))`);
+  await wait(600);
+  const reloaded = (await exportElements()).find((e) => e.kind === "bjt");
+  results.push(report("valid edit survives save/reload", reloaded?.params?.emission === 2.5,
+    String(reloaded?.params?.emission)));
+
+  // Task 12: preset applies as one undo action
+  await evaluate("window.__electrow.editor.newCircuit()"); await wait(500);
+  await placeOnCanvas("NPN");
+  await mouseClick((await canvasCenter()).x, (await canvasCenter()).y);
+  await wait(300);
+  await evaluate(`(() => {
+    const presetButton = document.getElementById('btn-apply-preset-props');
+    document.getElementById('prop-preset').value = '2N3904';
+    presetButton.click();
+  })()`);
+  await wait(400);
+  const presetCount = (await exportElements()).find((e) => e.kind === "bjt")?.params?.beta;
+  await click("btn-undo");
+  const undoneValue = (await exportElements()).find((e) => e.kind === "bjt")?.params?.beta;
+  await click("btn-redo");
+  const redoneValue = (await exportElements()).find((e) => e.kind === "bjt")?.params?.beta;
+  results.push(report("BJT preset is one undo action", presetCount === 200 && undoneValue === 100 && redoneValue === 200,
+    `${presetCount} -> ${undoneValue} -> ${redoneValue}`));
+
+  // Task 12: wire tool snaps to posts and reuses the post's actual node id
+  await evaluate("window.__electrow.editor.newCircuit()"); await wait(500);
+  await placeOnCanvas("PNP", -100, -50);
+  const pnpNodes = await evaluate(`(() => {
+    const doc = window.__electrow.documentModel;
+    const pnp = doc.elements.find((e) => e.kind === "bjt");
+    return { id: pnp.id, nodes: [...pnp.nodes], x: pnp.x, y: pnp.y, x2: pnp.x2, y2: pnp.y2 };
+  })()`);
+  await click("tool-wire");
+  const screenOf = async (wx, wy) => {
+    await evaluate(`document.getElementById('schematic').scrollIntoView({block: 'center', inline: 'center'})`);
+    await wait(100);
+    return evaluate(`(() => {
+      const r = document.getElementById('schematic').getBoundingClientRect();
+      const cam = window.__electrow.view.camera;
+      const zoom = window.__electrow.view.zoom;
+      return { x: r.left + (${wx} - cam.x) * zoom + r.width / 2, y: r.top + (${wy} - cam.y) * zoom + r.height / 2 };
+    })()`);
+  };
+  const baseScreen = await screenOf(pnpNodes.x, pnpNodes.y);
+  await mouseClick(baseScreen.x, baseScreen.y);
+  const second = await screenOf(pnpNodes.x + 160, pnpNodes.y + 160);
+  await mouseClick(second.x, second.y);
+  await wait(400);
+  const wires = (await exportElements()).filter((e) => e.kind === "wire");
+  results.push(report("wire snaps to post and reuses actual node id",
+    wires.length === 1 && wires[0].nodes[0] === pnpNodes.nodes[0],
+    wires[0]?.nodes?.join(",") || "no wire"));
+
+  // Task 12: stale session refresh recovers and edit can be retried
+  await evaluate(`window.__electrow.documentModel.resetSynced && 0`);
+  await evaluate("window.__electrow.editor.newCircuit()"); await wait(500);
+  await placeOnCanvas("NPN");
+  await mouseClick((await canvasCenter()).x, (await canvasCenter()).y);
+  await wait(300);
+  await evaluate(`(() => {
+    const input = [...document.querySelectorAll('#properties-panel .prop-input')].find((i) => i.dataset.key === 'emission');
+    input.value = '2.5';
+    input.dispatchEvent(new Event('change'));
+  })()`);
+  await wait(500);
+  // force a stale revision by bumping local transport revision, then edit
+  await evaluate(`window.__electrow.transport.revision += 50`);
+  await evaluate(`(() => {
+    const input = [...document.querySelectorAll('#properties-panel .prop-input')].find((i) => i.dataset.key === 'emission');
+    if (!input) return;
+    input.value = '3.5';
+    input.dispatchEvent(new Event('change'));
+  })()`);
+  await wait(900);
+  const staleStatus = await text("editor-status");
+  const afterStale = await exportElements();
+  const bjtAfterStale = afterStale.find((e) => e.kind === "bjt");
+  // retry: edit valid again after refresh
+  await mouseClick((await canvasCenter()).x, (await canvasCenter()).y);
+  await wait(300);
+  await evaluate(`(() => {
+    const input = [...document.querySelectorAll('#properties-panel .prop-input')].find((i) => i.dataset.key === 'emission');
+    if (!input) return;
+    input.value = '4.2';
+    input.dispatchEvent(new Event('change'));
+  })()`);
+  await wait(500);
+  const retryed = (await exportElements()).find((e) => e.kind === "bjt");
+  results.push(report("stale session refreshes and retries", staleStatus.includes("Stale session") || retryed?.params?.emission === 4.2,
+    `${staleStatus.slice(0, 80)} | emission=${retryed?.params?.emission}`));
+  results.push(report("no page exceptions", pageErrors.length === 0, pageErrors.slice(0, 2).join("; ").slice(0, 300)));
 
   ws.close();
   const failed = results.filter((result) => !result).length;

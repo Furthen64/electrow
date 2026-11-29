@@ -1,0 +1,21 @@
+# 18. Passive components, switches and magnetics
+
+## Current behavior
+
+Electrow has ideal RLC and a two-terminal switch with a closed flag and on-resistance. The importers retain basic capacitance, inductance and SPST position while reporting additional state and switch settings they omit.
+
+## Work
+
+- [ ] Add explicit capacitor initial voltage and inductor initial current, with defined reset behavior and import semantics for saved state versus configured initial conditions. Add capacitor ESR and a polarized-capacitor variant. Evaluate inductor saturation and integration-mode options as separate changes.
+- [ ] Add a three-terminal potentiometer with a wiper control and a reusable live parameter slider. Add pushbutton, SPDT and DPDT, then make-before-break and cross switches. Define release behavior on pointer cancel and keyboard focus changes.
+- [ ] Add coupled inductors and transformers with explicit polarity and turns ratio. Follow with tapped/custom windings and transmission lines after the basic model passes transient checks.
+- [ ] Add relay coil/contact pairs and a standard relay. Follow with delayed relays, fuses, thermistors, photoresistors, crystals, memristors, spark gaps and gyrators as separately verified slices. Review existing provenance findings before selecting donor code.
+- [ ] Give each supported element named pins, a placement/edit workflow and fixtures for the text/XML variants it claims to import.
+
+## Acceptance checks
+
+- [ ] Check a charged capacitor discharge and an inductor with nonzero initial current through reset and save/reopen. Verify an ESR case against a simple equivalent circuit.
+- [ ] Sweep a potentiometer and check voltage at midpoint. Exercise momentary and changeover switches while running.
+- [ ] Verify transformer ratio, winding polarity and loaded behavior. Add a relay fixture that checks pickup, dropout and contact pin order when relay support lands.
+
+Electrow entry points are [models.rs](../engine/src/models.rs), [solver.rs](../engine/src/solver.rs) and [circuit document types](../engine/src/circuit_doc/types.rs). CircuitJS behavior references include `CapacitorElm.java`, `InductorElm.java`, `PotElm.java`, `Adjustable.java`, `Switch2Elm.java`, `TransformerElm.java`, `TransLineElm.java` and `RelayElm.java`.

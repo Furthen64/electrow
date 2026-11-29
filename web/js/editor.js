@@ -1,6 +1,27 @@
-import { GRID, snap } from "./circuit.js";
+import { GRID, snap, nodeId, formatEngineering, parseEngineering } from "./circuit.js";
 
-const PALETTE = ["wire", "resistor", "voltage_source", "current_source", "capacitor", "inductor", "diode", "switch", "ground"];
+export const PALETTE = [
+  { label: "NPN", kind: "bjt", defaults: { pnp: 0 } },
+  { label: "PNP", kind: "bjt", defaults: { pnp: 1 } },
+  { label: "NMOS", kind: "mosfet", defaults: { pnp: 0 } },
+  { label: "PMOS", kind: "mosfet", defaults: { pnp: 1 } },
+  { label: "Vactrol", kind: "vactrol", defaults: {} },
+  { label: "Resistor", kind: "resistor", defaults: {} },
+  { label: "Voltage source", kind: "voltage_source", defaults: {} },
+  { label: "Current source", kind: "current_source", defaults: {} },
+  { label: "Capacitor", kind: "capacitor", defaults: {} },
+  { label: "Inductor", kind: "inductor", defaults: {} },
+  { label: "Diode", kind: "diode", defaults: {} },
+  { label: "Switch", kind: "switch", defaults: {} },
+  { label: "Wire", kind: "wire", defaults: {} },
+  { label: "Ground", kind: "ground", defaults: {} },
+];
+
+export const BJT_PRESETS = {
+  "2N2222": { beta: 200, is_a: 14.34e-15 },
+  "2N2222A": { beta: 200, is_a: 14.34e-15 },
+  "2N3904": { beta: 200, is_a: 6.734e-15 },
+};
 
 export class Editor {
   constructor({ transport, view, document, scope, onStatus, onDirty, onSave, onOpen, onNew }) {
@@ -15,30 +36,84 @@ export class Editor {
     this.onNew = onNew || (() => {});
     this.selected = null;
     this.busy = false;
+    this.registry = null;
+    this.view.registry = this.registry;
 
     view.setDocument(document);
     view.callbacks.onSelect = (id) => {
       this.selected = id;
       this.onStatus(id ? `Selected ${id}` : "Nothing selected");
+      this.refreshPropertiesPanel();
     };
     view.callbacks.onMove = (id, dx, dy) => {
       this.document.move(id, dx, dy);
       this.sync();
     };
     view.callbacks.onWire = (start, end) => {
-      this.document.add("wire", start.x, start.y, end.x, end.y);
+      const nodes = [
+        start.nodeId || nodeId(start.x, start.y),
+        end.nodeId || nodeId(end.x, end.y),
+      ];
+      const id = this.document.add("wire", start.x, start.y, end.x, end.y, null, null, nodes);
+      if (!id) {
+        this.onStatus("Wire could not be created");
+        return;
+      }
       this.sync();
       this.onStatus("Wire added");
     };
+    view.callbacks.onPlace = (kind, x, y, x2, y2, defaults, snapInfo) => {
+      const snappedX = snap(x);
+      const snappedY = snap(y);
+      const snappedX2 = snap(x2);
+      const snappedY2 = snap(y2);
+      const explicit = this.document.nodesFor(kind, snappedX, snappedY, snappedX2, snappedY2);
+      if (snapInfo?.nodeId && explicit.length) {
+        explicit[0] = snapInfo.nodeId;
+      }
+      const id = this.document.add(kind, snappedX, snappedY, snappedX2, snappedY2, null, defaults, explicit);
+      if (!id) {
+        this.onStatus("Placement failed");
+        return;
+      }
+      this.selected = id;
+      this.view.selected = id;
+      this.sync();
+      this.onStatus(`Added ${kind} ${id}`);
+      this.refreshPropertiesPanel();
+    };
+    view.callbacks.onDoubleClick = (id) => {
+      this.selected = id;
+      this.view.selected = id;
+      if (id) this.openProperties();
+    };
+    view.callbacks.onContextMenu = (clientX, clientY, world, hit) => this.showContextMenu(clientX, clientY, world, hit);
 
     this.transport.onSnapshot((snapshot) => this.onSnapshot(snapshot));
     this.bindControls();
     this.bindKeys();
     this.setTool("select");
+    this.loadRegistry();
   }
 
   status(text) {
     this.onStatus(text);
+  }
+
+  async loadRegistry() {
+    const result = await this.transport.send("model_list", {});
+    if (!result.ok) return;
+    this.registry = new Map();
+    for (const model of result.result.models || []) {
+      this.registry.set(model.kind, model);
+    }
+    this.view.registry = this.registry;
+    this.buildPalette();
+    this.refreshPropertiesPanel();
+  }
+
+  registryFor(kind) {
+    return this.registry?.get(kind) || null;
   }
 
   setTool(tool) {
@@ -50,24 +125,29 @@ export class Editor {
       tool === "pan" ? "Pan: drag to move the viewport" : "Select: click to select, drag to move");
   }
 
+  buildPalette() {
+    const palette = document.getElementById("palette");
+    if (!palette) return;
+    palette.replaceChildren();
+    for (const entry of PALETTE) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = entry.label;
+      button.addEventListener("click", () => this.startPlacement(entry.kind, entry.defaults));
+      palette.append(button);
+    }
+  }
+
   bindControls() {
     for (const name of ["select", "wire", "pan"]) {
       document.getElementById(`tool-${name}`)?.addEventListener("click", () => this.setTool(name));
     }
-    const palette = document.getElementById("palette");
-    if (palette) {
-      for (const kind of PALETTE) {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.textContent = kind.replace("_", " ");
-        button.addEventListener("click", () => this.place(kind));
-        palette.append(button);
-      }
-    }
+    this.buildPalette();
     document.getElementById("btn-undo")?.addEventListener("click", () => this.undo());
     document.getElementById("btn-redo")?.addEventListener("click", () => this.redo());
     document.getElementById("btn-delete")?.addEventListener("click", () => this.deleteSelected());
     document.getElementById("btn-fit")?.addEventListener("click", () => this.view.resetView());
+    document.getElementById("btn-toggle-switch")?.addEventListener("click", () => this.toggleSwitch());
   }
 
   bindKeys() {
@@ -75,29 +155,23 @@ export class Editor {
       const tag = event.target?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
-        this.onSave();
-        event.preventDefault();
+        this.onSave(); event.preventDefault();
       } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "o") {
-        this.onOpen();
-        event.preventDefault();
+        this.onOpen(); event.preventDefault();
       } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "n") {
-        this.onNew();
-        event.preventDefault();
+        this.onNew(); event.preventDefault();
       } else if (event.key === "Delete" || event.key === "Backspace") {
-        this.deleteSelected();
-        event.preventDefault();
+        this.deleteSelected(); event.preventDefault();
       } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
-        if (event.shiftKey) this.redo();
-        else this.undo();
-        event.preventDefault();
+        if (event.shiftKey) this.redo(); else this.undo(); event.preventDefault();
       } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "y") {
-        this.redo();
-        event.preventDefault();
+        this.redo(); event.preventDefault();
       } else if (event.key === "Escape") {
+        this.view.cancelPlacement?.();
         this.setTool("select");
+        this.hideContextMenu();
       } else if (event.code === "Space") {
-        this.view.setPanMode(true);
-        event.preventDefault();
+        this.view.setPanMode(true); event.preventDefault();
       }
     });
     window.addEventListener("keyup", (event) => {
@@ -105,13 +179,17 @@ export class Editor {
     });
   }
 
-  place(kind) {
-    const { x, y } = this.view.camera;
-    const id = this.document.add(kind, snap(x), snap(y), snap(x + GRID * 5), snap(y));
-    this.selected = id;
-    this.view.selected = id;
-    this.sync();
-    this.status(`Added ${kind} ${id}`);
+  startPlacement(kind, defaults = null) {
+    const registry = this.registryFor(kind);
+    const full = {};
+    if (registry) for (const param of registry.params) full[param.key] = param.default;
+    Object.assign(full, defaults || {});
+    this.view.startPlacement(kind, full);
+    this.status(`Placing ${this.registryFor(kind)?.label || kind} — click the canvas to drop it (Esc to cancel)`);
+  }
+
+  place(kind, defaults = null) {
+    this.startPlacement(kind, defaults);
   }
 
   deleteSelected() {
@@ -122,31 +200,50 @@ export class Editor {
     this.view.selected = null;
     this.sync();
     this.status(`Deleted ${id}`);
+    this.refreshPropertiesPanel();
   }
 
   undo() {
     if (!this.document.undo()) return;
     this.sync();
     this.status("Undo");
+    this.refreshPropertiesPanel();
   }
 
   redo() {
     if (!this.document.redo()) return;
     this.sync();
     this.status("Redo");
+    this.refreshPropertiesPanel();
   }
 
   async sync() {
-    if (this.busy) return;
+    if (this.busy) return null;
     this.busy = true;
+    let result = null;
     try {
-      const result = await this.document.sync(this.transport);
-      if (!result.ok) this.status(`Sync failed: ${result.error?.message || "unknown"}`);
-      else this.onDirty();
+      result = await this.document.sync(this.transport);
+      if (!result.ok) {
+        const error = result.error || {};
+        this.status(`Sync failed: ${error.message || "unknown"}`);
+        if (error.code === "stale_revision" || error.code === "session_lost") {
+          await this.recoverFromStale();
+        }
+      } else {
+        this.onDirty();
+        this.refreshPropertiesPanel();
+      }
       await this.subscribeSignals();
     } finally {
       this.busy = false;
     }
+    return result;
+  }
+
+  async recoverFromStale() {
+    try {
+      await this.loadFromBackend();
+    } catch (_) {}
   }
 
   async subscribeSignals() {
@@ -193,6 +290,7 @@ export class Editor {
     this.scope.clear();
     this.onDirty(false);
     this.status("New empty circuit");
+    this.refreshPropertiesPanel();
   }
 
   async loadFromDocument(elements) {
@@ -204,40 +302,29 @@ export class Editor {
     await this.sync();
     this.onDirty(false);
     this.status(`Loaded ${elements.length} elements`);
+    this.refreshPropertiesPanel();
   }
 
-  autoLayout(count) {
-    const result = [];
-    for (let i = 0; i < count; i += 1) {
-      const column = i % 4;
-      const row = Math.floor(i / 4);
-      result.push({
-        id: `e${i + 1}`,
-        x: snap(100 + column * 160),
-        y: snap(100 + row * 100),
-        x2: snap(180 + column * 160),
-        y2: snap(100 + row * 100),
-      });
-    }
-    return result;
-  }
-
-  async applyPreset(id, name) {
-    const presets = {
-      "2N2222": { beta: 200, is_a: 14.34e-15 },
-      "2N2222A": { beta: 200, is_a: 14.34e-15 },
-      "2N3904": { beta: 200, is_a: 6.734e-15 },
-    };
-    const values = presets[name];
-    const element = this.document.find(id);
-    if (!values || !element || element.kind !== "bjt") {
-      this.status("Select a bjt element and choose a preset");
-      return false;
-    }
-    for (const [key, value] of Object.entries(values)) this.document.setParam(id, key, value);
-    await this.sync();
-    this.status(`Applied ${name} parameters to ${id}`);
-    return true;
+  async loadFromBackend() {
+    const response = await this.transport.send("export_circuit", {});
+    if (!response.ok) return;
+    const source = response.result;
+    const current = new Map(this.document.elements.map((element) => [element.id, element]));
+    const layout = this.autoLayout((source.elements || []).length);
+    const elements = (source.elements || []).map((element, index) => {
+      const existing = current.get(element.id);
+      return {
+        id: element.id,
+        kind: element.kind,
+        x: existing ? existing.x : layout[index].x,
+        y: existing ? existing.y : layout[index].y,
+        x2: existing ? existing.x2 : layout[index].x2,
+        y2: existing ? existing.y2 : layout[index].y2,
+        nodes: [...element.nodes],
+        params: { ...(element.params || {}) },
+      };
+    });
+    await this.loadFromDocument(elements);
   }
 
   async pullFromBackend() {
@@ -257,5 +344,257 @@ export class Editor {
     }));
     await this.loadFromDocument(elements);
     return elements.length;
+  }
+
+  autoLayout(count) {
+    const result = [];
+    for (let i = 0; i < count; i += 1) {
+      const column = i % 4;
+      const row = Math.floor(i / 4);
+      result.push({
+        id: `e${i + 1}`,
+        x: snap(100 + column * 160),
+        y: snap(100 + row * 100),
+        x2: snap(180 + column * 160),
+        y2: snap(100 + row * 100),
+      });
+    }
+    return result;
+  }
+
+  async applyPreset(id, name) {
+    if (this.busy) {
+      this.status("Another edit is in progress");
+      return false;
+    }
+    const values = BJT_PRESETS[name];
+    const element = this.document.find(id);
+    if (!values || !element || element.kind !== "bjt") {
+      this.status("Select a bjt element and choose a preset");
+      return false;
+    }
+    const token = this.document.setParams(id, { ...values });
+    if (!token) {
+      this.status("No change");
+      return false;
+    }
+    const result = await this.sync();
+    if (result && !result.ok) {
+      const code = result.error?.code;
+      if (code !== "stale_revision" && code !== "session_lost") {
+        this.document.revertCommit(token);
+      }
+      this.status(`Preset rejected: ${result.error?.message || "unknown"}`);
+      return false;
+    }
+    this.status(`Applied ${name} parameters to ${id}`);
+    return true;
+  }
+
+  // ---- properties editor ----
+
+  openProperties() {
+    const panel = document.getElementById("properties-panel");
+    if (!panel) return;
+    panel.hidden = false;
+    panel.scrollIntoView({ block: "nearest" });
+    this.refreshPropertiesPanel();
+  }
+
+  refreshPropertiesPanel() {
+    const panel = document.getElementById("properties-panel");
+    if (!panel) return;
+    const element = this.selected ? this.document.find(this.selected) : null;
+    const empty = panel.querySelector("[data-empty]");
+    const body = panel.querySelector("[data-body]");
+    if (!element) {
+      if (empty) empty.hidden = false;
+      if (body) body.hidden = true;
+      return;
+    }
+    if (empty) empty.hidden = true;
+    if (body) body.hidden = false;
+    const registry = this.registryFor(element.kind);
+    const title = panel.querySelector("[data-title]");
+    const subtitle = panel.querySelector("[data-subtitle]");
+    if (title) title.textContent = `${element.id} — ${registry?.label || element.kind}`;
+    if (subtitle) subtitle.textContent = registry ? `${registry.description}` : element.kind;
+    const terminals = panel.querySelector("[data-terminals]");
+    if (terminals) {
+      terminals.replaceChildren();
+      const names = registry?.terminals || element.nodes.map((n, i) => `t${i}`);
+      element.nodes.forEach((node, index) => {
+        const chip = document.createElement("span");
+        chip.className = "terminal-chip";
+        chip.textContent = `${names[index] || index}: ${node}`;
+        terminals.append(chip);
+      });
+    }
+    const fields = panel.querySelector("[data-fields]");
+    if (fields) {
+      const previousValues = new Map(Object.entries(element.params));
+      fields.replaceChildren();
+      for (const param of registry?.params || []) {
+        const row = document.createElement("label");
+        row.className = "prop-row";
+        const label = document.createElement("span");
+        label.textContent = param.label;
+        const input = document.createElement("input");
+        input.type = "text";
+        input.className = "prop-input";
+        input.dataset.key = param.key;
+        input.value = formatEngineering(element.params[param.key]);
+        input.dataset.paramKey = param.key;
+        input.placeholder = param.unit;
+        const unit = document.createElement("span");
+        unit.className = "prop-unit";
+        unit.textContent = param.unit;
+        const error = document.createElement("small");
+        error.className = "prop-error";
+        error.dataset.key = param.key;
+        row.append(label, input, unit, error);
+        fields.append(row);
+        input.addEventListener("change", () => this.applyPropertyField(element, param, input, error, fields));
+        input.addEventListener("keydown", (event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            this.applyPropertyField(element, param, input, error, fields);
+          }
+        });
+      }
+      this._pendingValues = previousValues;
+    }
+    const toggleBtn = panel.querySelector("[data-toggle-switch]");
+    if (toggleBtn) toggleBtn.hidden = element.kind !== "switch";
+    const toggle = document.getElementById("btn-toggle-switch");
+    if (toggle) toggle.hidden = element.kind !== "switch";
+    const presetRow = panel.querySelector("[data-preset]");
+    if (presetRow) presetRow.hidden = element.kind !== "bjt";
+  }
+
+  async applyPropertyField(element, param, input, error) {
+    if (this.busy) {
+      this.status("Another edit is in progress");
+      return;
+    }
+    const elementNow = this.document.find(element.id);
+    if (!elementNow) return;
+    const raw = input.value.trim();
+    const parsed = parseEngineering(raw, param.unit === "1" ? null : param.unit);
+    if (!parsed.ok) {
+      error.textContent = parsed.error;
+      input.classList.add("invalid");
+      return;
+    }
+    const value = parsed.value;
+    if (!Number.isFinite(value)) {
+      error.textContent = "nonfinite value";
+      input.classList.add("invalid");
+      return;
+    }
+    if (param.binary && value !== 0 && value !== 1) {
+      error.textContent = "must be 0 or 1";
+      input.classList.add("invalid");
+      return;
+    }
+    if (param.positive && value <= 0) {
+      error.textContent = "must be positive";
+      input.classList.add("invalid");
+      return;
+    }
+    error.textContent = "";
+    input.classList.remove("invalid");
+    const before = elementNow.params[param.key];
+    if (before === value) return;
+    const token = this.document.setParams(elementNow.id, { [param.key]: value });
+    if (!token) return;
+    const result = await this.sync();
+    if (result && !result.ok) {
+      const code = result.error?.code;
+      if (code !== "stale_revision" && code !== "session_lost") {
+        const reverted = this.document.revertCommit(token);
+        const current = this.document.find(elementNow.id);
+        if (!reverted && current) {
+          this.document.restoreParams(current.id, { [param.key]: before });
+        }
+        error.textContent = `rejected: ${result.error?.message || "unknown"}`;
+        input.value = formatEngineering(before);
+        this.refreshPropertiesPanel();
+      } else {
+        this.status("Stale session refreshed from engine");
+      }
+      return;
+    }
+    this.refreshPropertiesPanel();
+  }
+
+  async toggleSwitch(id) {
+    if (this.busy) {
+      this.status("Another edit is in progress");
+      return false;
+    }
+    const element = id ? this.document.find(id) : (this.selected ? this.document.find(this.selected) : null);
+    if (!element || element.kind !== "switch") {
+      this.status("Select a switch first");
+      return false;
+    }
+    const next = element.params.closed === 1 ? 0 : 1;
+    const token = this.document.setParams(element.id, { closed: next });
+    if (!token) return false;
+    const result = await this.sync();
+    if (result && !result.ok) {
+      const code = result.error?.code;
+      if (code !== "stale_revision" && code !== "session_lost") {
+        this.document.revertCommit(token);
+        this.status(`${element.id} toggle rejected: ${result.error?.message || "unknown"}`);
+        return false;
+      }
+      this.status("Stale session refreshed from engine");
+      return false;
+    }
+    this.status(`${element.id} ${next ? "closed" : "open"}`);
+    this.refreshPropertiesPanel();
+    return true;
+  }
+
+  // ---- context menu ----
+
+  showContextMenu(clientX, clientY, world, hit) {
+    const menu = document.getElementById("context-menu");
+    if (!menu) return;
+    const element = hit || (this.selected ? this.document.find(this.selected) : null);
+    if (element) {
+      this.selected = element.id;
+      this.view.selected = element.id;
+      this.refreshPropertiesPanel();
+    }
+    menu.replaceChildren();
+    const addItem = (label, action) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = label;
+      button.addEventListener("click", () => {
+        this.hideContextMenu();
+        action();
+      });
+      menu.append(button);
+    };
+    if (element) {
+      addItem(`Properties…`, () => { this.selected = element.id; this.view.selected = element.id; this.openProperties(); });
+      if (element.kind === "switch") {
+        addItem(element.params.closed === 1 ? "Open switch" : "Close switch", () => this.toggleSwitch(element.id));
+      }
+      addItem("Delete element", () => { this.selected = element.id; this.deleteSelected(); });
+    } else {
+      addItem("New empty circuit", () => {});
+    }
+    menu.style.left = `${Math.min(clientX, window.innerWidth - 180)}px`;
+    menu.style.top = `${Math.min(clientY, window.innerHeight - 180)}px`;
+    menu.hidden = false;
+  }
+
+  hideContextMenu() {
+    const menu = document.getElementById("context-menu");
+    if (menu) menu.hidden = true;
   }
 }

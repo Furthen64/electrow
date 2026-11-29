@@ -10,10 +10,13 @@ pub struct ParamSpec {
     pub positive: bool,
     pub binary: bool,
     pub description: &'static str,
+    pub label: &'static str,
+    pub unit: &'static str,
 }
 
 pub struct ModelSpec {
     pub kind: &'static str,
+    pub label: &'static str,
     pub terminals: &'static [&'static str],
     pub nonlinear: bool,
     pub description: &'static str,
@@ -27,6 +30,8 @@ static SWITCH_PARAMS: &[ParamSpec] = &[
         positive: false,
         binary: true,
         description: "1.0 = closed, 0.0 = open",
+        label: "Closed",
+        unit: "1",
     },
     ParamSpec {
         key: "resistance_ohm",
@@ -34,6 +39,8 @@ static SWITCH_PARAMS: &[ParamSpec] = &[
         positive: true,
         binary: false,
         description: "Resistance when closed (ohms)",
+        label: "Resistance",
+        unit: "ohm",
     },
 ];
 
@@ -44,6 +51,8 @@ static BJT_PARAMS: &[ParamSpec] = &[
         positive: true,
         binary: false,
         description: "DC current gain",
+        label: "Current gain (β)",
+        unit: "1",
     },
     ParamSpec {
         key: "is_a",
@@ -51,6 +60,8 @@ static BJT_PARAMS: &[ParamSpec] = &[
         positive: true,
         binary: false,
         description: "Base-emitter saturation current (A)",
+        label: "Saturation current",
+        unit: "A",
     },
     ParamSpec {
         key: "emission",
@@ -58,6 +69,8 @@ static BJT_PARAMS: &[ParamSpec] = &[
         positive: true,
         binary: false,
         description: "Emission coefficient (dimensionless)",
+        label: "Emission coefficient",
+        unit: "1",
     },
     ParamSpec {
         key: "pnp",
@@ -65,6 +78,8 @@ static BJT_PARAMS: &[ParamSpec] = &[
         positive: false,
         binary: true,
         description: "0.0 = NPN, 1.0 = PNP",
+        label: "PNP variant",
+        unit: "1",
     },
 ];
 
@@ -75,6 +90,8 @@ static MOSFET_PARAMS: &[ParamSpec] = &[
         positive: false,
         binary: true,
         description: "0.0 = NMOS, 1.0 = PMOS",
+        label: "PNP variant",
+        unit: "1",
     },
     ParamSpec {
         key: "vt",
@@ -82,6 +99,8 @@ static MOSFET_PARAMS: &[ParamSpec] = &[
         positive: false,
         binary: false,
         description: "Threshold voltage (V)",
+        label: "Threshold voltage",
+        unit: "V",
     },
     ParamSpec {
         key: "beta",
@@ -89,6 +108,8 @@ static MOSFET_PARAMS: &[ParamSpec] = &[
         positive: true,
         binary: false,
         description: "Transconductance scale (A/V²)",
+        label: "Transconductance scale",
+        unit: "A/V²",
     },
 ];
 
@@ -98,6 +119,8 @@ static RESISTOR_PARAMS: &[ParamSpec] = &[ParamSpec {
     positive: true,
     binary: false,
     description: "Resistance (ohms)",
+        label: "Resistance",
+        unit: "ohm",
 }];
 
 static VOLTAGE_SOURCE_PARAMS: &[ParamSpec] = &[ParamSpec {
@@ -106,6 +129,8 @@ static VOLTAGE_SOURCE_PARAMS: &[ParamSpec] = &[ParamSpec {
     positive: false,
     binary: false,
     description: "Voltage (V)",
+        label: "Voltage",
+        unit: "V",
 }];
 
 static CURRENT_SOURCE_PARAMS: &[ParamSpec] = &[ParamSpec {
@@ -114,6 +139,8 @@ static CURRENT_SOURCE_PARAMS: &[ParamSpec] = &[ParamSpec {
     positive: false,
     binary: false,
     description: "Current (A)",
+        label: "Current",
+        unit: "A",
 }];
 
 static CAPACITOR_PARAMS: &[ParamSpec] = &[ParamSpec {
@@ -122,6 +149,8 @@ static CAPACITOR_PARAMS: &[ParamSpec] = &[ParamSpec {
     positive: true,
     binary: false,
     description: "Capacitance (F)",
+        label: "Capacitance",
+        unit: "F",
 }];
 
 static INDUCTOR_PARAMS: &[ParamSpec] = &[ParamSpec {
@@ -130,6 +159,8 @@ static INDUCTOR_PARAMS: &[ParamSpec] = &[ParamSpec {
     positive: true,
     binary: false,
     description: "Inductance (H)",
+        label: "Inductance",
+        unit: "H",
 }];
 
 static VACTROL_PARAMS: &[ParamSpec] = &[
@@ -139,6 +170,8 @@ static VACTROL_PARAMS: &[ParamSpec] = &[
         positive: true,
         binary: false,
         description: "LED-off cell resistance (ohms)",
+        label: "Dark resistance",
+        unit: "ohm",
     },
     ParamSpec {
         key: "resistance_at_1ma_ohm",
@@ -146,6 +179,8 @@ static VACTROL_PARAMS: &[ParamSpec] = &[
         positive: true,
         binary: false,
         description: "Cell resistance at 1 mA LED current (ohms)",
+        label: "Resistance at 1 mA",
+        unit: "ohm",
     },
     ParamSpec {
         key: "response_exponent",
@@ -153,6 +188,8 @@ static VACTROL_PARAMS: &[ParamSpec] = &[
         positive: true,
         binary: false,
         description: "Power-law exponent of the LED/cell transfer curve",
+        label: "Response exponent",
+        unit: "1",
     },
     ParamSpec {
         key: "minimum_resistance_ohm",
@@ -160,6 +197,8 @@ static VACTROL_PARAMS: &[ParamSpec] = &[
         positive: true,
         binary: false,
         description: "Clamped minimum cell resistance (ohms)",
+        label: "Minimum resistance",
+        unit: "ohm",
     },
     ParamSpec {
         key: "turn_on_s",
@@ -167,6 +206,8 @@ static VACTROL_PARAMS: &[ParamSpec] = &[
         positive: true,
         binary: false,
         description: "Conductance rise time constant (s)",
+        label: "Turn-on time constant",
+        unit: "s",
     },
     ParamSpec {
         key: "turn_off_s",
@@ -174,6 +215,8 @@ static VACTROL_PARAMS: &[ParamSpec] = &[
         positive: true,
         binary: false,
         description: "Conductance decay time constant (s)",
+        label: "Turn-off time constant",
+        unit: "s",
     },
 ];
 
@@ -184,6 +227,8 @@ static DIODE_PARAMS: &[ParamSpec] = &[
         positive: true,
         binary: false,
         description: "Saturation current (A)",
+        label: "Saturation current",
+        unit: "A",
     },
     ParamSpec {
         key: "emission",
@@ -191,12 +236,15 @@ static DIODE_PARAMS: &[ParamSpec] = &[
         positive: true,
         binary: false,
         description: "Emission coefficient (dimensionless)",
+        label: "Emission coefficient",
+        unit: "1",
     },
 ];
 
 pub static MODELS: &[ModelSpec] = &[
     ModelSpec {
         kind: "wire",
+        label: "Wire",
         terminals: &["a", "b"],
         nonlinear: false,
         description: "Ideal wire",
@@ -204,6 +252,7 @@ pub static MODELS: &[ModelSpec] = &[
     },
     ModelSpec {
         kind: "ground",
+        label: "Ground",
         terminals: &["gnd"],
         nonlinear: false,
         description: "Ground reference",
@@ -211,6 +260,7 @@ pub static MODELS: &[ModelSpec] = &[
     },
     ModelSpec {
         kind: "resistor",
+        label: "Resistor",
         terminals: &["a", "b"],
         nonlinear: false,
         description: "Ideal resistor",
@@ -218,6 +268,7 @@ pub static MODELS: &[ModelSpec] = &[
     },
     ModelSpec {
         kind: "voltage_source",
+        label: "Voltage source",
         terminals: &["a", "b"],
         nonlinear: false,
         description: "Ideal independent voltage source",
@@ -225,6 +276,7 @@ pub static MODELS: &[ModelSpec] = &[
     },
     ModelSpec {
         kind: "current_source",
+        label: "Current source",
         terminals: &["a", "b"],
         nonlinear: false,
         description: "Ideal independent current source",
@@ -232,6 +284,7 @@ pub static MODELS: &[ModelSpec] = &[
     },
     ModelSpec {
         kind: "capacitor",
+        label: "Capacitor",
         terminals: &["a", "b"],
         nonlinear: false,
         description: "Ideal capacitor (trapezoidal)",
@@ -239,6 +292,7 @@ pub static MODELS: &[ModelSpec] = &[
     },
     ModelSpec {
         kind: "inductor",
+        label: "Inductor",
         terminals: &["a", "b"],
         nonlinear: false,
         description: "Ideal inductor (trapezoidal)",
@@ -246,6 +300,7 @@ pub static MODELS: &[ModelSpec] = &[
     },
     ModelSpec {
         kind: "diode",
+        label: "Diode",
         terminals: &["anode", "cathode"],
         nonlinear: true,
         description: "Ideal diode (Shockley, forward-only)",
@@ -253,6 +308,7 @@ pub static MODELS: &[ModelSpec] = &[
     },
     ModelSpec {
         kind: "vactrol",
+        label: "Vactrol",
         terminals: &["led_anode", "led_cathode", "cell_a", "cell_b"],
         nonlinear: true,
         description: "Four-terminal resistive optocoupler with first-order cell conductance",
@@ -260,6 +316,7 @@ pub static MODELS: &[ModelSpec] = &[
     },
     ModelSpec {
         kind: "switch",
+        label: "Switch (SPST)",
         terminals: &["a", "b"],
         nonlinear: false,
         description: "Ideal switch (closed = small resistance, open = no connection)",
@@ -267,6 +324,7 @@ pub static MODELS: &[ModelSpec] = &[
     },
     ModelSpec {
         kind: "bjt",
+        label: "BJT",
         terminals: &["base", "collector", "emitter"],
         nonlinear: true,
         description: "Simplified BJT: Shockley BE + beta-controlled collector current",
@@ -274,6 +332,7 @@ pub static MODELS: &[ModelSpec] = &[
     },
     ModelSpec {
         kind: "mosfet",
+        label: "MOSFET",
         terminals: &["gate", "source", "drain"],
         nonlinear: true,
         description: "Simplified MOSFET: square-law (off/linear/saturation), no body diodes",
@@ -346,4 +405,40 @@ pub fn check_param_value(spec: &ParamSpec, value: f64) -> Option<&'static str> {
 
 pub fn param_spec(kind: &str, key: &str) -> Option<&'static ParamSpec> {
     model_spec(kind)?.param(key)
+}
+
+pub fn metadata_json() -> crate::json::Value {
+    use crate::json::Value;
+    let models: Vec<Value> = MODELS
+        .iter()
+        .map(|spec| {
+            let params: Vec<Value> = spec
+                .params
+                .iter()
+                .map(|param| {
+                    Value::Object(vec![
+                        ("key".to_string(), Value::String(param.key.to_string())),
+                        ("label".to_string(), Value::String(param.label.to_string())),
+                        ("unit".to_string(), Value::String(param.unit.to_string())),
+                        ("default".to_string(), Value::Number(param.default)),
+                        ("positive".to_string(), Value::Bool(param.positive)),
+                        ("binary".to_string(), Value::Bool(param.binary)),
+                        ("description".to_string(), Value::String(param.description.to_string())),
+                    ])
+                })
+                .collect();
+            Value::Object(vec![
+                ("kind".to_string(), Value::String(spec.kind.to_string())),
+                ("label".to_string(), Value::String(spec.label.to_string())),
+                ("terminals".to_string(), Value::Array(spec.terminals.iter().map(|t| Value::String(t.to_string())).collect())),
+                ("nonlinear".to_string(), Value::Bool(spec.nonlinear)),
+                ("description".to_string(), Value::String(spec.description.to_string())),
+                ("params".to_string(), Value::Array(params)),
+            ])
+        })
+        .collect();
+    Value::Object(vec![
+        ("v".to_string(), Value::Number(1.0)),
+        ("models".to_string(), Value::Array(models)),
+    ])
 }

@@ -1,3 +1,4 @@
+import { terminalPoints } from "./circuit.js";
 const COLORS = {
   wire: "#93a4bb",
   resistor: "#e7c56a",
@@ -185,6 +186,69 @@ const symbols = {
     line(ctx, cx - 6, cy + 2, cx + 6, cy + 12, 2, COLORS.vactrol);
     label(ctx, "VTL", cx, cy + 22, COLORS.vactrol);
   },
+  bjt(ctx, element) {
+    const [x1, y1, x2, y2] = endpoints(element);
+    const a = angle(element);
+    const cx = (x1 + x2) / 2;
+    const cy = (y1 + y2) / 2;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(a);
+    const isPnp = element.params.pnp === 1;
+    line(ctx, -18, 0, -4, 0, 2, COLORS.bjt);
+    line(ctx, -4, -12, -4, 12, 2, COLORS.bjt);
+    const arrow = isPnp ? -1 : 1;
+    line(ctx, -4, -7, 8, -7, 2, COLORS.bjt);
+    line(ctx, -4, 7, 8, 7, 2, COLORS.bjt);
+    ctx.beginPath();
+    ctx.moveTo(8, 7);
+    ctx.lineTo(8 - arrow * 5, 7 - 4 * arrow);
+    ctx.lineTo(8 - arrow * 5, 7 + 4 * arrow);
+    ctx.closePath();
+    ctx.fillStyle = COLORS.bjt;
+    ctx.fill();
+    ctx.restore();
+    line(ctx, x1, y1, cx - 18 * Math.cos(a), cy - 18 * Math.sin(a), 2, COLORS.bjt);
+    line(ctx, cx + 18 * Math.cos(a), cy + 18 * Math.sin(a), x2, y2, 2, COLORS.bjt);
+    const variant = element.params.pnp === 1 ? "PNP" : "NPN";
+    label(ctx, variant, cx, cy - 24, COLORS.bjt);
+  },
+  mosfet(ctx, element) {
+    const [x1, y1, x2, y2] = endpoints(element);
+    const cx = (x1 + x2) / 2;
+    const cy = (y1 + y2) / 2;
+    const isPmos = element.params.pnp === 1;
+    const color = COLORS.mosfet;
+    const gateX = cx - 12;
+    const channelX = cx - 5;
+    const railX = cx + 12;
+    const midY = cy + 10;
+    line(ctx, x1, y1, gateX, y1, 2, color);
+    line(ctx, gateX, y1, gateX, midY + 13, 2, color);
+    line(ctx, gateX, midY - 13, gateX, midY + 13, 3, color);
+    for (const offset of [-10, 0, 10]) {
+      line(ctx, channelX, midY + offset - 3, channelX, midY + offset + 3, 3, color);
+    }
+    line(ctx, channelX, midY - 10, railX, midY - 10, 2, color);
+    line(ctx, channelX, midY + 10, railX, midY + 10, 2, color);
+    line(ctx, x2, y2, railX, y2, 2, color);
+    line(ctx, railX, y2, railX, midY - 10, 2, color);
+    line(ctx, railX, midY + 10, x2, midY + 10, 2, color);
+    line(ctx, x2, midY + 10, x2, y2 + 40, 2, color);
+    line(ctx, channelX, midY, railX, midY, 2, color);
+    line(ctx, railX, midY, railX, midY + (isPmos ? -10 : 10), 2, color);
+    const tip = isPmos ? railX - 3 : channelX + 3;
+    const base = isPmos ? tip - 6 : tip + 6;
+    ctx.beginPath();
+    ctx.moveTo(tip, midY);
+    ctx.lineTo(base, midY - 4);
+    ctx.lineTo(base, midY + 4);
+    ctx.closePath();
+    ctx.fillStyle = color;
+    ctx.fill();
+    const variant = element.params.pnp === 1 ? "PMOS" : "NMOS";
+    label(ctx, variant, cx, cy - 24, color);
+  },
   ground(ctx, element) {
     const x = element.x;
     const y = element.y;
@@ -218,9 +282,16 @@ export function drawSymbol(ctx, element, style = {}) {
   ctx.restore();
 }
 
+function terminalAnchorPoints(element) {
+  return terminalPoints(element);
+}
+
 export function hitTest(element, x, y) {
   if (element.kind === "ground") {
     return Math.abs(x - element.x) <= 18 && y >= element.y - 4 && y <= element.y + 26;
+  }
+  for (const point of terminalAnchorPoints(element)) {
+    if (Math.hypot(x - point.x, y - point.y) <= 9) return true;
   }
   const dx = element.x2 - element.x;
   const dy = element.y2 - element.y;

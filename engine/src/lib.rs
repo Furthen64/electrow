@@ -142,7 +142,7 @@ impl Engine {
             return fail(&id, "bad_request", "args must be an object");
         }
 
-        if cmd != "hello" && cmd != "create" && cmd != "shutdown" && self.circuit_id.is_empty() {
+        if cmd != "hello" && cmd != "create" && cmd != "shutdown" && cmd != "model_list" && self.circuit_id.is_empty() {
             return fail(&id, "bad_request", "no active circuit; call create first");
         }
 
@@ -168,6 +168,7 @@ impl Engine {
             "export_circuit" => self.export_circuit(&id, args),
             "topology_edit" => self.topology_edit(&id, args),
             "parameter_edit" => self.parameter_edit(&id, args),
+            "model_list" => ok(&id, models::metadata_json()),
             "reset" => self.reset(&id, args),
             "run" => self.set_running(&id, args, true),
             "pause" => self.set_running(&id, args, false),
@@ -467,14 +468,31 @@ impl Engine {
             Some(Value::Object(entries)) => entries.clone(),
             _ => return fail(id, "bad_request", "params must be an object"),
         };
-        if !self.circuit.elements.iter().any(|e| e.id == element_id) {
-            return fail(id, "unknown_element", "element not found");
-        }
-        for (key, value) in params {
+        let element = self.circuit.elements.iter().find(|e| e.id == element_id);
+        let element = match element {
+            Some(element) => element,
+            None => return fail(id, "unknown_element", "element not found"),
+        };
+        let mut validated: Vec<(String, f64)> = Vec::new();
+        for (key, value) in &params {
             let number = match value.as_f64() {
                 Some(number) if number.is_finite() => number,
                 _ => return fail(id, "bad_request", "parameter values must be finite numbers"),
             };
+            if let Some(spec) = models::param_spec(&element.kind, key) {
+                if let Some(reason) = models::check_param_value(spec, number) {
+                    return fail(
+                        id,
+                        "bad_request",
+                        format!("parameter {key}: {reason}"),
+                    );
+                }
+            } else {
+                return fail(id, "bad_request", format!("unknown parameter {key} for kind {}", element.kind));
+            }
+            validated.push((key.clone(), number));
+        }
+        for (key, number) in validated {
             if let Err(diagnostic) = self.circuit.set_parameter(element_id, &key, number) {
                 return fail(id, "bad_request", format!("{diagnostic:?}"));
             }
@@ -991,5 +1009,82 @@ w 112 368 240 368 0
             .unwrap();
         assert_eq!(unsupported.len(), 1);
         assert_eq!(unsupported[0].get("type_token"), Some(&text("403")));
+    }
+}
+
+#[cfg(test)]
+mod atomic_tests {
+    use super::*;
+
+    fn request(id: &str, cmd: &str, args: &[(&str, Value)]) -> Value {
+        obj(&[
+            ("v", num(1.0)),
+            ("id", text(id)),
+            ("cmd", text(cmd)),
+            ("args", obj(args)),
+        ])
+    }
+
+    #[test]
+    fn multi_key_parameter_edit_is_atomic() {
+        let mut engine = Engine::new();
+        engine.handle(&request("c1", "create", &[]));
+        let add = Value::Array(vec![obj(&[
+            ("op", text("add")),
+            ("element_id", text("d1")),
+            ("kind", text("diode")),
+            ("node_ids", Value::Array(vec![text("n0"), text("n1")])),
+        ])]);
+        engine.handle(&request(
+            "c2",
+            "topology_edit",
+            &[("base_revision", num(1.0)), ("ops", add)],
+        ));
+        let bad = engine.handle(&request(
+            "c3",
+            "parameter_edit",
+            &[
+                ("base_revision", num(2.0)),
+                ("element_id", text("d1")),
+                ("params", obj(&[
+                    ("emission", num(2.5)),
+                    ("is_a", num(-1.0)),
+                ])),
+            ],
+        ));
+        assert_eq!(bad.get("ok"), Some(&Value::Bool(false)));
+        let element = engine.circuit.elements.iter().find(|e| e.id == "d1").unwrap();
+        assert_eq!(element.params.get("emission"), Some(&1.0));
+        let good = engine.handle(&request(
+            "c4",
+            "parameter_edit",
+            &[
+                ("base_revision", num(2.0)),
+                ("element_id", text("d1")),
+                ("params", obj(&[
+                    ("emission", num(2.5)),
+                    ("is_a", num(1e-9)),
+                ])),
+            ],
+        ));
+        assert_eq!(good.get("ok"), Some(&Value::Bool(true)));
+        let element = engine.circuit.elements.iter().find(|e| e.id == "d1").unwrap();
+        assert_eq!(element.params.get("emission"), Some(&2.5));
+        assert_eq!(element.params.get("is_a"), Some(&1e-9));
+    }
+
+    #[test]
+    fn model_list_returns_registry_metadata() {
+        let mut engine = Engine::new();
+        let response = engine.handle(&request("c1", "model_list", &[]));
+        assert_eq!(response.get("ok"), Some(&Value::Bool(true)));
+        let models = response.get("result").and_then(|r| r.get("models")).and_then(Value::as_array).unwrap();
+        let vactrol = models.iter().find(|m| m.get("kind") == Some(&text("vactrol"))).unwrap();
+        assert_eq!(
+            vactrol.get("terminals").and_then(Value::as_array).unwrap().len(),
+            4
+        );
+        let params = vactrol.get("params").and_then(Value::as_array).unwrap();
+        assert!(params.iter().any(|p| p.get("key") == Some(&text("turn_on_s"))));
     }
 }

@@ -95,6 +95,158 @@ class EngineClientTests(unittest.TestCase):
         self.assertEqual(self.client.command("snapshot")["simulation_time_s"], 0.0)
 
 
+class SpstToggleTests(unittest.TestCase):
+    def setUp(self):
+        self.client = EngineClient()
+
+    def tearDown(self):
+        self.client.stop()
+
+    def test_run_stays_active_and_current_updates(self):
+        client = self.client
+        client.command("create", {"circuit_id": "run-switch"})
+        client.command("topology_edit", {
+            "base_revision": 1,
+            "ops": [
+                {"op": "add", "element_id": "v1", "kind": "voltage_source", "node_ids": ["n1", "gnd"]},
+                {"op": "add", "element_id": "gnd1", "kind": "ground", "node_ids": ["gnd"]},
+                {"op": "add", "element_id": "sw", "kind": "switch", "node_ids": ["n1", "n2"]},
+                {"op": "add", "element_id": "r1", "kind": "resistor", "node_ids": ["n2", "gnd"]},
+            ],
+        })
+        client.command("parameter_edit", {
+            "base_revision": 2, "element_id": "v1", "params": {"voltage_v": 10.0},
+        })
+        client.command("subscribe", {
+            "stream_id": "sw",
+            "signals": [{"id": "i:sw", "element_id": "sw", "quantity": "current", "unit": "A"}],
+        })
+        client.command("run")
+        client.command("step", {"dt_s": 5e-6, "steps": 100})
+        closed = client.command("snapshot")["measurements"][0]["value"]
+        self.assertGreater(closed, 0.0)
+        run_state = client.command("snapshot")["running"]
+        self.assertTrue(run_state)
+        client.command("parameter_edit", {
+            "base_revision": 3, "element_id": "sw", "params": {"closed": 0.0},
+        })
+        client.command("step", {"dt_s": 5e-6, "steps": 50})
+        opened = client.command("snapshot")["measurements"][0]["value"]
+        self.assertAlmostEqual(opened, 0.0, places=12)
+        run_state = client.command("snapshot")["running"]
+        self.assertTrue(run_state)
+
+    def test_toggle_changes_engine_current(self):
+        client = self.client
+        client.command("create", {"circuit_id": "switch-demo"})
+        client.command("topology_edit", {
+            "base_revision": 1,
+            "ops": [
+                {"op": "add", "element_id": "v1", "kind": "voltage_source", "node_ids": ["n1", "gnd"]},
+                {"op": "add", "element_id": "gnd1", "kind": "ground", "node_ids": ["gnd"]},
+                {"op": "add", "element_id": "sw", "kind": "switch", "node_ids": ["n1", "n2"]},
+                {"op": "add", "element_id": "r1", "kind": "resistor", "node_ids": ["n2", "gnd"]},
+            ],
+        })
+        client.command("parameter_edit", {
+            "base_revision": 2, "element_id": "v1", "params": {"voltage_v": 10.0},
+        })
+        client.command("subscribe", {
+            "stream_id": "sw",
+            "signals": [{"id": "i:sw", "element_id": "sw", "quantity": "current", "unit": "A"}],
+        })
+        client.command("step", {"dt_s": 5e-6, "steps": 200})
+        closed = client.command("snapshot")["measurements"][0]["value"]
+        self.assertGreater(closed, 0.0)
+        client.command("parameter_edit", {
+            "base_revision": 3, "element_id": "sw", "params": {"closed": 0.0},
+        })
+        client.command("step", {"dt_s": 5e-6, "steps": 50})
+        opened = client.command("snapshot")["measurements"][0]["value"]
+        self.assertAlmostEqual(opened, 0.0, places=12)
+        client.command("parameter_edit", {
+            "base_revision": 4, "element_id": "sw", "params": {"closed": 1.0},
+        })
+        client.command("step", {"dt_s": 5e-6, "steps": 50})
+        reclosed = client.command("snapshot")["measurements"][0]["value"]
+        self.assertGreater(reclosed, 0.0)
+
+
+class RegistryAndAtomicEditTests(unittest.TestCase):
+    def setUp(self):
+        self.client = EngineClient()
+
+    def tearDown(self):
+        self.client.stop()
+
+    def test_model_list_exposes_registry(self):
+        result = self.client.command("model_list")
+        kinds = {model["kind"]: model for model in result["models"]}
+        self.assertIn("vactrol", kinds)
+        self.assertEqual(len(kinds["vactrol"]["terminals"]), 4)
+        self.assertEqual(kinds["vactrol"]["terminals"], ["led_anode", "led_cathode", "cell_a", "cell_b"])
+        bjt = kinds["bjt"]
+        keys = {param["key"] for param in bjt["params"]}
+        self.assertIn("emission", keys)
+        self.assertIn("pnp", keys)
+
+    def test_multi_key_edit_rejects_atomically(self):
+        self.client.command("create", {"circuit_id": "atomic"})
+        self.client.command("topology_edit", {
+            "base_revision": 1,
+            "ops": [{"op": "add", "element_id": "d1", "kind": "diode", "node_ids": ["n0", "n1"]}],
+        })
+        with self.assertRaises(EngineError) as failure:
+            self.client.command("parameter_edit", {
+                "base_revision": 2,
+                "element_id": "d1",
+                "params": {"emission": 2.5, "is_a": -1.0},
+            })
+        self.assertEqual(failure.exception.code, "bad_request")
+        snapshot = self.client.command("snapshot")
+        self.assertEqual(snapshot["revision"], 2)
+        # neither key applied
+        export = self.client.command("export_circuit")
+        element = next(e for e in export["elements"] if e["id"] == "d1")
+        self.assertEqual(element["params"]["emission"], 1.0)
+        self.assertEqual(element["params"]["is_a"], 1e-12)
+
+    def test_repeat_edits_and_stale_revision(self):
+        self.client.command("create", {"circuit_id": "stale"})
+        self.client.command("topology_edit", {
+            "base_revision": 1,
+            "ops": [{"op": "add", "element_id": "r1", "kind": "resistor", "node_ids": ["n0", "n1"]}],
+        })
+        self.client.command("parameter_edit", {
+            "base_revision": 2, "element_id": "r1",
+            "params": {"resistance_ohm": 1000},
+        })
+        with self.assertRaises(EngineError) as stale:
+            self.client.command("parameter_edit", {
+                "base_revision": 2, "element_id": "r1",
+                "params": {"resistance_ohm": 2000},
+            })
+        self.assertEqual(stale.exception.code, "stale_revision")
+        self.client.command("parameter_edit", {
+            "base_revision": 3, "element_id": "r1",
+            "params": {"resistance_ohm": 2000},
+        })
+        export = self.client.command("export_circuit")
+        element = next(e for e in export["elements"] if e["id"] == "r1")
+        self.assertEqual(element["params"]["resistance_ohm"], 2000)
+
+    def test_vactrol_terminal_order(self):
+        self.client.command("create", {"circuit_id": "vactrol"})
+        self.client.command("topology_edit", {
+            "base_revision": 1,
+            "ops": [{"op": "add", "element_id": "vact", "kind": "vactrol",
+                     "node_ids": ["led_a", "led_k", "cell_a", "cell_b"]}],
+        })
+        export = self.client.command("export_circuit")
+        element = next(e for e in export["elements"] if e["id"] == "vact")
+        self.assertEqual(element["nodes"], ["led_a", "led_k", "cell_a", "cell_b"])
+
+
 class HttpApiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

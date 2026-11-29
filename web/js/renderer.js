@@ -1,4 +1,4 @@
-import { GRID, snap, nodeId } from "./circuit.js";
+import { GRID, snap, nodeId, terminalPoints } from "./circuit.js";
 import { drawSymbol, hitTest, COLORS } from "./symbols.js";
 
 export class SchematicView {
@@ -20,13 +20,19 @@ export class SchematicView {
     this.lastFrame = 0;
     this.panMode = false;
     this.dpr = 1;
+    this.lastClickTime = 0;
 
     canvas.addEventListener("pointerdown", (event) => this.onDown(event));
     canvas.addEventListener("pointermove", (event) => this.onMove(event));
     canvas.addEventListener("pointerup", (event) => this.onUp(event));
     canvas.addEventListener("pointercancel", (event) => this.onUp(event));
     canvas.addEventListener("wheel", (event) => this.onWheel(event), { passive: false });
-    canvas.addEventListener("contextmenu", (event) => event.preventDefault());
+    canvas.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      const world = this.toWorld(event.clientX, event.clientY);
+      const hit = this.findHit(world);
+      this.callbacks.onContextMenu?.(event.clientX, event.clientY, world, hit);
+    });
     this.resize();
     new ResizeObserver(() => this.resize()).observe(canvas);
     requestAnimationFrame((time) => this.frame(time));
@@ -40,9 +46,23 @@ export class SchematicView {
     this.snapshot = snapshot;
   }
 
+  startPlacement(kind, defaults = null) {
+    this.tool = "select";
+    this.wireStart = null;
+    this.placement = { kind, defaults };
+    this.canvas.style.cursor = "crosshair";
+  }
+
+  cancelPlacement() {
+    this.placement = null;
+    this.canvas.style.cursor = "default";
+  }
+
   setTool(tool) {
     this.tool = tool;
     this.wireStart = null;
+    this.placement = null;
+    this.canvas.style.cursor = tool === "wire" ? "crosshair" : tool === "pan" ? "grab" : "default";
     this.canvas.style.cursor = tool === "pan" ? "grab" : tool === "wire" ? "crosshair" : "default";
   }
 
@@ -66,16 +86,15 @@ export class SchematicView {
     };
   }
 
-  toScreen(x, y) {
-    const rect = this.canvas.getBoundingClientRect();
-    return {
-      x: (x - this.camera.x) * this.zoom + rect.width / 2,
-      y: (y - this.camera.y) * this.zoom + rect.height / 2,
-    };
-  }
-
   onDown(event) {
     this.canvas.setPointerCapture(event.pointerId);
+    const now = performance.now();
+    if (now - this.lastClickTime < 300 && this.tool !== "wire" && !this.panMode) {
+      const world = this.toWorld(event.clientX, event.clientY);
+      const hit = this.findHit(world);
+      this.callbacks.onDoubleClick?.(hit ? hit.id : null);
+    }
+    this.lastClickTime = now;
     const world = this.toWorld(event.clientX, event.clientY);
     if (event.button === 1 || event.button === 2 || this.tool === "pan" || this.panMode) {
       this.pointer = { mode: "pan", x: event.clientX, y: event.clientY, camera: { ...this.camera } };
@@ -83,13 +102,21 @@ export class SchematicView {
     }
     if (this.tool === "wire") {
       this.pointerWorld = world;
-      const point = { x: snap(world.x), y: snap(world.y) };
+      const point = this.snapToTerminal(world);
       if (!this.wireStart) {
         this.wireStart = point;
       } else {
         this.callbacks.onWire?.(this.wireStart, point);
         this.wireStart = null;
       }
+      return;
+    }
+    if (this.placement) {
+      const point = this.snapToTerminal(world);
+      const kind = this.placement.kind;
+      const defaults = this.placement.defaults ? { ...this.placement.defaults } : null;
+      this.placement = null;
+      this.callbacks.onPlace?.(kind, point.x, point.y, point.x + GRID * 5, point.y, defaults, point);
       return;
     }
     const hit = this.findHit(world);
@@ -133,6 +160,33 @@ export class SchematicView {
     }
     this.pointer = null;
     this.preview = null;
+  }
+
+  snapToTerminal(world) {
+    let best = null;
+    if (this.document) {
+      for (const element of this.document.elements) {
+        const posts = terminalPoints(element);
+        posts.forEach((point, postIndex) => {
+          const distance = Math.hypot(world.x - point.x, world.y - point.y);
+          if (distance <= 14 && (!best || distance < best.distance)) {
+            best = {
+              x: snap(point.x),
+              y: snap(point.y),
+              elementId: element.id,
+              postIndex,
+              nodeId: element.nodes?.[postIndex] || null,
+              distance,
+            };
+          }
+        });
+      }
+    }
+    if (best) {
+      const { elementId, postIndex, nodeId, ...rest } = best;
+      return { ...rest, elementId, postIndex, nodeId };
+    }
+    return { x: snap(world.x), y: snap(world.y), elementId: null, postIndex: null, nodeId: null };
   }
 
   onWheel(event) {
@@ -194,6 +248,21 @@ export class SchematicView {
       this.drawCurrent(ctx, shifted, currents.get(`i:${element.id}`) || 0);
     }
 
+    if (this.placement && this.pointerWorld) {
+      const point = this.snapToTerminal(this.pointerWorld);
+      const kind = this.placement.kind;
+      const ghost = {
+        id: "__placement",
+        kind,
+        x: point.x,
+        y: point.y,
+        x2: point.x + GRID * 5,
+        y2: point.y,
+        nodes: [],
+        params: { ...(this.placement.defaults || {}) },
+      };
+      this.drawPlacementGhost(ctx, ghost);
+    }
     if (this.wireStart) {
       const end = this.pointerWorld || this.wireStart;
       ctx.save();
@@ -230,14 +299,14 @@ export class SchematicView {
   }
 
   drawTerminals(ctx, element, voltages) {
-    const points = element.kind === "ground"
-      ? [[element.x, element.y]]
-      : [[element.x, element.y], [element.x2, element.y2]];
+    const points = terminalPoints(element);
+    this.drawLeads(ctx, element);
+    const names = this.terminalNames(element.kind);
     element.nodes.forEach((node, index) => {
-      if (!points[index]) return;
-      const [x, y] = points[index];
+      const point = points[index];
+      if (!point) return;
       ctx.beginPath();
-      ctx.arc(x, y, 3.5 / this.zoom, 0, Math.PI * 2);
+      ctx.arc(point.x, point.y, 3.5 / this.zoom, 0, Math.PI * 2);
       ctx.fillStyle = "#dbe6f4";
       ctx.fill();
       const voltage = voltages.get(node);
@@ -245,9 +314,78 @@ export class SchematicView {
         ctx.fillStyle = "#7f8fa4";
         ctx.font = `${10 / this.zoom}px ui-monospace, monospace`;
         ctx.textAlign = "left";
-        ctx.fillText(`${voltage.toFixed(2)}V`, x + 6 / this.zoom, y - 8 / this.zoom);
+        ctx.fillText(`${voltage.toFixed(2)}V`, point.x + 6 / this.zoom, point.y - 8 / this.zoom);
+      }
+      if (names[index]) {
+        ctx.fillStyle = "#7f8fa4";
+        ctx.font = `${9 / this.zoom}px ui-monospace, monospace`;
+        ctx.textAlign = "left";
+        ctx.fillText(names[index], point.x + 5 / this.zoom, point.y + 12 / this.zoom);
       }
     });
+  }
+
+  drawLeads(ctx, element) {
+    const { kind } = element;
+    if (kind === "bjt") {
+      const cx = (element.x + element.x2) / 2;
+      const cy = (element.y + element.y2) / 2;
+      ctx.beginPath();
+      ctx.moveTo(element.x2, element.y2 + GRID * 2);
+      ctx.lineTo(element.x2, cy + 10);
+      ctx.lineTo(cx + 18, cy + 10);
+      ctx.strokeStyle = "#8fa2b8";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    } else if (kind === "vactrol") {
+      const cx = (element.x + element.x2) / 2;
+      const cy = (element.y + element.y2) / 2;
+      ctx.beginPath();
+      ctx.moveTo(element.x, element.y + GRID * 2);
+      ctx.lineTo(element.x, cy + 30);
+      ctx.lineTo(cx - 16, cy + 30);
+      ctx.moveTo(element.x2, element.y2 + GRID * 2);
+      ctx.lineTo(element.x2, cy + 30);
+      ctx.lineTo(cx + 16, cy + 30);
+      ctx.strokeStyle = "#8fa2b8";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+  }
+
+  terminalNames(kind) {
+    const registry = this.registry?.get(kind);
+    if (registry) return registry.terminals || [];
+    const table = {
+      bjt: ["base", "collector", "emitter"],
+      mosfet: ["gate", "source", "drain"],
+      vactrol: ["led_anode", "led_cathode", "cell_a", "cell_b"],
+    };
+    return table[kind] || [];
+  }
+
+  drawPlacementGhost(ctx, element) {
+    ctx.save();
+    ctx.globalAlpha = 0.55;
+    this.drawLeads(ctx, element);
+    drawSymbol(ctx, element, {});
+    const points = terminalPoints(element);
+    const names = this.terminalNames(element.kind);
+    const voltages = new Map();
+    element.nodes = names.map((_, i) => `__p${i}`);
+    names.forEach((name, index) => {
+      const point = points[index];
+      if (!point) return;
+      ctx.beginPath();
+      ctx.arc(point.x, point.y, 3.5 / this.zoom, 0, Math.PI * 2);
+      ctx.fillStyle = "#dbe6f4";
+      ctx.fill();
+      ctx.fillStyle = "#ffd166";
+      ctx.font = `${10 / this.zoom}px ui-monospace, monospace`;
+      ctx.textAlign = "left";
+      ctx.fillText(name, point.x + 6 / this.zoom, point.y - 6 / this.zoom);
+    });
+    ctx.restore();
   }
 
   drawCurrent(ctx, element, current) {

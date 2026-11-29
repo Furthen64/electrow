@@ -18,7 +18,96 @@ export const TERMINALS = {
   inductor: 2,
   diode: 2,
   switch: 2,
+  bjt: 3,
+  mosfet: 3,
+  vactrol: 4,
 };
+
+export function terminalPoints(element) {
+  const { kind, x, y, x2, y2 } = element;
+  if (kind === "ground") return [{ x, y }];
+  if (kind === "bjt" || kind === "mosfet") {
+    return [{ x, y }, { x: x2, y: y2 }, { x: x2, y: y2 + GRID * 2 }];
+  }
+  if (kind === "vactrol") {
+    return [
+      { x, y },
+      { x, y: y + GRID * 2 },
+      { x: x2, y: y2 },
+      { x: x2, y: y2 + GRID * 2 },
+    ];
+  }
+  return [{ x, y }, { x: x2, y: y2 }];
+}
+
+export const ENGINEERING_MULTIPLIERS = {
+  "k": 1e3, "K": 1e3, "M": 1e6, "m": 1e-3, "u": 1e-6, "µ": 1e-6, "μ": 1e-6,
+  "n": 1e-9, "p": 1e-12, "G": 1e9, "T": 1e12,
+};
+
+export const UNIT_ALIASES = {
+  ohm: ["ohm", "ohms", "Ω", "ω"],
+  v: ["v", "volt", "volts"],
+  a: ["a", "amp", "amps", "ampere", "amperes"],
+  f: ["f", "farad", "farads"],
+  h: ["h", "henry", "henrys"],
+  s: ["s", "sec", "secs", "second", "seconds"],
+  "a/v²": ["a/v²", "a/v2", "a/v^2"],
+};
+
+function normalizeUnit(unit) {
+  return String(unit || "").trim().toLowerCase();
+}
+
+export function parseEngineering(text, unit = null) {
+  if (typeof text === "number") {
+    return Number.isFinite(text) ? { ok: true, value: text } : { ok: false, error: "nonfinite number" };
+  }
+  if (text == null) return { ok: false, error: "empty value" };
+  const raw = String(text).trim();
+  if (!raw) return { ok: false, error: "empty value" };
+  const match = raw.match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*([\p{L}µμ·Ω]*)$/u);
+  if (!match) return { ok: false, error: "invalid number" };
+  const number = Number(match[1]);
+  if (!Number.isFinite(number)) return { ok: false, error: "number must be finite" };
+  const suffix = match[2] || "";
+  const prefix = suffix[0] || "";
+  const prefixMultiplier = ENGINEERING_MULTIPLIERS[prefix];
+  let multiplier = 1;
+  let rest = suffix;
+  if (prefixMultiplier !== undefined) {
+    multiplier = prefixMultiplier;
+    rest = suffix.slice(1);
+  }
+  const value = number * multiplier;
+  if (!Number.isFinite(value)) return { ok: false, error: "nonfinite number" };
+  if (unit === null || unit === undefined || unit === "" || unit === "1") {
+    return { ok: true, value };
+  }
+  const fieldUnit = normalizeUnit(unit);
+  if (!rest) return { ok: true, value };
+  const aliases = UNIT_ALIASES[fieldUnit];
+  if (!aliases || !aliases.includes(rest.trim().toLowerCase())) {
+    return { ok: false, error: `wrong unit (expected ${unit})` };
+  }
+  return { ok: true, value };
+}
+
+export function formatEngineering(value) {
+  if (value === undefined || value === null || !Number.isFinite(value)) return "?";
+  if (value === 0) return "0";
+  const absolute = Math.abs(value);
+  const table = [
+    [1e12, "T"], [1e9, "G"], [1e6, "M"], [1e3, "k"], [1, ""], [1e-3, "m"], [1e-6, "µ"], [1e-9, "n"], [1e-12, "p"],
+  ];
+  for (const [scale, suffix] of table) {
+    if (absolute >= scale) {
+      const scaled = value / scale;
+      return `${Number(scaled.toPrecision(3))}${suffix}`;
+    }
+  }
+  return value.toPrecision(3);
+}
 
 export const DEFAULT_PARAMS = {
   wire: {},
@@ -60,32 +149,31 @@ export class CircuitDocument {
   }
 
   nodesFor(kind, x, y, x2, y2) {
-    if (kind === "ground") return [nodeId(x, y)];
-    const first = nodeId(x, y);
-    const second = nodeId(x2, y2);
-    if (kind === "bjt" || kind === "mosfet") {
-      return [first, second, nodeId(x2, y2 + GRID * 2)];
-    }
-    if (kind === "vactrol") {
-      return [
-        first,
-        nodeId(x, y + GRID * 2),
-        second,
-        nodeId(x2, y2 + GRID * 2),
-      ];
-    }
-    return [first, second];
+    const element = { kind, x, y, x2, y2 };
+    return terminalPoints(element).map((point) => nodeId(point.x, point.y));
   }
 
   commit(change) {
-    this.undoStack.push(clone(this.elements));
+    const snapshot = clone(this.elements);
+    const token = { snapshot, prevRedo: this.redoStack };
+    this.undoStack.push(snapshot);
     if (this.undoStack.length > 60) this.undoStack.shift();
-    this.redoStack.length = 0;
+    this.redoStack = [];
     change(this.elements);
+    return token;
+  }
+
+  revertCommit(token) {
+    if (!token) return false;
+    const top = this.undoStack[this.undoStack.length - 1];
+    if (!top || top !== token.snapshot) return false;
+    this.undoStack.pop();
+    this.redoStack = token.prevRedo;
+    this.elements = token.snapshot;
     return true;
   }
 
-  add(kind, x, y, x2 = x + GRID * 4, y2 = y, requestedId = null) {
+  add(kind, x, y, x2 = x + GRID * 4, y2 = y, requestedId = null, defaultOverrides = null, explicitNodes = null) {
     const generated = `d${this.nextId++}`;
     const id = requestedId || generated;
     if (this.find(id)) return null;
@@ -97,8 +185,8 @@ export class CircuitDocument {
         y: snap(y),
         x2: snap(x2),
         y2: snap(y2),
-        nodes: this.nodesFor(kind, x, y, x2, y2),
-        params: { ...DEFAULT_PARAMS[kind] },
+        nodes: explicitNodes ? [...explicitNodes] : this.nodesFor(kind, x, y, x2, y2),
+        params: { ...DEFAULT_PARAMS[kind], ...(defaultOverrides || {}) },
       });
     });
     return id;
@@ -135,6 +223,29 @@ export class CircuitDocument {
     if (!element || element.params[key] === value) return;
     this.commit((elements) => {
       elements.find((candidate) => candidate.id === id).params[key] = value;
+    });
+  }
+
+  setParams(id, values) {
+    const element = this.find(id);
+    if (!element) return null;
+    let changed = false;
+    for (const [key, value] of Object.entries(values)) {
+      if (element.params[key] !== value) { changed = true; break; }
+    }
+    if (!changed) return null;
+    return this.commit((elements) => {
+      const target = elements.find((candidate) => candidate.id === id);
+      Object.assign(target.params, values);
+    });
+  }
+
+  restoreParams(id, params) {
+    const element = this.find(id);
+    if (!element) return;
+    this.commit((elements) => {
+      const target = elements.find((candidate) => candidate.id === id);
+      Object.assign(target.params, params);
     });
   }
 
@@ -180,23 +291,48 @@ export class CircuitDocument {
         ops.push({ op: "connect", element_id: element.id, node_ids: [...element.nodes] });
       }
     }
+    let baseline = this.synced.map((element) => ({
+      id: element.id,
+      kind: element.kind,
+      nodes: [...element.nodes],
+      params: { ...element.params },
+    }));
     if (ops.length) {
       const result = await transport.send("topology_edit", {
         base_revision: transport.revision,
         ops,
       });
-      if (!result.ok) return result;
+      if (!result.ok) {
+        this.synced = baseline;
+        return result;
+      }
+      baseline = this.elements.map((element) => {
+        const previous = before.get(element.id);
+        return {
+          id: element.id,
+          kind: element.kind,
+          nodes: [...element.nodes],
+          params: previous ? { ...previous.params } : {},
+        };
+      });
     }
+    const baselineMap = new Map(baseline.map((element) => [element.id, element]));
     for (const element of this.elements) {
-      const previous = before.get(element.id);
+      const previous = baselineMap.get(element.id);
+      const changed = {};
       for (const [key, value] of Object.entries(element.params)) {
         if (previous && previous.params[key] === value) continue;
-        const result = await transport.send("parameter_edit", {
-          base_revision: transport.revision,
-          element_id: element.id,
-          params: { [key]: value },
-        });
-        if (!result.ok) return result;
+        changed[key] = value;
+      }
+      if (!Object.keys(changed).length) continue;
+      const result = await transport.send("parameter_edit", {
+        base_revision: transport.revision,
+        element_id: element.id,
+        params: changed,
+      });
+      if (!result.ok) {
+        this.synced = baseline;
+        return result;
       }
     }
     this.synced = clone(this.elements);

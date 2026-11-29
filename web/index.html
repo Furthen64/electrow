@@ -4,6 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Electrow</title>
+    <link rel="icon" href="/favicon.ico">
     <link rel="stylesheet" href="/style.css">
     <script type="module" src="/app.js"></script>
   </head>
@@ -111,17 +112,6 @@
     </nav>
 
     <main class="grid">
-      <section class="panel panel-primary">
-        <h2>Quick start</h2>
-        <p class="hint">New here? Build a working circuit in one click, then press Run.</p>
-        <div class="button-row">
-          <button id="btn-divider" class="primary">Create divider demo</button>
-          <button id="btn-new">New empty circuit</button>
-          <button id="btn-hello">Check connection</button>
-        </div>
-        <p class="hint">The demo is a 10 V source with two 1 kΩ resistors. <code>vout</code> should read 5 V.</p>
-      </section>
-
       <section class="panel panel-wide">
         <h2>Schematic</h2>
         <div class="toolbar">
@@ -137,6 +127,29 @@
         <div id="palette" class="palette"></div>
         <canvas id="schematic" class="schematic-canvas" tabindex="0"></canvas>
         <p id="editor-status" class="hint">Pick a component, click the canvas to place it. Drag to move, scroll to zoom, space-drag to pan.</p>
+      </section>
+
+      <section class="panel panel-wide" id="properties-panel">
+        <h2>Properties</h2>
+        <p class="hint" data-empty>Select a component on the schematic to edit its values.</p>
+        <div data-body hidden>
+          <h3 data-title>—</h3>
+          <p class="hint" data-subtitle>—</p>
+          <div class="terminal-chips" data-terminals></div>
+          <div class="prop-fields" data-fields></div>
+          <div class="form-row" data-preset hidden>
+            <label>BJT preset<select id="prop-preset">
+              <option value="">choose…</option>
+              <option value="2N2222">2N2222</option>
+              <option value="2N2222A">2N2222A</option>
+              <option value="2N3904">2N3904</option>
+            </select></label>
+            <button id="btn-apply-preset-props" type="button">Apply preset</button>
+          </div>
+          <div class="button-row">
+            <button id="btn-toggle-switch" type="button" hidden>Toggle switch</button>
+          </div>
+        </div>
       </section>
 
       <section class="panel">
@@ -182,25 +195,33 @@
             <option value="wire">wire</option>
             <option value="ground">ground</option>
           </select></label>
-          <label>Node A<input id="build-node-a" value="n1"></label>
-          <label>Node B<input id="build-node-b" value="n2"></label>
         </div>
+        <div id="build-nodes" class="build-nodes"></div>
         <div class="button-row"><button id="btn-add-element">Add element</button></div>
         <hr>
         <p class="hint">Edit a parameter of an existing element.</p>
         <div class="form-row">
           <label>Element id<input id="param-id" value="r1"></label>
           <label>Parameter<select id="param-key">
-            <option value="resistance_ohm">resistance_ohm (Ω)</option>
-            <option value="voltage_v">voltage_v (V)</option>
-            <option value="current_a">current_a (A)</option>
-            <option value="capacitance_f">capacitance_f (F)</option>
-            <option value="inductance_h">inductance_h (H)</option>
-            <option value="closed">closed (0/1)</option>
-            <option value="beta">beta</option>
-            <option value="vt">vt (V)</option>
+            <option value="resistance_ohm">Resistance (Ω)</option>
+            <option value="voltage_v">Voltage (V)</option>
+            <option value="current_a">Current (A)</option>
+            <option value="capacitance_f">Capacitance (F)</option>
+            <option value="inductance_h">Inductance (H)</option>
+            <option value="closed">Closed (0/1)</option>
+            <option value="beta">Beta</option>
+            <option value="vt">Threshold voltage (V)</option>
+            <option value="is_a">Saturation current (A)</option>
+            <option value="emission">Emission coefficient</option>
+            <option value="pnp">PNP variant (0/1)</option>
+            <option value="dark_resistance_ohm">Dark resistance (Ω)</option>
+            <option value="resistance_at_1ma_ohm">Resistance at 1 mA (Ω)</option>
+            <option value="response_exponent">Response exponent</option>
+            <option value="minimum_resistance_ohm">Minimum resistance (Ω)</option>
+            <option value="turn_on_s">Turn-on time constant (s)</option>
+            <option value="turn_off_s">Turn-off time constant (s)</option>
           </select></label>
-          <label>Value<input id="param-value" type="number" value="1000"></label>
+          <label>Value<input id="param-value" type="text" value="1000"></label>
         </div>
         <div class="button-row"><button id="btn-set-param">Set parameter</button></div>
         <hr>
@@ -292,5 +313,6 @@
         <pre id="response" class="output">No command sent yet.</pre>
       </section>
     </main>
-  </body>
+  <div id="context-menu" class="context-menu" hidden></div>
+</body>
 </html>

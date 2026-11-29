@@ -1,0 +1,52 @@
+# Electrow CircuitJS follow-up tasks
+
+This backlog starts from checkpoint `2216907`. It uses the checked-out CircuitJS forks as behavior references and continues the previous task numbering. All tasks are open. Dependencies below identify which earlier slices are useful and where they are required for end-to-end verification.
+
+# Electrow implementation tasks
+
+Goal: preserve the interactive Falstad experience while moving circuit simulation into Rust, hosting a local web UI through Python, and keeping browser JavaScript simple.
+
+## Execution order
+
+First list of tasks (now completed)
+
+| Task | Scope | Depends on |
+|---|---|---|
+| [01](01-reference-analysis.md) | Compare reference source snapshots | — |
+| [02](02-architecture.md) | Define boundaries and contracts | 01 |
+| [03](03-rust-solver.md) | Port numerical simulation core | 02 |
+| [04](04-component-models.md) | Port component models | 03 |
+| [05](05-circuit-format.md) | Circuit data and Falstad import/export | 02, 04 |
+| [06](06-python-backend.md) | Local server and Rust integration | 02, 03, 05 |
+| [07](07-web-ui.md) | Interactive browser schematic | 05, 06 |
+| [08](08-validation.md) | Numerical and integration verification | Start with 03; continue throughout |
+| [09](09-performance.md) | Profile and optimize | 08 |
+| [10](10-fork-features.md) | Select and integrate additional features | 04, 07, 08 |
+| [11](11-release.md) | Packaging and release readiness | 06–10 |
+
+
+Current list of tasks:
+
+| Task | Current gap | Suggested order |
+| --- | --- | --- |
+| [12. Component palette and properties](12-component-palette-and-properties.md) | Existing Rust models and parameters are only partly exposed in the browser | Start here |
+| [13. Schematic editing and geometry](13-schematic-editing-and-geometry.md) | Geometry is lost on export, and common editing operations are missing | Start alongside 12. Share terminal geometry with 12 |
+| [14. Scope channels and acquisition](14-scope-channels-and-acquisition.md) | Measurements work through the API, but manual subscriptions never become plotted traces. Polling misses intermediate samples | Start with existing snapshots, then add acquisition |
+| [15. Circuit files, sharing and import feedback](15-circuit-files-sharing-and-import-feedback.md) | Basic server saves and text/XML import exist. Local file workflows, clear import reports and export formats are incomplete | Start import feedback independently. Use 13 for layout round trips |
+| [16. Simulation controls and DC operating point](16-simulation-controls-and-dc-operating-point.md) | Run uses fixed driver settings. Imported timestep options are stored without configuring the solver. DC analysis is missing | Start before waveform timing and advanced acquisition |
+| [17. Sources and waveforms](17-sources-and-waveforms.md) | Independent sources are DC-only. Common AC, pulse, clock and rail circuits cannot be reproduced | Use 12 and 16 for the browser workflow |
+| [18. Passive components, switches and magnetics](18-passive-components-switches-and-magnetics.md) | Core RLC and SPST exist. Interactive and coupled devices are missing | Start with SPST, potentiometers and initial conditions. Use 17 for AC validation |
+| [19. Semiconductor models](19-semiconductor-models.md) | Basic diodes and transistors exist. Common variants, parameters and model records are missing | Use 12 for properties and 17 for rectifier and switching fixtures |
+| [20. Analog building blocks](20-analog-building-blocks.md) | Controlled sources, op-amps and analog ICs are missing | Start with controlled sources. Use 17 for time-domain examples |
+| [21. Logic and mixed-signal components](21-logic-and-mixed-signal-components.md) | Digital components and their interaction with analog networks are missing | Use clocks from 17 and comparator or controlled-source work from 20 where applicable |
+| [22. Instruments, annotations and presentation](22-instruments-annotations-and-presentation.md) | The web UI displays readings and diagnostics, with few schematic instruments or display controls | Use 13 for geometry and 14 for measurement targets |
+| [23. Subcircuits, examples and import coverage](23-subcircuits-examples-and-import-coverage.md) | One built-in demo and a narrow import subset. Reusable blocks and a circuit library are missing | Start the example library early. Expand as 13–22 land |
+| [24. Audio, data and embedding](24-audio-data-and-embedding.md) | No capture/playback, sampled inputs or embedding API | Use 14 for acquisition and 17 for input timing |
+| [25. Solver scaling and regression coverage](25-solver-scaling-and-regression-coverage.md) | Larger circuits hit dense-solver costs. New component families need numerical coverage | Extend fixtures and benchmarks alongside model work. Measure before selecting optimizations |
+
+## Implementation boundaries
+
+- Keep the reference checkouts read-only and follow the existing [provenance policy](../PROVENANCE.md). The reference class names in each task are starting points for checking behavior and dump formats. In the Vactrol and LVLabs checkouts, the Java classes are under `src/com/lushprojects/circuitjs1/client/`.
+- Keep simulation state, component physics, and authoritative measurements in Rust. Python owns the worker and HTTP/file workflows. The browser renders results and sends user edits.
+- Track what works at the engine, import, and browser levels. A new device should have a numeric fixture and a normal placement/edit workflow. For features intended to load CircuitJS circuits, exercise real-format records and report unimplemented variants explicitly.
+- Keep existing Electrow documents loadable when adding fields. Check save/reload and reopening imported circuits whenever the work touches persistence. Use the repository verification commands for implementation work. [Agent instructions](../AGENTS.md)

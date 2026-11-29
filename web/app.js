@@ -1,5 +1,5 @@
 import { Transport } from "./js/transport.js";
-import { CircuitDocument, snap, TERMINALS } from "./js/circuit.js";
+import { CircuitDocument, snap, parseEngineering, formatEngineering } from "./js/circuit.js";
 import { SchematicView } from "./js/renderer.js";
 import { Scope } from "./js/scope.js";
 import { Editor } from "./js/editor.js";
@@ -20,6 +20,21 @@ const editor = new Editor({
   onSave: () => saveFile(),
   onOpen: () => loadFile(),
   onNew: () => newCircuit(),
+});
+
+document.getElementById("btn-apply-preset-props")?.addEventListener("click", async () => {
+  const name = document.getElementById("prop-preset").value;
+  const id = editor.selected;
+  if (!name || !id) return;
+  const ok = await editor.applyPreset(id, name);
+  if (!ok) showResult({ ok: false, error: { code: "bad_request", message: "Select a bjt element" } });
+});
+
+document.getElementById("btn-toggle-switch")?.addEventListener("click", () => editor.toggleSwitch());
+
+document.addEventListener("click", (event) => {
+  const menu = document.getElementById("context-menu");
+  if (menu && !menu.hidden && !menu.contains(event.target)) menu.hidden = true;
 });
 
 const els = {
@@ -181,7 +196,7 @@ function bindMenus() {
     "save": () => saveFile(),
     "focus-import": () => focusField("dump-input"),
     "export": () => document.getElementById("btn-export").click(),
-    "health": () => document.getElementById("btn-hello").click(),
+    "health": () => health(),
     "undo": () => editor.undo(),
     "redo": () => editor.redo(),
     "delete": () => editor.deleteSelected(),
@@ -194,7 +209,7 @@ function bindMenus() {
     "focus-build": () => focusField("build-kind"),
     "focus-param": () => focusField("param-id"),
     "focus-preset": () => focusField("transistor-preset"),
-    "demo": () => document.getElementById("btn-divider").click(),
+    "demo": () => buildDividerDemo(),
     "refresh-files": () => document.getElementById("btn-refresh-files").click(),
     "run": () => document.getElementById("btn-run").click(),
     "pause": () => document.getElementById("btn-pause").click(),
@@ -240,53 +255,123 @@ async function buildDividerDemo() {
   document.getElementById("signal-id").value = lower;
 }
 
-bind("btn-hello", async () => {
-  const health = await transport.health();
-  if (health.ok) {
-    els.engineInfo.textContent = health.data.engine_version ? `engine ${health.data.engine_version}` : "engine: unknown";
-    setBadge(els.status, "connected", "good");
-    els.response.textContent = JSON.stringify(health.data, null, 2);
-  } else {
-    setBadge(els.status, "disconnected", "bad");
-    els.response.textContent = String(health.error);
+function buildTerminalInputs(kind) {
+  const container = document.getElementById("build-nodes");
+  container.replaceChildren();
+  const registry = editor.registryFor(kind);
+  const terminals = registry?.terminals || { bjt: ["base","collector","emitter"], mosfet: ["gate","source","drain"], vactrol: ["led_anode","led_cathode","cell_a","cell_b"] }[kind] || ["a","b"];
+  for (let index = 0; index < terminals.length; index += 1) {
+    const wrap = document.createElement("label");
+    wrap.className = "build-node-field";
+    wrap.textContent = `${terminals[index]} `;
+    const input = document.createElement("input");
+    input.type = "text";
+    input.value = `n${index + 1}`;
+    input.className = "build-node-input";
+    input.dataset.terminal = String(index);
+    wrap.append(input);
+    container.append(wrap);
   }
-});
-bind("btn-new", () => newCircuit());
-bind("btn-divider", buildDividerDemo);
+}
+
+document.getElementById("build-kind")?.addEventListener("change", (event) => buildTerminalInputs(event.target.value));
+buildTerminalInputs(document.getElementById("build-kind")?.value || "resistor");
 
 bind("btn-add-element", async () => {
   const kind = document.getElementById("build-kind").value;
-  const nodeA = document.getElementById("build-node-a").value.trim();
-  const nodeB = document.getElementById("build-node-b").value.trim();
+  buildTerminalInputs(kind);
+  const manualId = document.getElementById("build-id").value.trim() || null;
+  if (manualId && documentModel.find(manualId)) {
+    editor.status(`Element id "${manualId}" already exists`);
+    return;
+  }
   const id = documentModel.add(
     kind,
     snap(view.camera.x),
     snap(view.camera.y),
     snap(view.camera.x + 100),
     snap(view.camera.y),
-    document.getElementById("build-id").value.trim() || null
+    manualId
   );
+  if (!id) {
+    editor.status("Element add failed");
+    return;
+  }
   const element = documentModel.find(id);
-  if (TERMINALS[kind] === 2) element.nodes = [nodeA, nodeB];
-  await editor.sync();
+  const inputs = [...document.querySelectorAll("#build-nodes .build-node-input")];
+  const nodeIds = inputs.map((input, index) => input.value.trim() || `n${index + 1}`);
+  const seen = new Set();
+  const invalid = [];
+  for (const node of nodeIds) {
+    if (seen.has(node)) invalid.push(node);
+    seen.add(node);
+  }
+  if (invalid.length) {
+    editor.status(`Duplicate node ids: ${invalid.join(", ")}`);
+    documentModel.remove(id);
+    await editor.sync();
+    return;
+  }
+  element.nodes = nodeIds;
+  const result = await editor.sync();
+  if (result && !result.ok) {
+    editor.status(`Add rejected: ${result.error?.message}`);
+    documentModel.remove(id);
+    await editor.sync();
+    return;
+  }
   editor.status(`Added ${kind} ${id}`);
   document.getElementById("param-id").value = id;
+  document.getElementById("param-id").focus();
 });
 
 bind("btn-set-param", async () => {
   const id = document.getElementById("param-id").value.trim();
   const key = document.getElementById("param-key").value;
-  const value = Number(document.getElementById("param-value").value);
-  if (documentModel.find(id)) {
-    documentModel.setParam(id, key, value);
-    await editor.sync();
-  } else {
+  const raw = document.getElementById("param-value").value.trim();
+  const element = documentModel.find(id);
+  const registry = element ? editor.registryFor(element.kind) : null;
+  const param = registry?.params.find((p) => p.key === key);
+  const before = element?.params[key];
+  const parsed = parseEngineering(raw, param && param.unit !== "1" ? param.unit : null);
+  if (!parsed.ok) {
+    editor.status(`Invalid value: ${parsed.error}`);
+    return;
+  }
+  const value = parsed.value;
+  if (!element) {
     await showResult(transport.send("parameter_edit", {
       base_revision: transport.revision,
       element_id: id,
       params: { [key]: value },
     }));
+    return;
   }
+  if (param?.binary && value !== 0 && value !== 1) {
+    editor.status("Value must be 0 or 1");
+    return;
+  }
+  if (param?.positive && value <= 0) {
+    editor.status("Value must be positive");
+    return;
+  }
+  if (before === value) {
+    editor.status("No change");
+    return;
+  }
+  const token = documentModel.setParams(id, { [key]: value });
+  const result = await editor.sync();
+  if (result && !result.ok) {
+    const code = result.error?.code;
+    if (code !== "stale_revision" && code !== "session_lost") {
+      documentModel.revertCommit(token);
+      editor.status(`Rejected: ${result.error?.message}`);
+    } else {
+      editor.status("Stale session refreshed");
+    }
+    return;
+  }
+  editor.status(`Parameter ${key} set to ${formatEngineering(value)}`);
 });
 
 bind("btn-subscribe", async () =>
@@ -408,4 +493,5 @@ async function health() {
 
 document.getElementById("btn-refresh-files").click();
 bindMenus();
-health();
+newCircuit().then(() => health());
+window.__electrow = { editor, documentModel, transport, view, scope };
