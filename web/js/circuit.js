@@ -135,6 +135,10 @@ function clone(elements) {
   return JSON.parse(JSON.stringify(elements));
 }
 
+function geometryOf(element) {
+  return { x1: element.x, y1: element.y, x2: element.x2, y2: element.y2 };
+}
+
 export class CircuitDocument {
   constructor() {
     this.elements = [];
@@ -279,20 +283,34 @@ export class CircuitDocument {
     }
     for (const element of this.elements) {
       const previous = before.get(element.id);
+      const geometry = geometryOf(element);
       if (!previous) {
         ops.push({
           op: "add",
           element_id: element.id,
           kind: element.kind,
           node_ids: [...element.nodes],
+          geometry,
         });
-      } else if (JSON.stringify(previous.nodes) !== JSON.stringify(element.nodes)) {
-        ops.push({ op: "connect", element_id: element.id, node_ids: [...element.nodes] });
+      } else {
+        const nodesChanged = JSON.stringify(previous.nodes) !== JSON.stringify(element.nodes);
+        const geometryChanged =
+          previous.x !== element.x ||
+          previous.y !== element.y ||
+          previous.x2 !== element.x2 ||
+          previous.y2 !== element.y2;
+        if (nodesChanged || geometryChanged) {
+          ops.push({ op: "connect", element_id: element.id, node_ids: [...element.nodes], geometry });
+        }
       }
     }
     let baseline = this.synced.map((element) => ({
       id: element.id,
       kind: element.kind,
+      x: element.x,
+      y: element.y,
+      x2: element.x2,
+      y2: element.y2,
       nodes: [...element.nodes],
       params: { ...element.params },
     }));
