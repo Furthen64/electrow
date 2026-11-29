@@ -375,6 +375,18 @@ impl Engine {
     fn export_document(&self) -> circuit_doc::CircuitDocument {
         let mut document = self.loaded_document.clone().unwrap_or_default();
         document.circuit_id = self.circuit_id.clone();
+        let loaded: std::collections::HashMap<String, circuit_doc::Geometry> = self
+            .loaded_document
+            .as_ref()
+            .map(|doc| {
+                doc.elements
+                    .iter()
+                    .filter_map(|element| {
+                        element.geometry.clone().map(|geometry| (element.id.clone(), geometry))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         document.elements = self
             .circuit
             .elements
@@ -384,7 +396,7 @@ impl Engine {
                 kind: element.kind.clone(),
                 nodes: element.nodes.clone(),
                 params: element.params.clone(),
-                geometry: None,
+                geometry: loaded.get(&element.id).cloned(),
             })
             .collect();
         document

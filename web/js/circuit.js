@@ -206,7 +206,6 @@ export class CircuitDocument {
       element.y = ny;
       element.x2 = nx2;
       element.y2 = ny2;
-      element.nodes = this.nodesFor(element.kind, nx, ny, nx2, ny2);
     });
   }
 

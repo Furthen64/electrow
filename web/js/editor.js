@@ -313,13 +313,19 @@ export class Editor {
     const layout = this.autoLayout((source.elements || []).length);
     const elements = (source.elements || []).map((element, index) => {
       const existing = current.get(element.id);
+      const geometry = element.geometry;
+      const fallback = layout[index];
+      const x = existing ? existing.x : geometry ? geometry.x1 : fallback.x;
+      const y = existing ? existing.y : geometry ? geometry.y1 : fallback.y;
+      const x2 = existing ? existing.x2 : geometry ? geometry.x2 : fallback.x2;
+      const y2 = existing ? existing.y2 : geometry ? geometry.y2 : fallback.y2;
       return {
         id: element.id,
         kind: element.kind,
-        x: existing ? existing.x : layout[index].x,
-        y: existing ? existing.y : layout[index].y,
-        x2: existing ? existing.x2 : layout[index].x2,
-        y2: existing ? existing.y2 : layout[index].y2,
+        x,
+        y,
+        x2,
+        y2,
         nodes: [...element.nodes],
         params: { ...(element.params || {}) },
       };
@@ -332,16 +338,20 @@ export class Editor {
     if (!response.ok) return null;
     const source = response.result;
     const layout = this.autoLayout((source.elements || []).length);
-    const elements = (source.elements || []).map((element, index) => ({
-      id: element.id,
-      kind: element.kind,
-      x: layout[index].x,
-      y: layout[index].y,
-      x2: layout[index].x2,
-      y2: layout[index].y2,
-      nodes: [...element.nodes],
-      params: { ...(element.params || {}) },
-    }));
+    const elements = (source.elements || []).map((element, index) => {
+      const geometry = element.geometry;
+      const fallback = layout[index];
+      return {
+        id: element.id,
+        kind: element.kind,
+        x: geometry ? geometry.x1 : fallback.x,
+        y: geometry ? geometry.y1 : fallback.y,
+        x2: geometry ? geometry.x2 : fallback.x2,
+        y2: geometry ? geometry.y2 : fallback.y2,
+        nodes: [...element.nodes],
+        params: { ...(element.params || {}) },
+      };
+    });
     await this.loadFromDocument(elements);
     return elements.length;
   }
