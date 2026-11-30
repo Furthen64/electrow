@@ -1,7 +1,7 @@
 // Theme system: CSS custom properties + canvas color sync.
 import { COLORS } from "./symbols.js";
 
-export const THEMES = ["dark", "light", "midnight", "high-contrast"];
+export const THEMES = ["dark", "light", "midnight", "midnight-ember", "midnight-frost", "high-contrast"];
 export const DEFAULT_THEME = "dark";
 const STORAGE_KEY = "electrow.theme";
 
