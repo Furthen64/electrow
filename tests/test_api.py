@@ -94,6 +94,29 @@ class EngineClientTests(unittest.TestCase):
         self.client.command("reset")
         self.assertEqual(self.client.command("snapshot")["simulation_time_s"], 0.0)
 
+    def test_read_does_not_use_windows_incompatible_select(self):
+        import select
+        from unittest import mock
+
+        def windows_select(*_args, **_kwargs):
+            raise OSError("[WinError 10093] select.select does not support pipes on Windows")
+
+        with mock.patch.object(select, "select", side_effect=windows_select):
+            hello = self.client.hello()
+            created = self.client.command("create", {"circuit_id": "pipe-test"})
+        self.assertEqual(hello["protocol"], 1)
+        self.assertEqual(created["revision"], 1)
+
+    def test_timeout_resets_worker(self):
+        from unittest import mock
+
+        with mock.patch("backend.engine_client.READ_TIMEOUT_S", 0.1), \
+             mock.patch.object(EngineClient, "_reader_loop", lambda self, stdout, responses: None):
+            with self.assertRaises(RuntimeError) as timed_out:
+                self.client.hello()
+        self.assertIn("did not respond", str(timed_out.exception))
+        self.assertIsNone(self.client.process)
+
 
 class SpstToggleTests(unittest.TestCase):
     def setUp(self):

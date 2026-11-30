@@ -1,7 +1,7 @@
 import itertools
 import json
 import os
-import select
+import queue
 import subprocess
 import threading
 from pathlib import Path
@@ -43,6 +43,8 @@ class EngineClient:
         self.running = False
         self._driver_stop = threading.Event()
         self._driver_thread = None
+        self._responses = queue.Queue()
+        self._reader_thread = None
 
     def _spawn(self):
         if os.name == "nt" and not self.executable.suffix and not self.executable.is_file():
@@ -57,6 +59,37 @@ class EngineClient:
             stdout=subprocess.PIPE,
             bufsize=-1,
         )
+        self._responses = queue.Queue()
+        self._reader_thread = threading.Thread(
+            target=self._reader_loop,
+            args=(self.process.stdout, self._responses),
+            daemon=True,
+        )
+        self._reader_thread.start()
+
+    def _reader_loop(self, stdout, responses):
+        while True:
+            try:
+                raw = stdout.readline(MAX_RESPONSE_BYTES + 2)
+            except (OSError, ValueError):
+                return
+            if not raw:
+                responses.put(RuntimeError("engine closed the connection"))
+                return
+            if raw.endswith(b"\n"):
+                responses.put(raw)
+                continue
+            self._drain_line(stdout)
+            responses.put(RuntimeError("engine response exceeds maximum size"))
+
+    def _drain_line(self, stdout):
+        try:
+            while True:
+                chunk = stdout.readline(MAX_RESPONSE_BYTES + 2)
+                if not chunk or chunk.endswith(b"\n"):
+                    return
+        except (OSError, ValueError):
+            return
 
     def _ensure_process(self):
         if self.process is not None and self.process.poll() is None:
@@ -116,18 +149,15 @@ class EngineClient:
             raise ValueError("request exceeds maximum size")
         self.process.stdin.write((line + "\n").encode("utf-8"))
         self.process.stdin.flush()
-        ready, _, _ = select.select([self.process.stdout], [], [], READ_TIMEOUT_S)
-        if not ready:
+        try:
+            item = self._responses.get(timeout=READ_TIMEOUT_S)
+        except queue.Empty:
             self._reset_worker()
-            raise RuntimeError(f"engine did not respond within {READ_TIMEOUT_S}s")
-        raw = self.process.stdout.readline(MAX_RESPONSE_BYTES + 2)
-        if not raw:
+            raise RuntimeError(f"engine did not respond within {READ_TIMEOUT_S}s") from None
+        if isinstance(item, BaseException):
             self._reset_worker()
-            raise RuntimeError("engine closed the connection")
-        if not raw.endswith(b"\n"):
-            self._drain_line()
-            self._reset_worker()
-            raise RuntimeError("engine response exceeds maximum size")
+            raise item
+        raw = item
         try:
             response = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, ValueError) as exc:
@@ -139,12 +169,6 @@ class EngineClient:
         if not response.get("ok"):
             raise EngineError(response.get("error", {}))
         return response.get("result", {})
-
-    def _drain_line(self):
-        while True:
-            chunk = self.process.stdout.readline(MAX_RESPONSE_BYTES + 2)
-            if not chunk or chunk.endswith(b"\n"):
-                return
 
     def _reset_worker(self):
         process = self.process
