@@ -57,14 +57,14 @@ Add routed wire segments, junctions, and wire splitting at a selected post. Defi
 
 Work:
 
-- [ ] Routed wire segments (orthogonal routing between posts).
-- [ ] Junctions: a wire meeting another wire, passing through a post, becomes one node; crossings without a junction stay disconnected.
-- [ ] Split a wire at a selected post into two wires.
-- [ ] Row, column and whole-circuit drag modes.
+- [x] Routed wire segments (orthogonal routing between posts). "Routed wire" tool / `addWireWithJunctions(..., routed=true)`; an L-route is synthesized as two straight segments sharing a junction node (straight wires unchanged). `routeOrthogonal`.
+- [x] Junctions: a wire meeting another wire, passing through a post, becomes one node; crossings without a junction stay disconnected. Wire endpoints snapped to a post reuse that node; an endpoint on a wire body splits it and shares a node; interior×interior crossings stay disconnected. (Engine additionally canonicalizes wire-merged nodes.)
+- [x] Split a wire at a selected post into two wires. `splitWireAtPoint`, context menu "Split wire here", `S` on a selected wire (midpoint); one undo; shared node id; rollback on rejected sync.
+- [x] Row, column and whole-circuit drag modes. `moveRow` / `moveColumn` / `moveAll`, drag-mode selection (Edit menu); one undo.
 
 Acceptance checks:
 
-- [ ] Compare a wire crossing without a junction to the same drawing with a junction using engine node voltages.
+- [x] Compare a wire crossing without a junction to the same drawing with a junction using engine node voltages. (tests/browser_ui.cjs: no-junction v:r=0 vs junction v:r=5 on a 5 V divider; tests/test_circuit_13_4.mjs connectivity.)
 
 ### 13.5 View: fit/center and keyboard path
 

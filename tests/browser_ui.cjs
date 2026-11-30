@@ -543,6 +543,59 @@ async function main() {
   results.push(report("gesture rolls back on stale sync", JSON.stringify(postStale?.geometry) === JSON.stringify(preStale.geometry) || JSON.stringify(postStale?.nodes) === JSON.stringify(preStale.nodes),
     `${JSON.stringify(preStale?.geometry)} vs ${JSON.stringify(postStale?.geometry)}`));
 
+  // ---- Task 13.4 wires ----
+  // Crossing without junction vs with junction, verified via engine node voltages.
+  await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    await e.newCircuit();
+    const d = e.document;
+    d.add('voltage_source', 0, 0, 0, 100, 'vs', null, ['src', 'gnd']);
+    d.elements.find(x => x.id === 'vs').params.voltage_v = 5;
+    d.add('ground', 0, 100, 0, 100, 'g', null, ['gnd']);
+    d.add('resistor', 0, 0, 100, 0, 'r', null, ['src', 'out']);
+    d.elements.find(x => x.id === 'r').params.resistance_ohm = 1000;
+    d.add('wire', 100, 0, 300, 0, 'h', null, ['out', 'hEnd']);   // horizontal wire at y=0
+    d.add('wire', 200, -100, 200, 100, 'v', null, ['vTop', 'gnd']); // vertical from gnd up, crossing at (200,0), no junction
+    await e.sync();
+    window.__snap = async () => {
+      await window.__electrow.transport.send('step', {dt_s: 0.001, steps: 1}, {silent: true});
+      return (await window.__electrow.transport.send('snapshot', {}, {silent: true})).result;
+    };
+  })()`);
+  await wait(400);
+  // resistor voltage across r = source node vs output node
+  const resistorVoltage = async () => {
+    const snap = await evaluate(`window.__snap()`);
+    const m = (snap.measurements || []).find((x) => x.id === "v:r");
+    return m ? m.value : undefined;
+  };
+  const crossNoJunction = await resistorVoltage();
+  // add junction at crossing: split both wires sharing one node
+  await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    const h = e.document.splitWireAtPoint('h', 200, 0);
+    const junction = h && h.node;
+    e.document.splitWireAtPoint('v', 200, 0, junction);
+    await e.sync();
+  })()`);
+  await wait(500);
+  const crossJunction = await resistorVoltage();
+  results.push(report("crossing without junction disconnected", Math.abs(crossNoJunction) < 0.01, `v:r=${crossNoJunction}`));
+  results.push(report("crossing with junction merges node", Math.abs(crossJunction - 5) < 0.01, `v:r=${crossJunction}`));
+  results.push(report("junction vs crossing differ via engine voltage", Math.abs(crossNoJunction - crossJunction) > 1, `${crossNoJunction} vs ${crossJunction}`));
+
+  // orthogonal routed wire between two posts becomes one connected L-route
+  const routedCount = await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    await e.newCircuit();
+    const d = e.document;
+    const token = d.addWireWithJunctions({x:100,y:100},{x:300,y:300},'nA','nB',true);
+    await e.sync();
+    const wires = d.elements.filter(x => x.kind === 'wire');
+    return { count: wires.length, shared: wires.length === 2 && wires[0].nodes[1] === wires[1].nodes[0] };
+  })()`);
+  results.push(report("orthogonal routed wire", routedCount.count === 2 && routedCount.shared, JSON.stringify(routedCount)));
+
   results.push(report("no page exceptions", pageErrors.length === 0, pageErrors.slice(0, 2).join("; ").slice(0, 300)));
 
   ws.close();

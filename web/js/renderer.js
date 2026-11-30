@@ -23,6 +23,7 @@ export class SchematicView {
     this.phase = 0;
     this.lastFrame = 0;
     this.panMode = false;
+    this.dragMode = "element";
     this.dpr = 1;
     this.lastClickTime = 0;
 
@@ -66,8 +67,7 @@ export class SchematicView {
     this.tool = tool;
     this.wireStart = null;
     this.placement = null;
-    this.canvas.style.cursor = tool === "wire" ? "crosshair" : tool === "pan" ? "grab" : "default";
-    this.canvas.style.cursor = tool === "pan" ? "grab" : tool === "wire" ? "crosshair" : "default";
+    this.canvas.style.cursor = tool.startsWith("wire") ? "crosshair" : tool === "pan" ? "grab" : "default";
   }
 
   setPanMode(enabled) {
@@ -93,7 +93,7 @@ export class SchematicView {
   onDown(event) {
     this.canvas.setPointerCapture(event.pointerId);
     const now = performance.now();
-    if (now - this.lastClickTime < 300 && this.tool !== "wire" && !this.panMode) {
+    if (now - this.lastClickTime < 300 && !this.tool.startsWith("wire") && !this.panMode) {
       const world = this.toWorld(event.clientX, event.clientY);
       const hit = this.findHit(world);
       this.callbacks.onDoubleClick?.(hit ? hit.id : null);
@@ -104,13 +104,13 @@ export class SchematicView {
       this.pointer = { mode: "pan", x: event.clientX, y: event.clientY, camera: { ...this.camera } };
       return;
     }
-    if (this.tool === "wire") {
+    if (this.tool === "wire" || this.tool === "wire-routed") {
       this.pointerWorld = world;
       const point = this.snapToTerminal(world);
       if (!this.wireStart) {
         this.wireStart = point;
       } else {
-        this.callbacks.onWire?.(this.wireStart, point);
+        this.callbacks.onWire?.(this.wireStart, point, this.tool === "wire-routed");
         this.wireStart = null;
       }
       return;

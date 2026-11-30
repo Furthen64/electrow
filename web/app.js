@@ -239,6 +239,7 @@ function bindMenus() {
     const action = item.dataset.menuAction;
     if (action.startsWith("place:")) editor.place(action.slice("place:".length));
     else if (action.startsWith("tool:")) editor.setTool(action.slice("tool:".length));
+    else if (action.startsWith("drag:")) editor.setDragMode(action.slice("drag:".length));
     else actions[action]?.();
   });
 

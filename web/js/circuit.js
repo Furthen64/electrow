@@ -135,6 +135,28 @@ function clone(elements) {
   return JSON.parse(JSON.stringify(elements));
 }
 
+// Orthogonal route between two posts: straight if axis-aligned, otherwise an
+// L-route (horizontal first). Returns grid-snapped points.
+export function routeOrthogonal(sx, sy, ex, ey) {
+  const start = { x: snap(sx), y: snap(sy) };
+  const end = { x: snap(ex), y: snap(ey) };
+  if (start.x === end.x || start.y === end.y) return [start, end];
+  return [start, { x: end.x, y: start.y }, end];
+}
+
+// Is snapped integer point P strictly inside segment a->b (not at its ends)?
+export function pointOnWireBody(px, py, a, b) {
+  const minX = Math.min(a.x, b.x);
+  const maxX = Math.max(a.x, b.x);
+  const minY = Math.min(a.y, b.y);
+  const maxY = Math.max(a.y, b.y);
+  if (px < minX || px > maxX || py < minY || py > maxY) return false;
+  if ((px === a.x && py === a.y) || (px === b.x && py === b.y)) return false;
+  // collinearity (integer grid, axis-aligned or diagonal wires)
+  const cross = (b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x);
+  return cross === 0;
+}
+
 export const TERMINAL_SWAP_PAIRS = {
   wire: [[0, 1]],
   resistor: [[0, 1]],
@@ -170,6 +192,52 @@ export function elementBox(element) {
 
 function geometryOf(element) {
   return { x1: element.x, y1: element.y, x2: element.x2, y2: element.y2 };
+}
+
+function pushWire(elements, doc, a, b, na, nb) {
+  if (a.x === b.x && a.y === b.y) return;
+  elements.push({
+    id: `d${doc.nextId++}`,
+    kind: "wire",
+    x: a.x, y: a.y, x2: b.x, y2: b.y,
+    nodes: [na, nb],
+    params: {},
+  });
+}
+
+function splitWireInArray(elements, id, px, py, junction, freshId) {
+  const index = elements.findIndex((candidate) => candidate.id === id);
+  if (index < 0) return null;
+  const element = elements[index];
+  if (element.kind !== "wire") return null;
+  const a = { x: element.x, y: element.y };
+  const b = { x: element.x2, y: element.y2 };
+  if (!pointOnWireBody(px, py, a, b)) return null;
+  const p = { x: px, y: py };
+  const nodeA = element.nodes[0];
+  const nodeB = element.nodes[1];
+  const first = { ...element, x2: p.x, y2: p.y, nodes: [nodeA, junction], params: { ...element.params } };
+  const second = { ...element, id: freshId(), x: p.x, y: p.y, nodes: [junction, nodeB], params: { ...element.params } };
+  // reuse original id for the first half; second half gets a fresh id
+  elements.splice(index, 1, first, second);
+  return junction;
+}
+
+// Resolve which node id a wire endpoint at snapped point `p` should use.
+function resolveJunctionNode(elements, p, preferred, freshNode, freshId) {
+  // existing post at p?
+  for (const element of elements) {
+    const points = terminalPoints(element);
+    for (let i = 0; i < points.length; i += 1) {
+      if (points[i].x === p.x && points[i].y === p.y && element.nodes?.[i]) return element.nodes[i];
+    }
+  }
+  // wire body through p? split it, share junction
+  const wire = elements.find((element) =>
+    element.kind === "wire" &&
+    pointOnWireBody(p.x, p.y, { x: element.x, y: element.y }, { x: element.x2, y: element.y2 }));
+  if (wire) return splitWireInArray(elements, wire.id, p.x, p.y, freshNode(), freshId);
+  return preferred || nodeId(p.x, p.y);
 }
 
 function movePostGeometry(element, postIndex, nx, ny) {
@@ -438,6 +506,94 @@ export class CircuitDocument {
           if (other.nodes[slot] !== sharedNode) continue;
           if (slot === 0) { other.x = nx; other.y = ny; } else { other.x2 = nx; other.y2 = ny; }
         }
+      }
+    });
+  }
+
+  freshNode() {
+    return `n${this.nextNodeId++}`;
+  }
+
+  // ---- Task 13.4 wires ----
+
+  // Split a wire at a snapped grid point strictly inside it into two wires
+  // sharing one node (junction). `sharedNode` reuses an existing node id;
+  // otherwise a fresh one is created. One undo action.
+  splitWireAtPoint(id, px, py, sharedNode = null) {
+    const element = this.find(id);
+    if (!element || element.kind !== "wire") return null;
+    const nx = snap(px);
+    const ny = snap(py);
+    const a = { x: element.x, y: element.y };
+    const b = { x: element.x2, y: element.y2 };
+    if (!pointOnWireBody(nx, ny, a, b)) return null;
+    const junction = sharedNode || this.freshNode();
+    const token = this.commit((elements) => {
+      splitWireInArray(elements, id, nx, ny, junction, () => `d${this.nextId++}`);
+    });
+    return { token, node: junction };
+  }
+
+  // Wire with junction semantics, one undo:
+  // - endpoints snapped to an existing post reuse that node;
+  // - an endpoint landing on a wire body splits that wire and shares a node;
+  // - crossings without a junction stay disconnected.
+  // `routed` synthesizes an orthogonal L-route (two segments + shared junction).
+  addWireWithJunctions(start, end, nodeStart = null, nodeEnd = null, routed = false) {
+    const s = { x: snap(start.x), y: snap(start.y) };
+    const e = { x: snap(end.x), y: snap(end.y) };
+    if (s.x === e.x && s.y === e.y) return null;
+    return this.commit((elements) => {
+      const freshNode = () => this.freshNode();
+      const freshId = () => `d${this.nextId++}`;
+      const startNode = resolveJunctionNode(elements, s, nodeStart, freshNode, freshId);
+      const endNode = resolveJunctionNode(elements, e, nodeEnd, freshNode, freshId);
+      if (routed && s.x !== e.x && s.y !== e.y) {
+        const corner = { x: e.x, y: s.y };
+        const junction = this.freshNode();
+        pushWire(elements, this, s, corner, startNode, junction);
+        pushWire(elements, this, corner, e, junction, endNode);
+      } else {
+        pushWire(elements, this, s, e, startNode, endNode);
+      }
+    });
+  }
+
+  // Row/column/whole-circuit drag variants of moveSelection (one undo).
+  moveRow(ids, dx, dy = 0) { return this.moveMode(ids, dx, dy, "row"); }
+  moveColumn(ids, dx, dy = 0) { return this.moveMode(ids, dx, dy, "column"); }
+  moveAll(dx, dy) { return this.moveMode(null, dx, dy, "all"); }
+
+  moveMode(ids, dx, dy, mode) {
+    let targets;
+    if (mode === "all") {
+      targets = new Set(this.elements.map((element) => element.id));
+    } else {
+      const seeds = (ids || []).filter((id) => this.find(id));
+      if (!seeds.length) return null;
+      targets = new Set(seeds);
+      const seedSet = new Set(seeds);
+      if (mode === "row" || mode === "column") {
+        // row: elements sharing any seed's row (y); column: sharing any seed's column (x)
+        const keys = new Set();
+        for (const id of seeds) {
+          const element = this.find(id);
+          keys.add(mode === "row" ? element.y : element.x);
+        }
+        for (const element of this.elements) {
+          if (seedSet.has(element.id)) continue;
+          if (keys.has(mode === "row" ? element.y : element.x)) targets.add(element.id);
+        }
+      }
+    }
+    if (!targets.size) return null;
+    return this.commit((elements) => {
+      for (const element of elements) {
+        if (!targets.has(element.id)) continue;
+        element.x = snap(element.x + dx);
+        element.y = snap(element.y + dy);
+        element.x2 = snap(element.x2 + dx);
+        element.y2 = snap(element.y2 + dy);
       }
     });
   }

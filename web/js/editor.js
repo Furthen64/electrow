@@ -38,6 +38,7 @@ export class Editor {
     this.selection = [];
     this.busy = false;
     this.clipboard = [];
+    this.dragMode = "element";
     this.registry = null;
     this.view.registry = this.registry;
 
@@ -52,22 +53,20 @@ export class Editor {
     };
     view.callbacks.onMove = (ids, dx, dy) => {
       const idList = Array.isArray(ids) ? ids : [ids];
-      this.document.moveSelection(idList, dx, dy);
+      this.applyDrag(idList, dx, dy);
       this.sync();
     };
     view.callbacks.onPostDrag = (id, postIndex, x, y) => this.postDrag(id, postIndex, x, y);
-    view.callbacks.onWire = (start, end) => {
-      const nodes = [
-        start.nodeId || nodeId(start.x, start.y),
-        end.nodeId || nodeId(end.x, end.y),
-      ];
-      const id = this.document.add("wire", start.x, start.y, end.x, end.y, null, null, nodes);
-      if (!id) {
+    view.callbacks.onWire = (start, end, routed = false) => {
+      const startNode = start.nodeId || nodeId(start.x, start.y);
+      const endNode = end.nodeId || nodeId(end.x, end.y);
+      const token = this.document.addWireWithJunctions(start, end, startNode, endNode, routed);
+      if (!token) {
         this.onStatus("Wire could not be created");
         return;
       }
       this.sync();
-      this.onStatus("Wire added");
+      this.onStatus(routed ? "Routed wire added" : "Wire added");
     };
     view.callbacks.onPlace = (kind, x, y, x2, y2, defaults, snapInfo) => {
       const snappedX = snap(x);
@@ -129,10 +128,10 @@ export class Editor {
 
   setTool(tool) {
     this.view.setTool(tool);
-    for (const name of ["select", "wire", "pan"]) {
+    for (const name of ["select", "wire", "wire-routed", "pan"]) {
       document.getElementById(`tool-${name}`)?.classList.toggle("active", tool === name);
     }
-    this.status(tool === "wire" ? "Wire: click two endpoints (Esc to cancel)" :
+    this.status(tool.startsWith("wire") ? `Wire${tool === "wire-routed" ? " (orthogonal)" : ""}: click two endpoints (Esc to cancel)` :
       tool === "pan" ? "Pan: drag to move the viewport" : "Select: click to select, drag to move");
   }
 
@@ -150,7 +149,7 @@ export class Editor {
   }
 
   bindControls() {
-    for (const name of ["select", "wire", "pan"]) {
+    for (const name of ["select", "wire", "wire-routed", "pan"]) {
       document.getElementById(`tool-${name}`)?.addEventListener("click", () => this.setTool(name));
     }
     this.buildPalette();
@@ -187,6 +186,8 @@ export class Editor {
       this.rotateSelection(90); event.preventDefault();
     } else if (!event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "m") {
       this.mirrorSelection(event.shiftKey ? "vertical" : "horizontal"); event.preventDefault();
+    } else if (!event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "s" && !event.shiftKey) {
+      this.splitSelectedWire(); event.preventDefault();
     } else if (event.key === "Delete" || event.key === "Backspace") {
         this.deleteSelected(); event.preventDefault();
       } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
@@ -253,6 +254,20 @@ export class Editor {
     this.sync();
     this.status(`Duplicated ${newIds.length} element${newIds.length === 1 ? "" : "s"}`);
     this.refreshPropertiesPanel();
+  }
+
+  setDragMode(mode) {
+    this.dragMode = mode;
+    this.view.dragMode = mode;
+    this.status(`Drag mode: ${mode}`);
+  }
+
+  applyDrag(ids, dx, dy) {
+    const mode = this.dragMode || "element";
+    if (mode === "all") return this.document.moveAll(dx, dy);
+    if (mode === "row") return this.document.moveRow(ids, dx, dy);
+    if (mode === "column") return this.document.moveColumn(ids, dx, dy);
+    return this.document.moveSelection(ids, dx, dy);
   }
 
   // ---- clipboard ----
@@ -337,6 +352,35 @@ export class Editor {
   }
 
   // ---- post manipulation ----
+
+  async splitWireAt(id, x, y) {
+    if (this.busy) return false;
+    const result = this.document.splitWireAtPoint(id, x, y);
+    if (!result) { this.status("No wire point there"); return false; }
+    const syncResult = await this.sync();
+    if (syncResult && !syncResult.ok) {
+      const code = syncResult.error?.code;
+      if (code !== "stale_revision" && code !== "session_lost") {
+        this.document.revertCommit(result.token);
+        await this.sync();
+        this.status(`Split rejected: ${syncResult.error?.message || "unknown"}`);
+        return false;
+      }
+    }
+    this.status("Wire split");
+    return true;
+  }
+
+  splitSelectedWire() {
+    const element = this.selected ? this.document.find(this.selected) : null;
+    if (!element || element.kind !== "wire") { this.status("Select a wire first"); return false; }
+    const mx = snap((element.x + element.x2) / 2);
+    const my = snap((element.y + element.y2) / 2);
+    // midpoint must be strictly inside; fall back to quarter point
+    const px = (mx === element.x && my === element.y) || (mx === element.x2 && my === element.y2) ? snap(element.x + (element.x2 - element.x) / 4) : mx;
+    const py = (mx === element.x && my === element.y) || (mx === element.x2 && my === element.y2) ? snap(element.y + (element.y2 - element.y) / 4) : my;
+    return this.splitWireAt(element.id, px, py);
+  }
 
   async postDrag(id, postIndex, x, y) {
     if (this.busy) return false;
@@ -796,6 +840,9 @@ export class Editor {
       addItem(`Properties…`, () => { this.selected = element.id; this.view.selected = element.id; this.openProperties(); });
       if (element.kind === "switch") {
         addItem(element.params.closed === 1 ? "Open switch" : "Close switch", () => this.toggleSwitch(element.id));
+      }
+      if (element.kind === "wire") {
+        addItem("Split wire here", () => this.splitWireAt(element.id, world.x, world.y));
       }
       addItem("Rotate 90°", () => this.rotateSelection(90));
       addItem("Mirror horizontal", () => this.mirrorSelection("horizontal"));

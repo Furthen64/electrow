@@ -50,6 +50,10 @@
           <button type="button" role="menuitem" data-menu-action="mirror-h">Mirror horizontal <kbd>M</kbd></button>
           <button type="button" role="menuitem" data-menu-action="mirror-v">Mirror vertical <kbd>Shift+M</kbd></button>
           <button type="button" role="menuitem" data-menu-action="swap-terminals">Swap terminals</button>
+          <button type="button" role="menuitem" data-menu-action="drag:element">Drag mode: element</button>
+          <button type="button" role="menuitem" data-menu-action="drag:row">Drag mode: row</button>
+          <button type="button" role="menuitem" data-menu-action="drag:column">Drag mode: column</button>
+          <button type="button" role="menuitem" data-menu-action="drag:all">Drag mode: whole circuit</button>
           <button type="button" role="menuitem" data-menu-action="select-all">Select all <kbd>Ctrl+A</kbd></button>
         </div>
       </div>
@@ -128,6 +132,7 @@
         <div class="toolbar">
           <button id="tool-select" class="tool active">Select</button>
           <button id="tool-wire" class="tool">Wire</button>
+          <button id="tool-wire-routed" class="tool">Routed wire</button>
           <button id="tool-pan" class="tool">Pan</button>
           <span class="toolbar-divider"></span>
           <button id="btn-undo">Undo</button>
