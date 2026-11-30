@@ -19,6 +19,7 @@ export class SchematicView {
     this.pointer = null;
     this.wireStart = null;
     this.preview = null;
+    this.postPreview = null;
     this.phase = 0;
     this.lastFrame = 0;
     this.panMode = false;
@@ -28,7 +29,7 @@ export class SchematicView {
     canvas.addEventListener("pointerdown", (event) => this.onDown(event));
     canvas.addEventListener("pointermove", (event) => this.onMove(event));
     canvas.addEventListener("pointerup", (event) => this.onUp(event));
-    canvas.addEventListener("pointercancel", (event) => this.onUp(event));
+    canvas.addEventListener("pointercancel", (event) => this.onCancel(event));
     canvas.addEventListener("wheel", (event) => this.onWheel(event), { passive: false });
     canvas.addEventListener("contextmenu", (event) => {
       event.preventDefault();
@@ -114,6 +115,20 @@ export class SchematicView {
       }
       return;
     }
+    if (this.tool === "select" && !this.placement && !this.panMode && event.button === 0) {
+      const post = this.findPostHit(world);
+      if (post) {
+        this.anchor = post.elementId;
+        this.pointer = { mode: "post", id: post.elementId, postIndex: post.postIndex, originX: post.x, originY: post.y };
+        this.postPreview = { x: post.x, y: post.y };
+        if (!this.selection.has(post.elementId)) {
+          this.selection = new Set([post.elementId]);
+          this.selected = post.elementId;
+          this.callbacks.onSelect?.({ anchor: post.elementId, ids: [...this.selection] });
+        }
+        return;
+      }
+    }
     if (this.placement) {
       const point = this.snapToTerminal(world);
       const kind = this.placement.kind;
@@ -160,6 +175,9 @@ export class SchematicView {
     if (this.pointer.mode === "pan") {
       this.camera.x = this.pointer.camera.x - (event.clientX - this.pointer.x) / this.zoom;
       this.camera.y = this.pointer.camera.y - (event.clientY - this.pointer.y) / this.zoom;
+    } else if (this.pointer.mode === "post") {
+      const point = this.snapToTerminal(world, this.pointer.id);
+      this.postPreview = { x: point.x, y: point.y };
     } else if (this.pointer.mode === "drag") {
       this.preview = {
         ids: this.pointer.ids,
@@ -180,7 +198,12 @@ export class SchematicView {
     if (this.canvas.hasPointerCapture(event.pointerId)) {
       this.canvas.releasePointerCapture(event.pointerId);
     }
-    if (this.pointer?.mode === "drag" && this.preview) {
+    if (this.pointer?.mode === "post") {
+      const point = this.postPreview || { x: this.pointer.originX, y: this.pointer.originY };
+      if (point.x !== this.pointer.originX || point.y !== this.pointer.originY) {
+        this.callbacks.onPostDrag?.(this.pointer.id, this.pointer.postIndex, point.x, point.y);
+      }
+    } else if (this.pointer?.mode === "drag" && this.preview) {
       const { dx, dy } = this.preview;
       if (dx || dy) this.callbacks.onMove?.(this.pointer.ids, dx, dy);
     } else if (this.pointer?.mode === "box" && this.box) {
@@ -196,13 +219,41 @@ export class SchematicView {
     }
     this.pointer = null;
     this.preview = null;
+    this.postPreview = null;
     this.box = null;
   }
 
-  snapToTerminal(world) {
+  findPostHit(world, radius = 8) {
+    let best = null;
+    if (!this.document) return null;
+    for (const element of this.document.elements) {
+      const posts = terminalPoints(element);
+      posts.forEach((point, postIndex) => {
+        const distance = Math.hypot(world.x - point.x, world.y - point.y);
+        if (distance <= radius && (!best || distance < best.distance)) {
+          best = { elementId: element.id, postIndex, x: point.x, y: point.y, distance };
+        }
+      });
+    }
+    return best;
+  }
+
+  // Abort an in-flight gesture without committing anything.
+  onCancel(event) {
+    if (event && this.canvas.hasPointerCapture(event.pointerId)) {
+      this.canvas.releasePointerCapture(event.pointerId);
+    }
+    this.pointer = null;
+    this.preview = null;
+    this.postPreview = null;
+    this.box = null;
+  }
+
+  snapToTerminal(world, excludeElementId = null) {
     let best = null;
     if (this.document) {
       for (const element of this.document.elements) {
+        if (element.id === excludeElementId) continue;
         const posts = terminalPoints(element);
         posts.forEach((point, postIndex) => {
           const distance = Math.hypot(world.x - point.x, world.y - point.y);
@@ -301,6 +352,15 @@ export class SchematicView {
       this.drawCurrent(ctx, shifted, currents.get(`i:${element.id}`) || 0);
     }
 
+    if (this.pointer?.mode === "post" && this.postPreview) {
+      ctx.save();
+      ctx.strokeStyle = "#ffd166";
+      ctx.lineWidth = 2 / this.zoom;
+      ctx.beginPath();
+      ctx.arc(this.postPreview.x, this.postPreview.y, 6 / this.zoom, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
     if (this.placement && this.pointerWorld) {
       const point = this.snapToTerminal(this.pointerWorld);
       const kind = this.placement.kind;
@@ -471,6 +531,35 @@ export class SchematicView {
       ctx.fillStyle = "#6ee7ff";
       ctx.fill();
     }
+  }
+
+  // Fit the whole circuit into the viewport, keeping margins; resets zoom caps.
+  fitToCircuit(padding = 48) {
+    const rect = this.canvas.getBoundingClientRect();
+    const elements = this.document?.elements || [];
+    if (!elements.length || rect.width < 2 || rect.height < 2) {
+      this.resetView();
+      return;
+    }
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const element of elements) {
+      const bounds = elementBox(element);
+      minX = Math.min(minX, bounds.minX);
+      minY = Math.min(minY, bounds.minY);
+      maxX = Math.max(maxX, bounds.maxX);
+      maxY = Math.max(maxY, bounds.maxY);
+    }
+    const width = Math.max(1, maxX - minX);
+    const height = Math.max(1, maxY - minY);
+    const zoom = Math.max(0.35, Math.min(3, Math.min(
+      (rect.width - padding * 2) / width,
+      (rect.height - padding * 2) / height,
+    )));
+    this.zoom = Number.isFinite(zoom) ? zoom : 1;
+    this.camera = { x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
   }
 
   resetView() {

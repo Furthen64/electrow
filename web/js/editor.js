@@ -37,6 +37,7 @@ export class Editor {
     this.selected = null;
     this.selection = [];
     this.busy = false;
+    this.clipboard = [];
     this.registry = null;
     this.view.registry = this.registry;
 
@@ -54,6 +55,7 @@ export class Editor {
       this.document.moveSelection(idList, dx, dy);
       this.sync();
     };
+    view.callbacks.onPostDrag = (id, postIndex, x, y) => this.postDrag(id, postIndex, x, y);
     view.callbacks.onWire = (start, end) => {
       const nodes = [
         start.nodeId || nodeId(start.x, start.y),
@@ -171,8 +173,20 @@ export class Editor {
         this.onNew(); event.preventDefault();
       } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
       this.selectAll(); event.preventDefault();
-    } else if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "d") {
+      } else if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "d") {
       this.duplicateSelection(); event.preventDefault();
+    } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "c") {
+      this.copySelection(); event.preventDefault();
+    } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "x") {
+      this.cutSelection(); event.preventDefault();
+    } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "v") {
+      this.pasteClipboard(); event.preventDefault();
+    } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
+      this.findPrompt(); event.preventDefault();
+    } else if (!event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "r" && !event.shiftKey) {
+      this.rotateSelection(90); event.preventDefault();
+    } else if (!event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "m") {
+      this.mirrorSelection(event.shiftKey ? "vertical" : "horizontal"); event.preventDefault();
     } else if (event.key === "Delete" || event.key === "Backspace") {
         this.deleteSelected(); event.preventDefault();
       } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
@@ -241,8 +255,147 @@ export class Editor {
     this.refreshPropertiesPanel();
   }
 
+  // ---- clipboard ----
+
+  copySelection() {
+    const ids = this.selection.filter((id) => this.document.find(id));
+    if (!ids.length) { this.status("Nothing to copy"); return false; }
+    this.clipboard = this.document.cloneSelection(ids);
+    this.status(`Copied ${ids.length} element${ids.length === 1 ? "" : "s"}`);
+    return true;
+  }
+
+  cutSelection() {
+    const ids = this.selection.filter((id) => this.document.find(id));
+    if (!ids.length) { this.status("Nothing to cut"); return false; }
+    this.clipboard = this.document.cloneSelection(ids);
+    this.document.removeSelection(ids);
+    this.selected = null;
+    this.selection = [];
+    this.view.selected = null;
+    this.view.selection = new Set();
+    this.sync();
+    this.status(`Cut ${ids.length} element${ids.length === 1 ? "" : "s"}`);
+    this.refreshPropertiesPanel();
+    return true;
+  }
+
+  pasteClipboard(dx = null, dy = null) {
+    if (!this.clipboard.length) { this.status("Clipboard is empty"); return []; }
+    const newIds = this.document.insertCopies(this.clipboard, dx ?? undefined, dy ?? undefined);
+    if (!newIds.length) return [];
+    this.selection = [...newIds];
+    this.selected = newIds[0];
+    this.view.selected = this.selected;
+    this.view.selection = new Set(this.selection);
+    this.sync();
+    this.status(`Pasted ${newIds.length} element${newIds.length === 1 ? "" : "s"}`);
+    this.refreshPropertiesPanel();
+    return newIds;
+  }
+
+  // ---- find ----
+
+  findElements(query) {
+    const needle = String(query || "").trim().toLowerCase();
+    if (!needle) return [];
+    return this.document.elements.filter((element) => {
+      if (element.id.toLowerCase().includes(needle)) return true;
+      if (element.kind.toLowerCase().includes(needle)) return true;
+      const kindLabel = this.registryFor(element.kind)?.label || "";
+      if (kindLabel.toLowerCase().includes(needle)) return true;
+      const elementLabel = element.label || element.name || "";
+      return String(elementLabel).toLowerCase().includes(needle);
+    });
+  }
+
+  findAndFocus(query) {
+    const matches = this.findElements(query);
+    if (!matches.length) { this.status(`No match for "${query}"`); return []; }
+    const ids = matches.map((element) => element.id);
+    this.selection = [...ids];
+    this.selected = ids[0];
+    this.view.selected = this.selected;
+    this.view.selection = new Set(ids);
+    this.focusElement(matches[0]);
+    this.status(`Found ${ids.length} match${ids.length === 1 ? "" : "es"} for "${query}"`);
+    this.refreshPropertiesPanel();
+    return ids;
+  }
+
+  findPrompt() {
+    const query = window.prompt("Find by ID, kind or label");
+    if (query === null) return [];
+    return this.findAndFocus(query);
+  }
+
+  focusElement(element) {
+    if (!element) return;
+    const cx = (element.x + element.x2) / 2;
+    const cy = (element.y + element.y2) / 2;
+    this.view.camera = { x: cx, y: cy };
+  }
+
+  // ---- post manipulation ----
+
+  async postDrag(id, postIndex, x, y) {
+    if (this.busy) return false;
+    const token = this.document.movePost(id, postIndex, x, y);
+    if (!token) return false;
+    const result = await this.sync();
+    if (result && !result.ok) {
+      const code = result.error?.code;
+      if (code !== "stale_revision" && code !== "session_lost") {
+        this.document.revertCommit(token);
+        await this.sync();
+        this.status(`Post move rejected: ${result.error?.message || "unknown"}`);
+        return false;
+      }
+    }
+    this.status("Terminal moved");
+    return true;
+  }
+
+  // ---- rotate / mirror / swap-terminal ----
+
+  async rotateSelection(degrees = 90) {
+    return this.applyGeometryEdit("rotate", (ids) => this.document.rotateSelection(ids, degrees));
+  }
+
+  async mirrorSelection(axis = "horizontal") {
+    return this.applyGeometryEdit("mirror", (ids) => this.document.mirrorSelection(ids, axis));
+  }
+
+  async swapTerminals(id = null) {
+    const elementId = id || this.selected;
+    if (!elementId || !this.document.find(elementId)) { this.status("Select an element first"); return false; }
+    return this.applyGeometryEdit("swap-terminal", () => this.document.swapTerminals(elementId));
+  }
+
+  async applyGeometryEdit(label, edit) {
+    if (this.busy) { this.status("Another edit is in progress"); return false; }
+    const ids = this.selection.filter((id) => this.document.find(id));
+    if (!ids.length) { this.status("Nothing selected"); return false; }
+    const token = edit(ids);
+    if (!token) { this.status(`${label}: no change`); return false; }
+    const result = await this.sync();
+    if (result && !result.ok) {
+      const code = result.error?.code;
+      if (code !== "stale_revision" && code !== "session_lost") {
+        this.document.revertCommit(token);
+        await this.sync();
+        this.status(`${label} rejected: ${result.error?.message || "unknown"}`);
+        return false;
+      }
+    }
+    this.status(`${label} applied`);
+    this.refreshPropertiesPanel();
+    return true;
+  }
+
   undo() {
     if (!this.document.undo()) return;
+    this.clampSelection();
     this.sync();
     this.status("Undo");
     this.refreshPropertiesPanel();
@@ -250,9 +403,19 @@ export class Editor {
 
   redo() {
     if (!this.document.redo()) return;
+    this.clampSelection();
     this.sync();
     this.status("Redo");
     this.refreshPropertiesPanel();
+  }
+
+  clampSelection() {
+    this.selection = this.selection.filter((id) => this.document.find(id));
+    if (!this.document.find(this.selected)) {
+      this.selected = this.selection[0] || null;
+    }
+    this.view.selection = new Set(this.selection);
+    this.view.selected = this.selected;
   }
 
   async sync() {
@@ -634,8 +797,16 @@ export class Editor {
       if (element.kind === "switch") {
         addItem(element.params.closed === 1 ? "Open switch" : "Close switch", () => this.toggleSwitch(element.id));
       }
+      addItem("Rotate 90°", () => this.rotateSelection(90));
+      addItem("Mirror horizontal", () => this.mirrorSelection("horizontal"));
+      addItem("Mirror vertical", () => this.mirrorSelection("vertical"));
+      if (element.nodes.length >= 2) addItem("Swap terminals", () => this.swapTerminals(element.id));
+      addItem("Cut", () => this.cutSelection());
+      addItem("Copy", () => this.copySelection());
       addItem("Delete element", () => { this.selected = element.id; this.deleteSelected(); });
-    } else {
+    }
+    addItem("Paste", () => this.pasteClipboard());
+    if (!element) {
       addItem("New empty circuit", () => {});
     }
     menu.style.left = `${Math.min(clientX, window.innerWidth - 180)}px`;

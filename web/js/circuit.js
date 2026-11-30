@@ -135,6 +135,20 @@ function clone(elements) {
   return JSON.parse(JSON.stringify(elements));
 }
 
+export const TERMINAL_SWAP_PAIRS = {
+  wire: [[0, 1]],
+  resistor: [[0, 1]],
+  voltage_source: [[0, 1]],
+  current_source: [[0, 1]],
+  capacitor: [[0, 1]],
+  inductor: [[0, 1]],
+  diode: [[0, 1]],
+  switch: [[0, 1]],
+  bjt: [[1, 2]],
+  mosfet: [[1, 2]],
+  vactrol: [[0, 1], [2, 3]],
+};
+
 export function elementBox(element) {
   const points = terminalPoints(element);
   let minX = Infinity;
@@ -156,6 +170,30 @@ export function elementBox(element) {
 
 function geometryOf(element) {
   return { x1: element.x, y1: element.y, x2: element.x2, y2: element.y2 };
+}
+
+function movePostGeometry(element, postIndex, nx, ny) {
+  const kind = element.kind;
+  if (kind === "ground") {
+    element.x = nx;
+    element.y = ny;
+    return;
+  }
+  if (kind === "bjt" || kind === "mosfet") {
+    if (postIndex === 0) { element.x = nx; element.y = ny; }
+    else if (postIndex === 1) { element.x2 = nx; element.y2 = ny; }
+    else { element.x2 = nx; element.y2 = ny - GRID * 2; }
+    return;
+  }
+  if (kind === "vactrol") {
+    if (postIndex === 0) { element.x = nx; element.y = ny; }
+    else if (postIndex === 1) { element.x = nx; element.y = ny - GRID * 2; }
+    else if (postIndex === 2) { element.x2 = nx; element.y2 = ny; }
+    else { element.x2 = nx; element.y2 = ny - GRID * 2; }
+    return;
+  }
+  if (postIndex === 0) { element.x = nx; element.y = ny; }
+  else { element.x2 = nx; element.y2 = ny; }
 }
 
 export class CircuitDocument {
@@ -268,13 +306,27 @@ export class CircuitDocument {
 
   duplicateSelection(ids, dx = GRID * 3, dy = GRID * 3) {
     const sources = ids.map((id) => this.find(id)).filter(Boolean);
-    if (!sources.length) return [];
+    return this.insertCopies(sources, dx, dy);
+  }
+
+  // Deep-cloned snapshot of elements, safe to stash on a clipboard.
+  cloneSelection(ids) {
+    const sources = ids.map((id) => this.find(id)).filter(Boolean);
+    return clone(sources);
+  }
+
+  // Paste copies with fresh element IDs and fresh node IDs for terminals;
+  // internal connections between pasted elements are preserved, connections
+  // to elements outside the pasted set are not reconnected. One undo action.
+  insertCopies(sources, dx = GRID * 3, dy = GRID * 3) {
+    const copies = clone(sources || []).filter((element) => element && element.id);
+    if (!copies.length) return [];
     const nodeMap = new Map();
     const newIds = [];
     this.commit((elements) => {
-      for (const element of sources) {
+      for (const element of copies) {
         const newId = `d${this.nextId++}`;
-        const freshNodes = element.nodes.map((node) => {
+        const freshNodes = (element.nodes || []).map((node) => {
           if (!nodeMap.has(node)) nodeMap.set(node, `n${this.nextNodeId++}`);
           return nodeMap.get(node);
         });
@@ -287,11 +339,107 @@ export class CircuitDocument {
           x2: snap(element.x2 + dx),
           y2: snap(element.y2 + dy),
           nodes: freshNodes,
-          params: { ...element.params },
+          params: { ...(element.params || {}) },
         });
       }
     });
     return newIds;
+  }
+
+  // Rotate selected elements `degrees` (screen-clockwise) around each element's
+  // own center, snapped to the grid. Node order and terminal identity are
+  // untouched; connectivity is unchanged. One undo action.
+  rotateSelection(ids, degrees = 90) {
+    const idSet = new Set(ids);
+    const radians = (degrees * Math.PI) / 180;
+    const cos = Math.round(Math.cos(radians));
+    const sin = Math.round(Math.sin(radians));
+    if (!this.elements.some((element) => idSet.has(element.id))) return null;
+    return this.commit((elements) => {
+      for (const element of elements) {
+        if (!idSet.has(element.id)) continue;
+        const cx = (element.x + element.x2) / 2;
+        const cy = (element.y + element.y2) / 2;
+        const x1 = element.x;
+        const y1 = element.y;
+        const x2 = element.x2;
+        const y2 = element.y2;
+        element.x = snap(cx + (x1 - cx) * cos - (y1 - cy) * sin);
+        element.y = snap(cy + (x1 - cx) * sin + (y1 - cy) * cos);
+        element.x2 = snap(cx + (x2 - cx) * cos - (y2 - cy) * sin);
+        element.y2 = snap(cy + (x2 - cx) * sin + (y2 - cy) * cos);
+      }
+    });
+  }
+
+  // Mirror selected elements across their own center. axis "horizontal" flips
+  // left/right, "vertical" flips top/bottom. Node order and terminal identity
+  // are untouched; connectivity is unchanged. One undo action.
+  mirrorSelection(ids, axis = "horizontal") {
+    const idSet = new Set(ids);
+    if (!this.elements.some((element) => idSet.has(element.id))) return null;
+    return this.commit((elements) => {
+      for (const element of elements) {
+        if (!idSet.has(element.id)) continue;
+        if (axis === "vertical") {
+          const cy = (element.y + element.y2) / 2;
+          const y1 = element.y;
+          const y2 = element.y2;
+          element.y = snap(2 * cy - y1);
+          element.y2 = snap(2 * cy - y2);
+        } else {
+          const cx = (element.x + element.x2) / 2;
+          const x1 = element.x;
+          const x2 = element.x2;
+          element.x = snap(2 * cx - x1);
+          element.x2 = snap(2 * cx - x2);
+        }
+      }
+    });
+  }
+
+  // Swap the node ids occupying two terminal slots (2-post swap for 2-post
+  // elements; correct pairings for multi-post devices). Pin slots, names and
+  // order are unchanged; only which node connects to each pin changes.
+  swapTerminals(id, pairs = null) {
+    const element = this.find(id);
+    if (!element) return null;
+    const list = pairs || TERMINAL_SWAP_PAIRS[element.kind] || [[0, element.nodes.length - 1]];
+    const valid = list.filter(([a, b]) =>
+      Number.isInteger(a) && Number.isInteger(b) && a !== b &&
+      a >= 0 && b >= 0 && a < element.nodes.length && b < element.nodes.length);
+    if (!valid.length) return null;
+    return this.commit((elements) => {
+      const target = elements.find((candidate) => candidate.id === id);
+      for (const [a, b] of valid) {
+        const tmp = target.nodes[a];
+        target.nodes[a] = target.nodes[b];
+        target.nodes[b] = tmp;
+      }
+    });
+  }
+
+  // Move one terminal post to (x, y) snapped to the grid, updating element
+  // geometry (including derived posts) and re-rendering wire endpoints that
+  // share the post's node id. Connectivity is unchanged. One undo action.
+  movePost(id, postIndex, x, y) {
+    const element = this.find(id);
+    if (!element || !Number.isInteger(postIndex)) return null;
+    if (postIndex < 0 || postIndex >= element.nodes.length) return null;
+    const nx = snap(x);
+    const ny = snap(y);
+    const sharedNode = element.nodes[postIndex];
+    return this.commit((elements) => {
+      const target = elements.find((candidate) => candidate.id === id);
+      movePostGeometry(target, postIndex, nx, ny);
+      for (const other of elements) {
+        if (other === target || other.kind !== "wire") continue;
+        for (let slot = 0; slot < other.nodes.length; slot += 1) {
+          if (other.nodes[slot] !== sharedNode) continue;
+          if (slot === 0) { other.x = nx; other.y = ny; } else { other.x2 = nx; other.y2 = ny; }
+        }
+      }
+    });
   }
 
   setParam(id, key, value) {

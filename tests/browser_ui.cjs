@@ -427,6 +427,122 @@ async function main() {
   const retryed = (await exportElements()).find((e) => e.kind === "bjt");
   results.push(report("stale session refreshes and retries", staleStatus.includes("Stale session") || retryed?.params?.emission === 4.2,
     `${staleStatus.slice(0, 80)} | emission=${retryed?.params?.emission}`));
+  // ---- Task 13.2/13.3 editing gestures ----
+  await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    await e.newCircuit();
+    const d = e.document;
+    const r = d.add('resistor', 100, 100, 200, 100, null, null, ['nA', 'nB']);
+    const w = d.add('wire', 200, 100, 300, 100, null, null, ['nB', 'nC']);
+    e.selection = [r, w]; e.selected = r; e.view.selection = new Set([r, w]); e.view.selected = r;
+    await e.sync();
+    window.__t13 = { r, w };
+  })()`);
+  await wait(400);
+
+  // copy + paste (Ctrl+C / Ctrl+V): fresh ids, internal connection preserved
+  await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', {key: 'c', ctrlKey: true, bubbles: true}))`);
+  await wait(200);
+  const beforePaste = await exportCount();
+  await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', {key: 'v', ctrlKey: true, bubbles: true}))`);
+  await wait(600);
+  let els = await exportElements();
+  const pasted = els.slice(beforePaste);
+  const pastedResistor = pasted.find((e) => e.kind === "resistor");
+  const pastedWire = pasted.find((e) => e.kind === "wire");
+  results.push(report("ctrl+c/ctrl+v pastes fresh-id copies", els.length === beforePaste + 2, `${beforePaste} -> ${els.length}`));
+  results.push(report("paste preserves internal connections", !!pastedResistor && !!pastedWire && pastedResistor.nodes[1] === pastedWire.nodes[0],
+    pastedResistor ? `${pastedResistor.nodes} vs ${pastedWire?.nodes}` : "no pasted resistor"));
+  results.push(report("paste does not reconnect to host", !!pastedResistor && !pastedResistor.nodes.includes("nA") && !pastedResistor.nodes.includes("nB")));
+  // one undo removes whole paste
+  await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', {key: 'z', ctrlKey: true, bubbles: true}))`);
+  await wait(500);
+  results.push(report("paste is one undo action", (await exportCount()) === beforePaste));
+
+  // cut + paste (Ctrl+X / Ctrl+V)
+  await evaluate(`(() => { const e = window.__electrow.editor; const ids = e.document.elements.map(x => x.id); e.selection = ids; e.selected = ids[0]; e.view.selection = new Set(ids); })()`);
+  const beforeCut = await exportCount();
+  await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', {key: 'x', ctrlKey: true, bubbles: true}))`);
+  await wait(500);
+  const afterCut = await exportCount();
+  await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', {key: 'v', ctrlKey: true, bubbles: true}))`);
+  await wait(600);
+  const afterCutPaste = await exportCount();
+  results.push(report("ctrl+x removes selection", afterCut === beforeCut - 2, `${beforeCut} -> ${afterCut}`));
+  results.push(report("ctrl+v pastes cut selection", afterCutPaste === beforeCut, `${afterCut} -> ${afterCutPaste}`));
+
+  // rotate (R): geometry changes, terminal order + connectivity stable, one undo
+  const rotSelId = await evaluate(`(() => { const e = window.__electrow.editor; const id = e.document.elements.find(x => x.kind === 'resistor').id; e.selection = [id]; e.selected = id; e.view.selection = new Set([id]); return id; })()`);
+  const beforeRotate = (await exportElements()).find((e) => e.id === rotSelId);
+  await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', {key: 'r', bubbles: true}))`);
+  await wait(600);
+  const sameResistor = (await exportElements()).find((e) => e.id === rotSelId);
+  const geoChanged = JSON.stringify(sameResistor.geometry) !== JSON.stringify(beforeRotate.geometry);
+  results.push(report("R rotates selection", geoChanged, `${JSON.stringify(beforeRotate.geometry)} -> ${JSON.stringify(sameResistor.geometry)}`));
+  results.push(report("rotate keeps pin order + connectivity", JSON.stringify(sameResistor.nodes) === JSON.stringify(beforeRotate.nodes) && sameResistor.nodes.length === 2, `${JSON.stringify(beforeRotate.nodes)} -> ${JSON.stringify(sameResistor.nodes)}`));
+  await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', {key: 'z', ctrlKey: true, bubbles: true}))`);
+  await wait(500);
+  const unrotated = (await exportElements()).find((e) => e.id === rotSelId);
+  results.push(report("rotate is one undo action", JSON.stringify(unrotated.geometry) === JSON.stringify(beforeRotate.geometry) && JSON.stringify(unrotated.nodes) === JSON.stringify(beforeRotate.nodes)));
+
+  // mirror + swap-terminal via editor API
+  const nodesBeforeSwap = JSON.stringify((await exportElements()).find((e) => e.id === rotSelId).nodes);
+  await evaluate(`window.__electrow.editor.mirrorSelection('horizontal')`);
+  await wait(500);
+  await evaluate(`window.__electrow.editor.swapTerminals()`);
+  await wait(500);
+  const swappedEl = (await exportElements()).find((e) => e.id === rotSelId);
+  const nodesBeforeArr = JSON.parse(nodesBeforeSwap);
+  results.push(report("swap-terminal swaps pins keeping slots", swappedEl.nodes.length === 2 && swappedEl.nodes[0] === nodesBeforeArr[1] && swappedEl.nodes[1] === nodesBeforeArr[0], `${nodesBeforeSwap} -> ${JSON.stringify(swappedEl.nodes)}`));
+  // undo swap, undo mirror
+  await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', {key: 'z', ctrlKey: true, bubbles: true}))`);
+  await wait(400);
+  await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', {key: 'z', ctrlKey: true, bubbles: true}))`);
+  await wait(500);
+
+  // find by id / kind
+  const findMatches = await evaluate(`window.__electrow.editor.findElements('resistor').length`);
+  results.push(report("find by kind", findMatches >= 1, `${findMatches} matches`));
+  const findById = await evaluate(`window.__electrow.editor.findAndFocus('${rotSelId}').length`);
+  results.push(report("find by id selects + focuses", findById === 1));
+
+  // post-drag via real pointer events: move resistor post1, wire endpoint follows
+  const pre = (await exportElements()).find((e) => e.id === rotSelId);
+  const wireSharing = (await exportElements()).find((e) => e.kind === "wire" && e.nodes.includes(pre.nodes[1]));
+  const canvasRect = await evaluate(`(() => { const r = document.getElementById('schematic').getBoundingClientRect(); return {left: r.left, top: r.top, w: r.width, h: r.height}; })()`);
+  const cam = await evaluate(`(() => { const v = window.__electrow.view; return {x: v.camera.x, y: v.camera.y, z: v.zoom}; })()`);
+  const worldToScreen = (wx, wy) => ({
+    x: canvasRect.left + canvasRect.w / 2 + (wx - cam.x) * cam.z,
+    y: canvasRect.top + canvasRect.h / 2 + (wy - cam.y) * cam.z,
+  });
+  // after rotate+undo+mirror+undo... geometry may have shifted; read post1 from export
+  const postScreen = worldToScreen(pre.geometry.x2, pre.geometry.y2);
+  const dropScreen = worldToScreen(pre.geometry.x2 + 40, pre.geometry.y2 + 40);
+  await send("Input.dispatchMouseEvent", { type: "mousePressed", x: postScreen.x, y: postScreen.y, button: "left", buttons: 1, pointerType: "mouse" });
+  await wait(50);
+  await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: (postScreen.x + dropScreen.x) / 2, y: (postScreen.y + dropScreen.y) / 2, buttons: 1, pointerType: "mouse" });
+  await wait(50);
+  await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: dropScreen.x, y: dropScreen.y, buttons: 1, pointerType: "mouse" });
+  await wait(50);
+  await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: dropScreen.x, y: dropScreen.y, button: "left", buttons: 0, pointerType: "mouse" });
+  await wait(600);
+  const postDragged = (await exportElements()).find((e) => e.id === rotSelId);
+  const draggedOk = postDragged.geometry.x2 === pre.geometry.x2 + 40 && postDragged.geometry.y2 === pre.geometry.y2 + 40;
+  results.push(report("drag terminal post snaps + keeps connectivity", draggedOk && JSON.stringify(postDragged.nodes) === JSON.stringify(pre.nodes),
+    `${JSON.stringify(pre.geometry)} -> ${JSON.stringify(postDragged.geometry)}`));
+  const wireAfter = (await exportElements()).find((e) => e.kind === "wire" && e.nodes.includes(postDragged.nodes[1]));
+  const wireFollows = wireSharing ? (wireAfter && (wireAfter.geometry.x1 === postDragged.geometry.x2 && wireAfter.geometry.y1 === postDragged.geometry.y2 || wireAfter.geometry.x2 === postDragged.geometry.x2 && wireAfter.geometry.y2 === postDragged.geometry.y2)) : true;
+  results.push(report("wire endpoint re-renders at moved post", wireFollows, wireAfter ? JSON.stringify(wireAfter.geometry) : "no shared wire"));
+
+  // rollback on stale sync: force stale revision, rotate, engine state wins
+  const preStale = (await exportElements()).find((e) => e.id === rotSelId);
+  await evaluate(`window.__electrow.editor.selection = ['${rotSelId}']; window.__electrow.editor.selected = '${rotSelId}'; window.__electrow.editor.view.selection = new Set(['${rotSelId}']); window.__electrow.transport.revision += 50;`);
+  await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', {key: 'r', bubbles: true}))`);
+  await wait(900);
+  const postStale = (await exportElements()).find((e) => e.id === rotSelId);
+  results.push(report("gesture rolls back on stale sync", JSON.stringify(postStale?.geometry) === JSON.stringify(preStale.geometry) || JSON.stringify(postStale?.nodes) === JSON.stringify(preStale.nodes),
+    `${JSON.stringify(preStale?.geometry)} vs ${JSON.stringify(postStale?.geometry)}`));
+
   results.push(report("no page exceptions", pageErrors.length === 0, pageErrors.slice(0, 2).join("; ").slice(0, 300)));
 
   ws.close();

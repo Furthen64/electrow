@@ -2,7 +2,7 @@
 
 ## Current behavior
 
-The browser has single selection, whole-element drag, straight wires, pan/zoom and undo/redo. The document parser reads geometry and the importers use it to resolve connectivity. Browser moves used to regenerate nodes from snapped coordinates, which could change connections in an imported schematic whose displayed positions came from auto-layout.
+The browser has multi-selection (box + modifier), group drag, duplicate, cut/copy/paste, find, rotate/mirror/swap-terminal, drag-post, straight wires, pan/zoom, fit-to-circuit and undo/redo. The document parser reads geometry and the importers use it to resolve connectivity. Browser moves used to regenerate nodes from snapped coordinates, which could change connections in an imported schematic whose displayed positions came from auto-layout.
 
 ## Sub-tasks
 
@@ -18,7 +18,7 @@ Work:
 - [x] Browser sync sends `geometry` on add/connect ops; engine stores it and clears it on remove.
 - [x] Define and document the shared mapping: symbol posts → displayed wire endpoints → circuit terminals (naming, order, orientation), for 2-post and multi-post devices ([Docs/circuit-format.md](../Docs/circuit-format.md#shared-terminal-and-geometry-mapping-task-131)).
 - [x] Verify the save/reopen round trip for a browser-drawn circuit (positions and connectivity survive), and keep older documents with omitted geometry usable (HTTP save → create → load → export test).
-- [ ] Keep terminal identities stable across edits, rotate/mirror, and pasted duplicates.
+- [x] Keep terminal identities stable across edits, rotate/mirror, and pasted duplicates.
 
 Acceptance checks:
 
@@ -32,13 +32,13 @@ Work:
 
 - [x] Box selection with modifier (shift/ctrl) selection and select-all from the menubar or keyboard.
 - [x] Group drag: drag any selected element and move the full selection.
-- [x] Duplicate: duplicate a selection (fresh IDs, fresh node ids, internal connections preserved); cut/copy/paste: copy a selection and paste with fresh IDs while preserving internal connection structure (duplicate covers paste semantics; cut/copy/paste not yet wired).
-- [ ] Find by ID, kind or label (e.g. a find-by-ID prompt); select and focus the match.
+- [x] Duplicate: duplicate a selection (fresh IDs, fresh node ids, internal connections preserved); cut/copy/paste: copy a selection and paste with fresh IDs while preserving internal connection structure. Keyboard: Ctrl+X / Ctrl+C / Ctrl+V; Edit menu; context menu.
+- [x] Find by ID, kind or label (find prompt; selects and focuses the match). Ctrl+F or Edit → Find. Matches element ID, kind, user-facing kind label, and an optional element `label`/`name`; per-element labels arrive with Task 22.
 - [x] One gesture, one undo action, for any of these operations.
 
 Acceptance checks:
 
-- [ ] Duplicate a wired subgraph, undo, redo, then move and rotate a multi-post device. Verify internal connections, pin order and IDs.
+- [x] Duplicate a wired subgraph, undo, redo, then move and rotate a multi-post device. Verify internal connections, pin order and IDs. (tests/test_circuit.mjs + tests/browser_ui.cjs; paste/duplicate keyboard + Edit menu; multi-post rotate keeps pin order/polarity.)
 
 ### 13.3 Post manipulation and terminal operations
 
@@ -46,10 +46,10 @@ Add drag-post, rotate, mirror and swap-terminal operations with stable polarity 
 
 Work:
 
-- [ ] Drag a terminal post, re-rendering the wire endpoints; snap to existing posts where possible.
-- [ ] Rotate and mirror a selected element (2-post devices and multi-post devices), keeping named terminals and polarity stable.
-- [ ] Swap-terminal: swap the two terminals of a 2-post element (and the correct pairings for multi-post devices).
-- [ ] Each gesture is one undo action; on rejected or stale sync, roll back and keep selection/server state consistent.
+- [x] Drag a terminal post, re-rendering the wire endpoints; snap to existing posts where possible. Wire endpoints sharing the post's node id follow; connectivity (node ids) unchanged. `pointercancel` aborts without committing.
+- [x] Rotate and mirror a selected element (2-post devices and multi-post devices), keeping named terminals and polarity stable. Rotate 90° around element center (R); mirror horizontal (M) / vertical (Shift+M). Node order and pin-to-slot mapping untouched; grid-snapped. Edit menu + context menu. (Note: rendering of rotated multi-post symbols keeps the existing simplified post derivation; terminal identity/connectivity is stable.)
+- [x] Swap-terminal: swap the two terminals of a 2-post element (and the correct pairings for multi-post devices: BJT collector↔emitter, MOSFET source↔drain, Vactrol LED pair + cell pair). Pin slots/names unchanged.
+- [x] Each gesture is one undo action; on rejected or stale sync, roll back and keep selection/server state consistent.
 
 ### 13.4 Wires: routing, junctions and splitting
 
@@ -72,7 +72,7 @@ Fit and center on circuit bounds. Keep pan and zoom, with a keyboard path to com
 
 Work:
 
-- [ ] Fit/center on the circuit bounds (Reset view is the starting point).
-- [ ] Keyboard path for common selection, placement and edit operations (e.g. select-all, duplicate, delete, find).
+- [x] Fit/center on the circuit bounds (Reset view is the starting point). View → Fit to circuit; margins; zoom-capped.
+- [x] Keyboard path for common selection, placement and edit operations (select-all Ctrl+A, duplicate Ctrl+Shift+D, delete, find Ctrl+F, cut/copy/paste, rotate R, mirror M/Shift+M, undo/redo).
 
 Electrow entry points are [circuit.js](../web/js/circuit.js), [editor.js](../web/js/editor.js) and [renderer.js](../web/js/renderer.js). CircuitJS behavior references include `MouseManager.java`, `CommandManager.java`, `Menus.java` and `RoutedWireElm.java`.

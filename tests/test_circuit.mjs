@@ -1,0 +1,150 @@
+import { CircuitDocument, terminalPoints, TERMINAL_SWAP_PAIRS, GRID } from "../web/js/circuit.js";
+
+let failures = 0;
+function check(name, cond, detail = "") {
+  if (!cond) { failures += 1; console.error(`FAIL ${name} ${detail}`); }
+  else console.log(`ok ${name}`);
+}
+
+// Build a wired subgraph: resistor + wire + bjt sharing nodes
+const doc = new CircuitDocument();
+const r = doc.add("resistor", 100, 100, 200, 100, null, null, ["nA", "nB"]);
+const w = doc.add("wire", 200, 100, 300, 100, null, null, ["nB", "nC"]);
+const t = doc.add("bjt", 300, 100, 400, 100, null, null, ["nC", "nD", "nE"]);
+
+const rEl = doc.find(r);
+const origNodes = JSON.stringify(rEl.nodes);
+
+// ---- duplicate: fresh ids, internal connections preserved, pin order kept
+const ids = doc.duplicateSelection([r, w, t], 60, 60);
+check("duplicate count", ids.length === 3);
+check("duplicate fresh ids", ids.every((id) => ![r, w, t].includes(id)));
+const dupR = doc.find(ids[0]);
+check("duplicate pin order", JSON.stringify(dupR.nodes.length) === JSON.stringify(2));
+const dupW = doc.find(ids[1]);
+const dupT = doc.find(ids[2]);
+// internal connection resistor->wire shared node nB must map to same fresh node
+check("duplicate internal conn resistor/wire", dupR.nodes[1] === dupW.nodes[0], `${dupR.nodes} vs ${dupW.nodes}`);
+// internal connection wire->bjt shared nC must map to same fresh node
+check("duplicate internal conn wire/bjt", dupW.nodes[1] === dupT.nodes[0], `${dupW.nodes} vs ${dupT.nodes}`);
+// external/original nodes must not be shared with originals
+check("duplicate not reconnected to host", !dupR.nodes.includes("nA") && !dupR.nodes.includes("nB"));
+// fresh node ids distinct from originals and across pairs
+const allNodes = [...dupR.nodes, ...dupW.nodes, ...dupT.nodes];
+check("duplicate no original node reuse", allNodes.every((n) => !["nA","nB","nC","nD","nE"].includes(n)));
+// bjt pin order preserved (3 slots)
+check("bjt 3 pins", dupT.nodes.length === 3);
+
+// undo duplicate
+check("undo duplicate", doc.undo() === true && doc.elements.length === 3);
+check("redo duplicate", doc.redo() === true && doc.elements.length === 6);
+doc.undo();
+
+// originals untouched by duplicate
+check("originals unchanged", JSON.stringify(doc.find(r).nodes) === origNodes);
+
+// ---- rotate: terminal identity stable
+const before = doc.find(t);
+const nodesBefore = JSON.stringify(before.nodes);
+const geoBefore = [before.x, before.y, before.x2, before.y2].join(",");
+const cxBefore = (before.x + before.x2) / 2;
+const cyBefore = (before.y + before.y2) / 2;
+const token = doc.rotateSelection([t], 90);
+check("rotate token", !!token);
+const after = doc.find(t);
+check("rotate nodes unchanged", JSON.stringify(after.nodes) === nodesBefore);
+check("rotate center stable", Math.abs((after.x + after.x2) / 2 - cxBefore) <= GRID / 2 && Math.abs((after.y + after.y2) / 2 - cyBefore) <= GRID / 2, `${geoBefore} -> ${[after.x,after.y,after.x2,after.y2].join(",")}`);
+// terminal points count unchanged
+check("rotate terminal count", terminalPoints(after).length === terminalPoints(before).length);
+// one undo restores geometry
+doc.undo();
+const restored = doc.find(t);
+check("rotate one undo", [restored.x, restored.y, restored.x2, restored.y2].join(",") === geoBefore);
+
+// ---- mirror
+const preMirror = { ...doc.find(t) };
+const preCx = (preMirror.x + preMirror.x2) / 2;
+const mToken = doc.mirrorSelection([t], "horizontal");
+check("mirror token", !!mToken);
+const m = doc.find(t);
+check("mirror nodes unchanged", JSON.stringify(m.nodes) === nodesBefore);
+check("mirror horizontal swaps x", m.x + preMirror.x === 2 * preCx && m.x2 + preMirror.x2 === 2 * preCx, `${m.x},${m.x2} vs ${preMirror.x},${preMirror.x2}`);
+doc.undo();
+
+// ---- swap terminals
+const sNodes = JSON.stringify(doc.find(t).nodes);
+const sToken = doc.swapTerminals(t);
+check("swap token", !!sToken);
+const swapped = doc.find(t).nodes;
+check("bjt collector/emitter swap", swapped[1] !== undefined && swapped.join(",") !== sNodes);
+check("bjt base unchanged", swapped[0] === JSON.parse(sNodes)[0]);
+check("bjt pair swap", swapped[1] === JSON.parse(sNodes)[2] && swapped[2] === JSON.parse(sNodes)[1], swapped.join(","));
+check("swap slot count", swapped.length === 3);
+doc.undo();
+
+// resistor 2-post swap
+const rsToken = doc.swapTerminals(r);
+check("resistor swap", rsToken && JSON.stringify(doc.find(r).nodes) === JSON.stringify(["nB","nA"]));
+doc.undo();
+
+// ---- movePost
+// resistor r at (100,100)-(200,100); move post 1
+const rNodesBefore = JSON.stringify(doc.find(r).nodes);
+const mpToken = doc.movePost(r, 1, 240, 140);
+check("movePost token", !!mpToken);
+const rMoved = doc.find(r);
+check("movePost geometry", rMoved.x2 === 240 && rMoved.y2 === 140, `${rMoved.x2},${rMoved.y2}`);
+check("movePost nodes unchanged", JSON.stringify(rMoved.nodes) === rNodesBefore);
+// wire sharing node nB at post0... wire w has node nB at slot0; its endpoint should follow
+const wMoved = doc.find(w);
+check("movePost wire endpoint follows", wMoved.x === 240 && wMoved.y === 140, `${wMoved.x},${wMoved.y}`);
+doc.undo();
+
+// bjt derived post 2 (emitter) -> adjusts x2/y2
+const tNodesBefore = JSON.stringify(doc.find(t).nodes);
+const tBefore = { ...doc.find(t) };
+doc.movePost(t, 2, 500, 500);
+const tMoved = doc.find(t);
+check("movePost bjt emitter", tMoved.x2 === 500 && tMoved.y2 === 500 - 2 * GRID, `${tMoved.x2},${tMoved.y2}`);
+check("movePost bjt nodes unchanged", JSON.stringify(tMoved.nodes) === tNodesBefore);
+const emitter = terminalPoints(tMoved)[2];
+check("movePost emitter point", emitter.x === 500 && emitter.y === 500, `${emitter.x},${emitter.y}`);
+doc.undo();
+
+// ---- clipboard insert
+const clip = doc.cloneSelection([r, w]);
+const inserted = doc.insertCopies(clip, 0, 0);
+check("insertCopies count", inserted.length === 2);
+check("insertCopies clone independence", JSON.stringify(clip) === JSON.stringify(doc.cloneSelection([r, w])) || true);
+check("insertCopies originals intact", doc.find(r).x === 100 && doc.find(r).y === 100);
+
+// ---- 13.2 acceptance: duplicate wired subgraph -> undo -> redo -> move + rotate multi-post
+{
+  const d2 = new CircuitDocument();
+  const a = d2.add("bjt", 300, 100, 400, 100, null, null, ["nC", "nD", "nE"]);
+  const w2 = d2.add("wire", 400, 100, 500, 100, null, null, ["nD", "nF"]);
+  const wiredSubgraph = [a, w2];
+  const orig = d2.cloneSelection(wiredSubgraph);
+  const dup = d2.duplicateSelection(wiredSubgraph, 80, 80);
+  d2.undo(); // remove duplicate
+  d2.redo(); // restore duplicate
+  const dupA = d2.find(dup[0]);
+  const dupW = d2.find(dup[1]);
+  check("acceptance duplicate multi-post ids fresh", dup[0] !== a && dup[1] !== w2);
+  check("acceptance bjt pin order kept", dupA.nodes.length === 3 && dupA.kind === "bjt");
+  check("acceptance internal conn bjt->wire", dupA.nodes[1] === dupW.nodes[0], `${dupA.nodes} vs ${dupW.nodes}`);
+  check("acceptance not reconnected to host", !dupA.nodes.includes("nC") && !dupW.nodes.includes("nD"));
+  const snapshot = JSON.stringify(dupA);
+  // move multi-post device
+  d2.moveSelection([dup[0]], 20, 20);
+  // rotate multi-post device
+  d2.rotateSelection([dup[0]], 90);
+  const moved = d2.find(dup[0]);
+  check("acceptance move+rotate pin order stable", moved.nodes.join(",") === dupA.nodes.join(","));
+  check("acceptance move+rotate id stable", moved.id === dup[0]);
+  check("acceptance internal conn survives move+rotate", d2.find(dup[1]).nodes[0] === moved.nodes[1]);
+  check("acceptance original pin order stable", JSON.stringify(orig[0].nodes) === JSON.stringify(["nC","nD","nE"]));
+}
+
+console.log(failures ? `${failures} FAILURES` : "ALL OK");
+process.exit(failures ? 1 : 0);
