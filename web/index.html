@@ -15,6 +15,14 @@
         <span class="subtitle">local circuit simulator</span>
       </div>
       <div class="topbar-status">
+        <label class="theme-picker" for="theme-select">Theme
+          <select id="theme-select" aria-label="Theme">
+            <option value="dark">Dark</option>
+            <option value="light">Light</option>
+            <option value="midnight">Midnight</option>
+            <option value="high-contrast">High contrast</option>
+          </select>
+        </label>
         <span id="status" class="badge badge-muted">connecting</span>
         <span id="dirty" class="badge badge-muted" hidden>unsaved changes</span>
         <span id="engine-info" class="muted">engine: unknown</span>

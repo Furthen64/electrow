@@ -1,5 +1,6 @@
 import { GRID, snap, nodeId, terminalPoints, elementBox } from "./circuit.js";
 import { drawSymbol, hitTest, COLORS } from "./symbols.js";
+import { canvasTheme } from "./theme.js";
 
 export class SchematicView {
   constructor(canvas, callbacks = {}) {
@@ -321,6 +322,7 @@ export class SchematicView {
 
   draw() {
     const ctx = this.ctx;
+    this.t = canvasTheme();
     const rect = this.canvas.getBoundingClientRect();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, rect.width, rect.height);
@@ -354,7 +356,7 @@ export class SchematicView {
 
     if (this.pointer?.mode === "post" && this.postPreview) {
       ctx.save();
-      ctx.strokeStyle = "#ffd166";
+      ctx.strokeStyle = this.t.warn;
       ctx.lineWidth = 2 / this.zoom;
       ctx.beginPath();
       ctx.arc(this.postPreview.x, this.postPreview.y, 6 / this.zoom, 0, Math.PI * 2);
@@ -382,10 +384,10 @@ export class SchematicView {
       const width = Math.abs(this.box.x1 - this.box.x0);
       const height = Math.abs(this.box.y1 - this.box.y0);
       ctx.save();
-      ctx.strokeStyle = "#4f9dff";
+      ctx.strokeStyle = this.t.accent;
       ctx.setLineDash([5 / this.zoom, 4 / this.zoom]);
       ctx.lineWidth = 1.5 / this.zoom;
-      ctx.fillStyle = "rgba(79, 157, 255, 0.12)";
+      ctx.fillStyle = this.t.selectionGlow;
       ctx.fillRect(minX, minY, width, height);
       ctx.strokeRect(minX, minY, width, height);
       ctx.restore();
@@ -394,7 +396,7 @@ export class SchematicView {
       const end = this.pointerWorld || this.wireStart;
       ctx.save();
       ctx.setLineDash([6 / this.zoom, 5 / this.zoom]);
-      ctx.strokeStyle = COLORS.wire;
+      ctx.strokeStyle = COLORS.wire || this.t.wire;
       ctx.lineWidth = 2 / this.zoom;
       ctx.beginPath();
       ctx.moveTo(this.wireStart.x, this.wireStart.y);
@@ -412,7 +414,7 @@ export class SchematicView {
     const right = this.camera.x + rect.width / (2 * this.zoom);
     const bottom = this.camera.y + rect.height / (2 * this.zoom);
     ctx.lineWidth = 1 / this.zoom;
-    ctx.strokeStyle = "#202a36";
+    ctx.strokeStyle = this.t.grid;
     ctx.beginPath();
     for (let x = Math.ceil(left / GRID) * GRID; x <= right; x += GRID) {
       ctx.moveTo(x, top);
@@ -434,17 +436,17 @@ export class SchematicView {
       if (!point) return;
       ctx.beginPath();
       ctx.arc(point.x, point.y, 3.5 / this.zoom, 0, Math.PI * 2);
-      ctx.fillStyle = "#dbe6f4";
+      ctx.fillStyle = this.t.node;
       ctx.fill();
       const voltage = voltages.get(node);
       if (voltage !== undefined && Math.abs(voltage) > 1e-9) {
-        ctx.fillStyle = "#7f8fa4";
+        ctx.fillStyle = this.t.muted;
         ctx.font = `${10 / this.zoom}px ui-monospace, monospace`;
         ctx.textAlign = "left";
         ctx.fillText(`${voltage.toFixed(2)}V`, point.x + 6 / this.zoom, point.y - 8 / this.zoom);
       }
       if (names[index]) {
-        ctx.fillStyle = "#7f8fa4";
+        ctx.fillStyle = this.t.muted;
         ctx.font = `${9 / this.zoom}px ui-monospace, monospace`;
         ctx.textAlign = "left";
         ctx.fillText(names[index], point.x + 5 / this.zoom, point.y + 12 / this.zoom);
@@ -461,7 +463,7 @@ export class SchematicView {
       ctx.moveTo(element.x2, element.y2 + GRID * 2);
       ctx.lineTo(element.x2, cy + 10);
       ctx.lineTo(cx + 18, cy + 10);
-      ctx.strokeStyle = "#8fa2b8";
+      ctx.strokeStyle = this.t.lead;
       ctx.lineWidth = 2;
       ctx.stroke();
     } else if (kind === "vactrol") {
@@ -474,7 +476,7 @@ export class SchematicView {
       ctx.moveTo(element.x2, element.y2 + GRID * 2);
       ctx.lineTo(element.x2, cy + 30);
       ctx.lineTo(cx + 16, cy + 30);
-      ctx.strokeStyle = "#8fa2b8";
+      ctx.strokeStyle = this.t.lead;
       ctx.lineWidth = 2;
       ctx.stroke();
     }
@@ -505,9 +507,9 @@ export class SchematicView {
       if (!point) return;
       ctx.beginPath();
       ctx.arc(point.x, point.y, 3.5 / this.zoom, 0, Math.PI * 2);
-      ctx.fillStyle = "#dbe6f4";
+      ctx.fillStyle = this.t.node;
       ctx.fill();
-      ctx.fillStyle = "#ffd166";
+      ctx.fillStyle = this.t.warn;
       ctx.font = `${10 / this.zoom}px ui-monospace, monospace`;
       ctx.textAlign = "left";
       ctx.fillText(name, point.x + 6 / this.zoom, point.y - 6 / this.zoom);
@@ -528,7 +530,7 @@ export class SchematicView {
       const y = element.y + (element.y2 - element.y) * t;
       ctx.beginPath();
       ctx.arc(x, y, 2.6 / this.zoom, 0, Math.PI * 2);
-      ctx.fillStyle = "#6ee7ff";
+      ctx.fillStyle = this.t.current;
       ctx.fill();
     }
   }

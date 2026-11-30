@@ -3,6 +3,9 @@ import { CircuitDocument, snap, parseEngineering, formatEngineering } from "./js
 import { SchematicView } from "./js/renderer.js";
 import { Scope } from "./js/scope.js";
 import { Editor } from "./js/editor.js";
+import { initTheme, bindThemeSelector } from "./js/theme.js";
+
+initTheme();
 
 const transport = new Transport();
 const documentModel = new CircuitDocument();
@@ -507,3 +510,5 @@ document.getElementById("btn-refresh-files").click();
 bindMenus();
 newCircuit().then(() => health());
 window.__electrow = { editor, documentModel, transport, view, scope };
+
+bindThemeSelector();
