@@ -1,4 +1,4 @@
-import { GRID, snap, nodeId, terminalPoints, elementBox } from "./circuit.js";
+import { GRID, snap, nodeId, terminalPoints, elementBox, routeOrthogonal } from "./circuit.js";
 import { drawSymbol, hitTest, COLORS } from "./symbols.js";
 import { canvasTheme } from "./theme.js";
 
@@ -105,13 +105,13 @@ export class SchematicView {
       this.pointer = { mode: "pan", x: event.clientX, y: event.clientY, camera: { ...this.camera } };
       return;
     }
-    if (this.tool === "wire" || this.tool === "wire-routed") {
+    if (this.tool === "wire") {
       this.pointerWorld = world;
       const point = this.snapToTerminal(world);
       if (!this.wireStart) {
         this.wireStart = point;
       } else {
-        this.callbacks.onWire?.(this.wireStart, point, this.tool === "wire-routed");
+        this.callbacks.onWire?.(this.wireStart, point, true);
         this.wireStart = null;
       }
       return;
@@ -393,14 +393,21 @@ export class SchematicView {
       ctx.restore();
     }
     if (this.wireStart) {
-      const end = this.pointerWorld || this.wireStart;
+      const rawEnd = this.pointerWorld || this.wireStart;
+      const end = this.snapToTerminal(rawEnd);
+      const points = routeOrthogonal(this.wireStart.x, this.wireStart.y, end.x, end.y);
       ctx.save();
       ctx.setLineDash([6 / this.zoom, 5 / this.zoom]);
       ctx.strokeStyle = COLORS.wire || this.t.wire;
       ctx.lineWidth = 2 / this.zoom;
       ctx.beginPath();
-      ctx.moveTo(this.wireStart.x, this.wireStart.y);
-      ctx.lineTo(end.x, end.y);
+      ctx.moveTo(points[0].x, points[0].y);
+      for (let i = 1; i < points.length; i += 1) ctx.lineTo(points[i].x, points[i].y);
+      ctx.stroke();
+      // junction marker at endpoint
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.arc(end.x, end.y, 3 / this.zoom, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
     }

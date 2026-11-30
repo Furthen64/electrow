@@ -199,7 +199,6 @@ function bindMenus() {
     "save": () => saveFile(),
     "focus-import": () => focusField("dump-input"),
     "export": () => document.getElementById("btn-export").click(),
-    "health": () => health(),
     "undo": () => editor.undo(),
     "redo": () => editor.redo(),
     "delete": () => editor.deleteSelected(),
@@ -495,6 +494,9 @@ bind("btn-refresh-files", async () => {
 document.getElementById("file-list").addEventListener("change", (event) => {
   if (event.target.value) document.getElementById("file-name").value = event.target.value;
 });
+
+// Clicking the connection badge re-checks backend health.
+document.getElementById("status")?.addEventListener("click", () => health());
 
 async function health() {
   const result = await transport.health();

@@ -154,7 +154,7 @@ async function main() {
   await wait(1200);
 
   const paletteLabels = await evaluate("[...document.querySelectorAll('#palette button')].map(b => b.textContent.trim())");
-  const expectedPalette = ["NPN", "PNP", "NMOS", "PMOS", "Vactrol", "Resistor", "Diode", "Switch", "Wire", "Ground"];
+  const expectedPalette = ["NPN", "PNP", "NMOS", "PMOS", "Vactrol", "Resistor", "Diode", "Switch", "Ground"];
   const palette = paletteLabels.length;
   results.push(report("palette renders NPN/PNP/NMOS/PMOS/Vactrol and existing components",
     expectedPalette.every((label) => paletteLabels.includes(label)), paletteLabels.join("|")));
@@ -386,9 +386,11 @@ async function main() {
   await mouseClick(second.x, second.y);
   await wait(400);
   const wires = (await exportElements()).filter((e) => e.kind === "wire");
+  // Wire is orthogonal-routed; every segment snapped endpoint reuses the post's node id
+  const snapped = wires.filter((w) => w.nodes[0] === pnpNodes.nodes[0] || w.nodes[1] === pnpNodes.nodes[0]);
   results.push(report("wire snaps to post and reuses actual node id",
-    wires.length === 1 && wires[0].nodes[0] === pnpNodes.nodes[0],
-    wires[0]?.nodes?.join(",") || "no wire"));
+    wires.length >= 1 && snapped.length >= 1,
+    wires.map((w) => w.nodes.join(",")).join(" | ") || "no wire"));
 
   // Task 12: stale session refresh recovers and edit can be retried
   await evaluate(`window.__electrow.documentModel.resetSynced && 0`);

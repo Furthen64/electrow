@@ -13,7 +13,6 @@ export const PALETTE = [
   { label: "Inductor", kind: "inductor", defaults: {} },
   { label: "Diode", kind: "diode", defaults: {} },
   { label: "Switch", kind: "switch", defaults: {} },
-  { label: "Wire", kind: "wire", defaults: {} },
   { label: "Ground", kind: "ground", defaults: {} },
 ];
 
@@ -66,7 +65,7 @@ export class Editor {
         return;
       }
       this.sync();
-      this.onStatus(routed ? "Routed wire added" : "Wire added");
+      this.onStatus("Wire added");
     };
     view.callbacks.onPlace = (kind, x, y, x2, y2, defaults, snapInfo) => {
       const snappedX = snap(x);
@@ -128,10 +127,10 @@ export class Editor {
 
   setTool(tool) {
     this.view.setTool(tool);
-    for (const name of ["select", "wire", "wire-routed", "pan"]) {
+    for (const name of ["select", "wire", "pan"]) {
       document.getElementById(`tool-${name}`)?.classList.toggle("active", tool === name);
     }
-    this.status(tool.startsWith("wire") ? `Wire${tool === "wire-routed" ? " (orthogonal)" : ""}: click two endpoints (Esc to cancel)` :
+    this.status(tool.startsWith("wire") ? "Wire (orthogonal): click two endpoints (Esc to cancel)" :
       tool === "pan" ? "Pan: drag to move the viewport" : "Select: click to select, drag to move");
   }
 
@@ -149,7 +148,7 @@ export class Editor {
   }
 
   bindControls() {
-    for (const name of ["select", "wire", "wire-routed", "pan"]) {
+    for (const name of ["select", "wire", "pan"]) {
       document.getElementById(`tool-${name}`)?.addEventListener("click", () => this.setTool(name));
     }
     this.buildPalette();

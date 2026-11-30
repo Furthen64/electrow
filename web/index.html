@@ -15,16 +15,14 @@
         <span class="subtitle">local circuit simulator</span>
       </div>
       <div class="topbar-status">
-        <label class="theme-picker" for="theme-select">Theme
-          <select id="theme-select" aria-label="Theme">
+        <label class="theme-picker" for="theme-select"><span class="theme-picker-label">Theme</span><select id="theme-select" aria-label="Theme">
             <option value="dark">Dark</option>
             <option value="light">Light</option>
             <option value="midnight">Midnight</option>
             <option value="midnight-ember">Midnight ember</option>
             <option value="midnight-frost">Midnight frost</option>
             <option value="high-contrast">High contrast</option>
-          </select>
-        </label>
+          </select></label>
         <span id="status" class="badge badge-muted">connecting</span>
         <span id="dirty" class="badge badge-muted" hidden>unsaved changes</span>
         <span id="engine-info" class="muted">engine: unknown</span>
@@ -42,7 +40,6 @@
           <button type="button" role="menuitem" data-menu-action="focus-import">Import dump…</button>
           <button type="button" role="menuitem" data-menu-action="export">Export JSON</button>
           <hr>
-          <button type="button" role="menuitem" data-menu-action="health">Check connection</button>
         </div>
       </div>
       <div class="menu">
@@ -93,7 +90,6 @@
           <button type="button" role="menuitem" data-menu-action="place:inductor">Inductor</button>
           <button type="button" role="menuitem" data-menu-action="place:diode">Diode</button>
           <button type="button" role="menuitem" data-menu-action="place:switch">Switch</button>
-          <button type="button" role="menuitem" data-menu-action="place:wire">Wire</button>
         </div>
       </div>
       <div class="menu">
@@ -142,7 +138,6 @@
         <div class="toolbar">
           <button id="tool-select" class="tool active">Select</button>
           <button id="tool-wire" class="tool">Wire</button>
-          <button id="tool-wire-routed" class="tool">Routed wire</button>
           <button id="tool-pan" class="tool">Pan</button>
           <span class="toolbar-divider"></span>
           <button id="btn-undo">Undo</button>
