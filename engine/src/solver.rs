@@ -945,6 +945,22 @@ impl Circuit {
                     matrix.stamp_conductance(a, b, 1.0 / resistance);
                     meta.insert(element.id.clone(), ElementMeta::None);
                 }
+                "potentiometer" => {
+                    let resistance = element.params.get("resistance_ohm").copied().unwrap_or(0.0);
+                    if resistance <= 0.0 || !resistance.is_finite() {
+                        return Err(Diagnostic::InvalidValue {
+                            element_id: element.id.clone(),
+                            parameter: "resistance_ohm".to_string(),
+                        });
+                    }
+                    let ratio = element.params.get("wiper_ratio").copied().unwrap_or(0.5).clamp(0.0, 1.0);
+                    let top = (resistance * (1.0 - ratio)).max(1e-6);
+                    let bottom = (resistance * ratio).max(1e-6);
+                    let wiper = idxs[2];
+                    matrix.stamp_conductance(a, wiper, 1.0 / top);
+                    matrix.stamp_conductance(wiper, b, 1.0 / bottom);
+                    meta.insert(element.id.clone(), ElementMeta::None);
+                }
                 "voltage_source" => {
                     let voltage = element.params.get("voltage_v").copied().unwrap_or(0.0);
                     let index = self
@@ -1223,6 +1239,14 @@ impl Circuit {
                     }
                     _ => {
                         entry.v = voltage;
+                        if element.kind == "potentiometer" {
+                            let resistance = element
+                                .params
+                                .get("resistance_ohm")
+                                .copied()
+                                .unwrap_or(1000.0);
+                            entry.i = voltage / resistance;
+                        }
                     }
                 },
             }
@@ -1913,6 +1937,33 @@ mod tests {
         // after reset, time cleared and the configured initial condition returns
         assert_eq!(circuit.time_s(), 0.0);
         assert!((circuit.state.elements.get("c1").unwrap().v - 10.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn potentiometer_splits_voltage_at_wiper() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("v1", "voltage_source", &["n1", "gnd"]),
+                op_add("pot", "potentiometer", &["n1", "gnd", "n2"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "v1", VOLT, 10.0);
+        param(&mut circuit, "pot", OHM, 1000.0);
+        param(&mut circuit, "pot", "wiper_ratio", 0.5);
+        let outcome = circuit.step(1e-6, 2);
+        assert!(!outcome.failed);
+        assert!((voltage(&circuit, "n2") - 5.0).abs() < 1e-6);
+        param(&mut circuit, "pot", "wiper_ratio", 0.75);
+        let outcome = circuit.step(1e-6, 2);
+        assert!(!outcome.failed);
+        // wiper voltage = v_a * (bottom / total) = 10 * 750 / 1000 = 7.5
+        assert!((voltage(&circuit, "n2") - 7.5).abs() < 1e-6);
+        param(&mut circuit, "pot", "wiper_ratio", 0.25);
+        let outcome = circuit.step(1e-6, 2);
+        assert!(!outcome.failed);
+        assert!((voltage(&circuit, "n2") - 2.5).abs() < 1e-6);
     }
 
     #[test]

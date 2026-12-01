@@ -23,6 +23,27 @@ pub struct ModelSpec {
     pub params: &'static [ParamSpec],
 }
 
+static POTENTIOMETER_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "resistance_ohm",
+        default: 1000.0,
+        positive: true,
+        binary: false,
+        description: "Total resistance (ohms)",
+        label: "Resistance",
+        unit: "ohm",
+    },
+    ParamSpec {
+        key: "wiper_ratio",
+        default: 0.5,
+        positive: false,
+        binary: false,
+        description: "Wiper position in [0, 1]: 0 = at terminal a, 1 = at terminal b",
+        label: "Wiper position",
+        unit: "1",
+    },
+];
+
 static SWITCH_PARAMS: &[ParamSpec] = &[
     ParamSpec {
         key: "closed",
@@ -588,6 +609,14 @@ pub static MODELS: &[ModelSpec] = &[
         nonlinear: true,
         description: "Four-terminal resistive optocoupler with first-order cell conductance",
         params: VACTROL_PARAMS,
+    },
+    ModelSpec {
+        kind: "potentiometer",
+        label: "Potentiometer",
+        terminals: &["a", "b", "wiper"],
+        nonlinear: false,
+        description: "Three-terminal voltage divider with a wiper",
+        params: POTENTIOMETER_PARAMS,
     },
     ModelSpec {
         kind: "switch",
