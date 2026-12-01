@@ -565,6 +565,27 @@ impl Circuit {
                     let drain = self.state.node_voltages.get(&element.nodes[2]).copied().unwrap_or(0.0);
                     Some(drain - source)
                 }
+                "switch_spdt" => {
+                    let position = element.params.get("position").copied().unwrap_or(0.0);
+                    let target_node = if position == 0.0 {
+                        &element.nodes[1]
+                    } else {
+                        &element.nodes[2]
+                    };
+                    let common = self
+                        .state
+                        .node_voltages
+                        .get(&element.nodes[0])
+                        .copied()
+                        .unwrap_or(0.0);
+                    let target = self
+                        .state
+                        .node_voltages
+                        .get(target_node)
+                        .copied()
+                        .unwrap_or(0.0);
+                    Some(common - target)
+                }
                 _ => Some(voltage),
             };
         }
@@ -583,6 +604,28 @@ impl Circuit {
                 } else {
                     Some(0.0)
                 }
+            }
+            "switch_spdt" => {
+                let position = element.params.get("position").copied().unwrap_or(0.0);
+                let resistance = element.params.get("resistance_ohm").copied().unwrap_or(1e-3);
+                let target_node = if position == 0.0 {
+                    &element.nodes[1]
+                } else {
+                    &element.nodes[2]
+                };
+                let target = self
+                    .state
+                    .node_voltages
+                    .get(target_node)
+                    .copied()
+                    .unwrap_or(0.0);
+                let common = self
+                    .state
+                    .node_voltages
+                    .get(&element.nodes[0])
+                    .copied()
+                    .unwrap_or(0.0);
+                Some((common - target) / resistance)
             }
             _ => Some(self.state.elements.get(element_id).map(|s| s.i).unwrap_or(0.0)),
         }
@@ -1071,6 +1114,19 @@ impl Circuit {
                     }
                     meta.insert(element.id.clone(), ElementMeta::None);
                 }
+                "switch_spdt" => {
+                    let position = element.params.get("position").copied().unwrap_or(0.0);
+                    let resistance = element.params.get("resistance_ohm").copied().unwrap_or(1e-3);
+                    if resistance <= 0.0 || !resistance.is_finite() {
+                        return Err(Diagnostic::InvalidValue {
+                            element_id: element.id.clone(),
+                            parameter: "resistance_ohm".to_string(),
+                        });
+                    }
+                    let target = if position == 0.0 { idxs[1] } else { idxs[2] };
+                    matrix.stamp_conductance(idxs[0], target, 1.0 / resistance);
+                    meta.insert(element.id.clone(), ElementMeta::None);
+                }
                 "bjt" => {
                     let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
                     let beta = element.params.get("beta").copied().unwrap_or(100.0);
@@ -1236,6 +1292,25 @@ impl Circuit {
                             Self::mosfet_calc(vs, pnp, vt, beta);
                         entry.i = ids;
                         entry.v = vs[0];
+                    }
+                    "switch_spdt" => {
+                        let position = element.params.get("position").copied().unwrap_or(0.0);
+                        let resistance = element.params.get("resistance_ohm").copied().unwrap_or(1e-3);
+                        let target_node = if position == 0.0 {
+                            &element.nodes[1]
+                        } else {
+                            &element.nodes[2]
+                        };
+                        let target = voltages
+                            .get(self.node_index.get(target_node).copied().unwrap_or(0))
+                            .copied()
+                            .unwrap_or(0.0);
+                        let common = voltages
+                            .get(self.node_index.get(&element.nodes[0]).copied().unwrap_or(0))
+                            .copied()
+                            .unwrap_or(0.0);
+                        entry.i = (common - target) / resistance;
+                        entry.v = common - target;
                     }
                     _ => {
                         entry.v = voltage;
@@ -1964,6 +2039,37 @@ mod tests {
         let outcome = circuit.step(1e-6, 2);
         assert!(!outcome.failed);
         assert!((voltage(&circuit, "n2") - 2.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn spdt_switch_routes_current_to_selected_pole() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("v1", "voltage_source", &["n1", "gnd"]),
+                op_add("sw", "switch_spdt", &["n1", "na", "nb"]),
+                op_add("ra", "resistor", &["na", "gnd"]),
+                op_add("rb", "resistor", &["nb", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "v1", VOLT, 10.0);
+        param(&mut circuit, "ra", OHM, 1000.0);
+        param(&mut circuit, "rb", OHM, 1000.0);
+        param(&mut circuit, "sw", "position", 0.0);
+        let outcome = circuit.step(1e-6, 1);
+        assert!(!outcome.failed);
+        let va = circuit.measurement("ra", "current").unwrap();
+        let vb = circuit.measurement("rb", "current").unwrap();
+        assert!((va - 0.01).abs() < 1e-6);
+        assert!((vb - 0.0).abs() < 1e-9);
+        param(&mut circuit, "sw", "position", 1.0);
+        let outcome = circuit.step(1e-6, 2);
+        assert!(!outcome.failed);
+        let va = circuit.measurement("ra", "current").unwrap();
+        let vb = circuit.measurement("rb", "current").unwrap();
+        assert!((va - 0.0).abs() < 1e-9);
+        assert!((vb - 0.01).abs() < 1e-6);
     }
 
     #[test]

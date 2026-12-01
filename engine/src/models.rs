@@ -44,6 +44,27 @@ static POTENTIOMETER_PARAMS: &[ParamSpec] = &[
     },
 ];
 
+static SPDT_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "position",
+        default: 0.0,
+        positive: false,
+        binary: true,
+        description: "0.0 = common connected to pole_a, 1.0 = pole_b",
+        label: "Position",
+        unit: "1",
+    },
+    ParamSpec {
+        key: "resistance_ohm",
+        default: 1e-3,
+        positive: true,
+        binary: false,
+        description: "Resistance when engaged (ohms)",
+        label: "Resistance",
+        unit: "ohm",
+    },
+];
+
 static SWITCH_PARAMS: &[ParamSpec] = &[
     ParamSpec {
         key: "closed",
@@ -617,6 +638,14 @@ pub static MODELS: &[ModelSpec] = &[
         nonlinear: false,
         description: "Three-terminal voltage divider with a wiper",
         params: POTENTIOMETER_PARAMS,
+    },
+    ModelSpec {
+        kind: "switch_spdt",
+        label: "SPDT switch",
+        terminals: &["common", "pole_a", "pole_b"],
+        nonlinear: false,
+        description: "Single-pole double-throw switch (changeover)",
+        params: SPDT_PARAMS,
     },
     ModelSpec {
         kind: "switch",
