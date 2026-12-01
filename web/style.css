@@ -455,3 +455,14 @@ button.tool.active { background: var(--accent-dark); border-color: var(--accent)
 .theme-picker { display: inline-flex; flex-direction: row; align-items: center; gap: 0.4rem; font-size: 0.82rem; color: var(--muted); white-space: nowrap; }
 .theme-picker-label { white-space: nowrap; }
 .theme-picker select { background: var(--panel-2); color: var(--text); border: 1px solid var(--panel-border); border-radius: 4px; padding: 0.2rem 0.4rem; }
+
+.import-report {
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
+  padding: 0.5rem 0.75rem;
+  background: var(--canvas-bg);
+}
+.import-report h3 { margin: 0 0 0.25rem; font-size: 0.95rem; }
+.import-report ul { margin: 0 0 0.5rem; padding-left: 1.25rem; max-height: 8rem; overflow: auto; }
+.import-report li { margin: 0.15rem 0; }
+.import-report .warn { color: var(--warn); }

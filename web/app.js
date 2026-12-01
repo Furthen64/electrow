@@ -682,13 +682,82 @@ bind("btn-reset", async () => {
 });
 bind("btn-snapshot", async () => await showResult(transport.send("snapshot")));
 
-bind("btn-load-dump", async () => {
-  const dump = document.getElementById("dump-input").value;
-  const selected = document.getElementById("dump-format").value;
-  const format = selected !== "auto" ? selected : dump.trimStart().startsWith("<") ? "xml" : "text";
+let pendingImport = null;
+
+function detectImportFormat(dump) {
+  const trimmed = dump.trimStart();
+  if (trimmed.startsWith("<")) return "xml";
+  if (trimmed.startsWith("{")) return "electrow-json";
+  return "text";
+}
+
+function renderImportReport(result) {
+  const list = document.getElementById("import-report-list");
+  list.replaceChildren();
+  const elements = result.element_count ?? 0;
+  const withGeometry = result.element_count_with_geometry ?? 0;
+  const unsupported = result.unsupported || [];
+  const warnings = result.warnings || [];
+  const summary = document.createElement("li");
+  summary.textContent = `Importing ${elements} element${elements === 1 ? "" : "s"} (${withGeometry} with geometry).`;
+  list.append(summary);
+  for (const record of unsupported) {
+    const item = document.createElement("li");
+    item.className = "warn";
+    item.textContent = `Unsupported line ${record.line}: ${record.type_token || "unknown"} — ${record.reason || "no reason given"}`;
+    list.append(item);
+  }
+  for (const warning of warnings) {
+    const item = document.createElement("li");
+    item.className = "warn";
+    item.textContent = `Warning: ${warning}`;
+    list.append(item);
+  }
+}
+
+async function applyImport(dump, format) {
   transport.setPolling(false);
   const result = await showResult(transport.send("load_circuit", { dump, format, base_revision: transport.revision }));
   if (result) await editor.pullFromBackend();
+  document.getElementById("import-report").hidden = true;
+  pendingImport = null;
+}
+
+bind("btn-load-dump", async () => {
+  const dump = document.getElementById("dump-input").value;
+  const selected = document.getElementById("dump-format").value;
+  const format = selected !== "auto" ? selected : detectImportFormat(dump);
+  document.getElementById("import-report").hidden = true;
+  pendingImport = null;
+  if (!dump.trim()) {
+    await showResult({ ok: false, error: { code: "bad_request", message: "Paste a circuit dump first" } });
+    return;
+  }
+  const preview = await transport.send("import_preview", { dump, format });
+  if (!preview.ok) {
+    await showResult(preview);
+    return;
+  }
+  const unsupported = preview.result.unsupported || [];
+  const warnings = preview.result.warnings || [];
+  if (unsupported.length === 0 && warnings.length === 0) {
+    await applyImport(dump, format);
+    return;
+  }
+  pendingImport = { dump, format };
+  renderImportReport(preview.result);
+  document.getElementById("import-report").hidden = false;
+});
+
+bind("btn-import-confirm", async () => {
+  if (!pendingImport) return;
+  await applyImport(pendingImport.dump, pendingImport.format);
+});
+
+bind("btn-import-cancel", async () => {
+  pendingImport = null;
+  document.getElementById("import-report").hidden = true;
+  await showResult({ ok: false, error: { code: "cancelled", message: "Import cancelled — current circuit kept" } });
 });
 bind("btn-export", async () => {
   const result = await showResult(transport.send("export_circuit", {}));

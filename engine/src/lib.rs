@@ -235,6 +235,7 @@ impl Engine {
             "reset" => self.reset(&id, args),
             "dc" => self.dc(&id, args),
             "set_settings" => self.set_settings(&id, args),
+            "import_preview" => self.import_preview(&id, args),
             "run" => self.set_running(&id, args, true),
             "pause" => self.set_running(&id, args, false),
             "step" => self.step(&id, args),
@@ -311,6 +312,36 @@ impl Engine {
         ok(id, self.ack(id))
     }
 
+    fn parse_import(
+        &self,
+        format: &str,
+        dump: &str,
+    ) -> Result<(circuit_doc::CircuitDocument, Vec<falstad::UnsupportedRecord>, Vec<String>), (&'static str, String)> {
+        match format {
+            "electrow-json" => match self.parse_document(dump) {
+                Ok(document) => Ok((document, Vec::new(), Vec::new())),
+                Err(diagnostics) => Err((
+                    "invalid_document",
+                    diagnostics
+                        .iter()
+                        .take(10)
+                        .map(|d| d.message.clone())
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                )),
+            },
+            "xml" => match xml_import::parse_xml_import(dump) {
+                Ok(import) => Ok((import.document, import.unsupported, import.warnings)),
+                Err(diagnostic) => Err((diagnostic.code, diagnostic.message)),
+            },
+            "falstad-text" | "text" => match falstad::parse_falstad_text(dump) {
+                Ok(import) => Ok((import.document, import.unsupported, import.warnings)),
+                Err(diagnostic) => Err((diagnostic.code, diagnostic.message)),
+            },
+            _ => Err(("bad_request", "format must be 'electrow-json', 'falstad-text', 'text' or 'xml'".to_string())),
+        }
+    }
+
     fn load_circuit(&mut self, id: &str, args: &Value) -> Value {
         if let Err((code, message)) = self.check_base(args, false) {
             return fail(id, code, message);
@@ -324,25 +355,16 @@ impl Engine {
             return fail(id, "bad_request", "format must be 'electrow-json', 'falstad-text', 'text' or 'xml'");
         }
 
-        let (mut document, unsupported, warnings) = match format {
-            "electrow-json" => match self.parse_document(&dump) {
-                Ok(document) => (document, Vec::new(), Vec::new()),
-                Err(diagnostics) => {
-                    return self.document_error_response(id, diagnostics);
+        let (mut document, unsupported, warnings) = match self.parse_import(format, &dump) {
+            Ok(parsed) => parsed,
+            Err((code, message)) => {
+                if code == "invalid_document" {
+                    if let Err(diagnostics) = self.parse_document(&dump) {
+                        return self.document_error_response(id, diagnostics);
+                    }
                 }
-            },
-            "xml" => match xml_import::parse_xml_import(&dump) {
-                Ok(import) => (import.document, import.unsupported, import.warnings),
-                Err(diagnostic) => {
-                    return fail(id, diagnostic.code, diagnostic.message);
-                }
-            },
-            _ => match falstad::parse_falstad_text(&dump) {
-                Ok(import) => (import.document, import.unsupported, import.warnings),
-                Err(diagnostic) => {
-                    return fail(id, diagnostic.code, diagnostic.message);
-                }
-            },
+                return fail(id, code, message);
+            }
         };
 
         if document.circuit_id.is_empty() {
@@ -733,6 +755,44 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
         self.revision += 1;
         self.bump_sequence();
         ok(id, self.ack(id))
+    }
+
+    fn import_preview(&self, id: &str, args: &Value) -> Value {
+        let dump = match args.get("dump").and_then(Value::as_str) {
+            Some(dump) => dump.to_string(),
+            None => return fail(id, "bad_request", "dump must be a string"),
+        };
+        let format = args.get("format").and_then(Value::as_str).unwrap_or("");
+        if format != "electrow-json" && format != "falstad-text" && format != "text" && format != "xml" {
+            return fail(id, "bad_request", "format must be 'electrow-json', 'falstad-text', 'text' or 'xml'");
+        }
+        let (document, unsupported, warnings) = match self.parse_import(format, &dump) {
+            Ok(parsed) => parsed,
+            Err((code, message)) => return fail(id, code, message),
+        };
+        let records: Vec<Value> = unsupported
+            .iter()
+            .map(|record| {
+                obj(&[
+                    ("line", num(record.line as f64)),
+                    ("type_token", text(record.type_token.clone())),
+                    ("reason", text(record.reason.clone())),
+                ])
+            })
+            .collect();
+        let warnings_json: Vec<Value> = warnings.iter().map(|w| text(w.clone())).collect();
+        let mut result: Vec<(String, Value)> = vec![
+            ("type".to_string(), text("import_preview")),
+            ("format".to_string(), text(format)),
+            ("element_count".to_string(), Value::Number(document.elements.len() as f64)),
+            ("element_count_with_geometry".to_string(), Value::Number(document.elements.iter().filter(|e| e.geometry.is_some()).count() as f64)),
+            ("unsupported_count".to_string(), Value::Number(unsupported.len() as f64)),
+            ("unsupported".to_string(), Value::Array(records)),
+        ];
+        if !warnings_json.is_empty() {
+            result.push(("warnings".to_string(), Value::Array(warnings_json)));
+        }
+        ok(id, Value::Object(result))
     }
 
     fn reset(&mut self, id: &str, args: &Value) -> Value {
@@ -1494,6 +1554,29 @@ mod tests {
             ("params", obj(&[(key, num(value))])),
         ]));
         assert!(is_ok(&response), "parameter_edit failed: {response:?}");
+    }
+
+    #[test]
+    fn import_preview_reports_counts_without_mutating()
+    {
+        let mut engine = Engine::new();
+        engine.handle(&request("c1", "create", &[]));
+        let before_revision = engine.revision();
+        let dump = "$ 0 5.0E-6 10 63 10.0\nr 0 0 1 1 0 1000\n403 300 300 340 300 1\n";
+        let response = engine.handle(&request(
+            "c2",
+            "import_preview",
+            &[("format", text("falstad-text")), ("dump", text(dump))],
+        ));
+        assert!(is_ok(&response));
+        let result = response.get("result").unwrap();
+        assert_eq!(result.get("type"), Some(&text("import_preview")));
+        assert_eq!(result.get("unsupported_count").and_then(|v| v.as_f64()), Some(1.0));
+        assert!(result.get("element_count").is_some());
+        assert_eq!(engine.revision(), before_revision);
+        let snapshot = engine.handle(&request("c3", "snapshot", &[]));
+        let nodes = snapshot.get("result").and_then(|r| r.get("nodes")).and_then(|n| n.as_array()).unwrap();
+        assert!(nodes.is_empty());
     }
 
     #[test]
