@@ -81,3 +81,40 @@ Supported single-character ids in this slice and the parameter mapping:
 - [x] Malformed input rejected safely (oversized/malformed/structurally broken lines)
 - [x] Reference comparison: options header flags/semantics follow the Vactrol/LVLabs/SEVA77 `CircuitLoader`/`dumpCircuit` behavior
 - [x] Reference comparison suite: text and XML imports of the same circuit produce identical documents and rendered topology (divider + BJT/MOSFET fixtures)
+
+## Shared terminal and geometry mapping (Task 13.1)
+
+The browser, engine and document format share one rule: **terminals are named and ordered identically everywhere, and coordinates are display-only**.
+
+Terminal order (engine `model_list`, browser properties panel, canvas drawing and the document all agree):
+
+| kind | post order (index 0 first) |
+|---|---|
+| wire / resistor / voltage_source / current_source / capacitor / inductor / diode / switch | `a`, `b` |
+| ground | `gnd` (single post) |
+| bjt | `base`, `collector`, `emitter` |
+| mosfet | `gate`, `source`, `drain` |
+| vactrol | `led_anode`, `led_cathode`, `cell_a`, `cell_b` |
+
+Post coordinates are layout-only and are derived the same way in the browser:
+
+| kind | post positions |
+|---|---|
+| 2-post kinds | post 0 = `(x, y)`, post 1 = `(x2, y2)` |
+| ground | post 0 = `(x, y)` |
+| bjt / mosfet | post 0 = `(x, y)`, post 1 = `(x2, y2)`, post 2 = `(x2, y2 + 2 × GRID)` |
+| vactrol | post 0 = `(x, y)`, post 1 = `(x, y + 2 × GRID)`, post 2 = `(x2, y2)`, post 3 = `(x2, y2 + 2 × GRID)` |
+
+Connectivity rules:
+
+- A document stores `nodes` per element in post order. **Node identity is connectivity, never derived from displayed position after placement.** The browser re-derives nothing on drag; a move never changes connections.
+- When the browser places a 2-post element, nodes are position-derived (`nodeId(post.x, post.y)`) unless an explicit node id is given. Multi-post elements and imported circuits keep their explicit node ids.
+- In the editor, a wire endpoint snaps to the nearest terminal post within 14 px; on snap, the wire's node id is that post's node id (this is what makes a wire join to a transistor base post). Snap using the snapped coordinates, but connectivity comes from the post's node id, not from recomputing nodes from the wire's endpoint.
+- Import is the one place where geometry meets connectivity: post geometry is computed exactly (Falstad integer math, including three-terminal post geometry for BJT/MOSFET) and exact coordinate matches merge nodes; disconnected posts get fresh ids. Geometry in the stored document is display/import normalization and is not used to compute nodes at runtime.
+- Engine export emits `geometry` (x1, y1, x2, y2) whenever the engine tracks it: imported circuits from their loaded document, browser-drawn circuits from the layout map updated by `topology_edit`. Documents without geometry (older files) load with the browser auto-layout fallback and are usable as-is.
+
+Invariants that every editor path must preserve:
+
+- Editing a document never reorders or renames post slots; rotate/mirror/swap-terminal must keep terminal identity internally (pin-to-slot mapping) and not silently renumber nodes.
+- Pasted duplicates get fresh element IDs and fresh node ids for their internal terminals, preserving internal connectivity between the pasted copy's own posts, and reconnect to the host document only when snapping to existing posts.
+- Geometry in a saved document must be valid within ±MAX_COORD (import validation range) so re-import produces the same nodes and does not fail.

@@ -30,7 +30,7 @@ Current list of tasks:
 | Task | Current gap | Suggested order |
 | --- | --- | --- |
 | [12. Component palette and properties](12-component-palette-and-properties.md) | Existing Rust models and parameters are only partly exposed in the browser | Start here |
-| [13. Schematic editing and geometry](13-schematic-editing-and-geometry.md) | Geometry is lost on export, and common editing operations are missing | Start alongside 12. Share terminal geometry with 12 |
+| [13. Schematic editing and geometry](13-schematic-editing-and-geometry.md) | Geometry preservation is in progress (13.1). [13.2](13-schematic-editing-and-geometry.md) selection/clipboard, [13.3](13-schematic-editing-and-geometry.md) post operations, [13.4](13-schematic-editing-and-geometry.md) wires, and [13.5](13-schematic-editing-and-geometry.md) view/keyboard are open | Continue with 13.2 after 13.1 closes |
 | [14. Scope channels and acquisition](14-scope-channels-and-acquisition.md) | Measurements work through the API, but manual subscriptions never become plotted traces. Polling misses intermediate samples | Start with existing snapshots, then add acquisition |
 | [15. Circuit files, sharing and import feedback](15-circuit-files-sharing-and-import-feedback.md) | Basic server saves and text/XML import exist. Local file workflows, clear import reports and export formats are incomplete | Start import feedback independently. Use 13 for layout round trips |
 | [16. Simulation controls and DC operating point](16-simulation-controls-and-dc-operating-point.md) | Run uses fixed driver settings. Imported timestep options are stored without configuring the solver. DC analysis is missing | Start before waveform timing and advanced acquisition |

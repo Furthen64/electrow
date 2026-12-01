@@ -22,7 +22,8 @@ function angle(element) {
   return Math.atan2(element.y2 - element.y, element.x2 - element.x);
 }
 
-function line(ctx, x1, y1, x2, y2, width = 2, color = "#8fa2b8") {
+function line(ctx, x1, y1, x2, y2, width = 2, color = null) {
+  if (color === null) color = readVar("--lead", "#8fa2b8");
   ctx.beginPath();
   ctx.moveTo(x1, y1);
   ctx.lineTo(x2, y2);
@@ -39,7 +40,8 @@ function circle(ctx, x, y, radius, color) {
   ctx.stroke();
 }
 
-function label(ctx, text, x, y, color = "#c7d3e2") {
+function label(ctx, text, x, y, color = null) {
+  if (color === null) color = readVar("--label", "#c7d3e2");
   ctx.fillStyle = color;
   ctx.font = "12px ui-monospace, monospace";
   ctx.textAlign = "center";
@@ -270,12 +272,17 @@ export function formatValue(value) {
   return String(Number(value).toPrecision(3));
 }
 
+function readVar(name, fallback) {
+  if (typeof document === "undefined") return fallback;
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+}
+
 export function drawSymbol(ctx, element, style = {}) {
   const draw = symbols[element.kind];
   if (!draw) return;
   ctx.save();
   if (style.selected) {
-    ctx.shadowColor = "#4f9dff";
+    ctx.shadowColor = readVar("--accent", "#4f9dff");
     ctx.shadowBlur = 10;
   }
   draw(ctx, element, style);

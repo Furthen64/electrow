@@ -40,6 +40,7 @@ pub struct Engine {
     subscriptions: Vec<Subscription>,
     loaded_dump: Option<String>,
     loaded_document: Option<circuit_doc::CircuitDocument>,
+    layout: std::collections::HashMap<String, circuit_doc::Geometry>,
 }
 
 fn obj(entries: &[(&str, Value)]) -> Value {
@@ -97,6 +98,7 @@ impl Engine {
             subscriptions: Vec::new(),
             loaded_dump: None,
             loaded_document: None,
+            layout: std::collections::HashMap::new(),
         }
     }
 
@@ -234,6 +236,8 @@ impl Engine {
         self.refresh_status();
         self.subscriptions.clear();
         self.loaded_dump = None;
+        self.loaded_document = None;
+        self.layout.clear();
         self.bump_sequence();
         ok(id, self.ack(id))
     }
@@ -294,6 +298,13 @@ impl Engine {
 
         self.loaded_dump = Some(dump);
         self.loaded_document = Some(document.clone());
+        self.layout = document
+            .elements
+            .iter()
+            .filter_map(|element| {
+                element.geometry.clone().map(|geometry| (element.id.clone(), geometry))
+            })
+            .collect();
         self.circuit_id = document.circuit_id.clone();
         self.running = false;
         self.last_step_failed = false;
@@ -384,11 +395,37 @@ impl Engine {
                 kind: element.kind.clone(),
                 nodes: element.nodes.clone(),
                 params: element.params.clone(),
-                geometry: None,
+                geometry: self
+                    .layout
+                    .get(&element.id)
+                    .cloned()
+                    .or_else(|| {
+                        self.loaded_document.as_ref().and_then(|doc| {
+                            doc.elements
+                                .iter()
+                                .find(|candidate| candidate.id == element.id)
+                                .and_then(|candidate| candidate.geometry.clone())
+                        })
+                    }),
             })
             .collect();
         document
     }
+
+fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
+    let number = |key: &str| value.get(key).and_then(Value::as_f64);
+    let (x1, y1, x2, y2) = match (number("x1"), number("y1"), number("x2"), number("y2")) {
+        (Some(x1), Some(y1), Some(x2), Some(y2)) => (x1, y1, x2, y2),
+        _ => return None,
+    };
+    Some(circuit_doc::Geometry {
+        x1: x1.round() as i64,
+        y1: y1.round() as i64,
+        x2: x2.round() as i64,
+        y2: y2.round() as i64,
+        flags: 0,
+    })
+}
 
     fn export_circuit(&self, id: &str, _args: &Value) -> Value {
         let value = circuit_doc::document_to_json(&self.export_document());
@@ -411,12 +448,28 @@ impl Engine {
             _ => return fail(id, "bad_request", "ops must be a non-empty array"),
         };
         let mut operations = Vec::new();
+        let mut geometry_updates: Vec<(String, circuit_doc::Geometry)> = Vec::new();
+        let mut geometry_removals: Vec<String> = Vec::new();
         for op in &ops {
             let name = op.get("op").and_then(Value::as_str).unwrap_or("");
             let element_id = op.get("element_id").and_then(Value::as_str).unwrap_or("");
             if !matches!(name, "add" | "remove" | "connect" | "disconnect") || element_id.is_empty()
             {
                 return fail(id, "bad_request", "invalid topology operation");
+            }
+            if let Some(geometry) = op.get("geometry") {
+                let geometry = match Self::parse_geometry(geometry) {
+                    Some(geometry) => geometry,
+                    None => return fail(id, "bad_request", "geometry must be an object with x1, y1, x2, y2"),
+                };
+                if matches!(name, "add" | "connect") {
+                    geometry_updates.push((element_id.to_string(), geometry));
+                } else {
+                    return fail(id, "bad_request", "geometry is only valid on add and connect ops");
+                }
+            }
+            if name == "remove" {
+                geometry_removals.push(element_id.to_string());
             }
             let node_ids: Vec<String> = op
                 .get("node_ids")
@@ -453,6 +506,12 @@ impl Engine {
         }
         if let Err(diagnostic) = self.circuit.apply_operations(operations) {
             return fail(id, "bad_request", format!("{diagnostic:?}"));
+        }
+        for (element_id, geometry) in geometry_updates {
+            self.layout.insert(element_id, geometry);
+        }
+        for element_id in geometry_removals {
+            self.layout.remove(&element_id);
         }
         self.revision += 1;
         self.bump_sequence();
@@ -1071,6 +1130,48 @@ mod atomic_tests {
         let element = engine.circuit.elements.iter().find(|e| e.id == "d1").unwrap();
         assert_eq!(element.params.get("emission"), Some(&2.5));
         assert_eq!(element.params.get("is_a"), Some(&1e-9));
+    }
+
+    #[test]
+    fn geometry_survives_topology_edit_and_export() {
+        let mut engine = Engine::new();
+        engine.handle(&request("c1", "create", &[]));
+        let add = Value::Array(vec![obj(&[
+            ("op", text("add")),
+            ("element_id", text("r1")),
+            ("kind", text("resistor")),
+            ("node_ids", Value::Array(vec![text("n0"), text("n1")])),
+            ("geometry", obj(&[
+                ("x1", num(100.0)),
+                ("y1", num(50.0)),
+                ("x2", num(180.0)),
+                ("y2", num(50.0)),
+            ])),
+        ])]);
+        engine.handle(&request(
+            "c2",
+            "topology_edit",
+            &[("base_revision", num(1.0)), ("ops", add)],
+        ));
+        let export = engine.handle(&request("c3", "export_circuit", &[]));
+        let elements = export.get("result").and_then(|r| r.get("elements")).and_then(Value::as_array).unwrap();
+        let resistor = elements.iter().find(|e| e.get("id") == Some(&text("r1"))).unwrap();
+        let geometry = resistor.get("geometry").unwrap();
+        assert_eq!(geometry.get("x1"), Some(&num(100.0)));
+        assert_eq!(geometry.get("x2"), Some(&num(180.0)));
+
+        let remove = Value::Array(vec![obj(&[
+            ("op", text("remove")),
+            ("element_id", text("r1")),
+        ])]);
+        engine.handle(&request(
+            "c4",
+            "topology_edit",
+            &[("base_revision", num(2.0)), ("ops", remove)],
+        ));
+        let export = engine.handle(&request("c5", "export_circuit", &[]));
+        let elements = export.get("result").and_then(|r| r.get("elements")).and_then(Value::as_array).unwrap();
+        assert!(elements.is_empty());
     }
 
     #[test]

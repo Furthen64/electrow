@@ -1,3 +1,8 @@
+function readVar(name, fallback) {
+  if (typeof document === "undefined") return fallback;
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+}
+
 const COLORS = ["#6ee7ff", "#f6c86e", "#a8e6a1", "#ff9ecb", "#c3a6ff", "#9fb0c3"];
 
 export class Scope {
@@ -70,7 +75,7 @@ export class Scope {
     const rect = this.canvas.getBoundingClientRect();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, rect.width, rect.height);
-    ctx.fillStyle = "#0a0e13";
+    ctx.fillStyle = readVar("--canvas-bg", "#0a0e13");
     ctx.fillRect(0, 0, rect.width, rect.height);
     const left = 44;
     const right = rect.width - 10;
@@ -102,7 +107,7 @@ export class Scope {
     const x = (time) => left + ((time - start) / Math.max(1e-12, latest - start)) * (right - left);
     const y = (value) => bottom - ((value - min) / (max - min)) * (bottom - top);
 
-    ctx.strokeStyle = "#243040";
+    ctx.strokeStyle = readVar("--grid", "#243040");
     ctx.lineWidth = 1;
     ctx.beginPath();
     for (let i = 0; i <= 4; i += 1) {
@@ -117,7 +122,7 @@ export class Scope {
     }
     ctx.stroke();
 
-    ctx.fillStyle = "#7f8fa4";
+    ctx.fillStyle = readVar("--muted", "#7f8fa4");
     ctx.font = "10px ui-monospace, monospace";
     ctx.textAlign = "right";
     ctx.fillText(max.toPrecision(3), left - 5, top + 8);

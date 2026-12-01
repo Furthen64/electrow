@@ -298,6 +298,43 @@ class HttpApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(snapshot["result"]["revision"], revision)
 
+    def test_geometry_round_trip_via_file_save_and_load(self):
+        status, created = http_json(self.base, "/api/command", {"v": 1, "id": "rt-create", "cmd": "create", "args": {"circuit_id": "geometry-roundtrip"}})
+        self.assertEqual(status, 200)
+        status, added = http_json(self.base, "/api/command", {
+            "v": 1, "id": "rt-add", "cmd": "topology_edit",
+            "args": {"base_revision": 1, "ops": [{"op": "add", "element_id": "r1", "kind": "resistor", "node_ids": ["a", "b"], "geometry": {"x1": 100, "y1": 50, "x2": 180, "y2": 50}}]},
+        })
+        self.assertEqual(status, 200)
+        status, saved = http_json(self.base, "/api/circuit/save", {"v": 1, "id": "rt-save", "name": "geometry-rt"})
+        self.assertEqual(status, 200)
+        http_json(self.base, "/api/command", {"v": 1, "id": "rt-reset", "cmd": "create", "args": {"circuit_id": "geometry-roundtrip-fresh"}})
+        status, loaded = http_json(self.base, "/api/circuit/load", {"v": 1, "id": "rt-load", "name": "geometry-rt"})
+        self.assertEqual(status, 200)
+        status, export = http_json(self.base, "/api/command", {"v": 1, "id": "rt-export", "cmd": "export_circuit", "args": {}})
+        self.assertEqual(status, 200)
+        element = next(e for e in export["result"]["elements"] if e["id"] == "r1")
+        self.assertEqual(element["geometry"]["x1"], 100)
+        self.assertEqual(element["geometry"]["y1"], 50)
+        self.assertEqual(element["geometry"]["x2"], 180)
+        self.assertEqual(element["geometry"]["y2"], 50)
+
+    def test_legacy_document_without_geometry_loads(self):
+        legacy = server.CIRCUITS_ROOT / "legacy-rt.json"
+        legacy.write_text(json.dumps({
+            "format": "electrow-circuit",
+            "version": 1,
+            "circuit_id": "legacy",
+            "elements": [{"id": "r1", "kind": "resistor", "nodes": ["a", "b"], "params": {"resistance_ohm": 1000}}],
+        }), encoding="utf-8")
+        status, loaded = http_json(self.base, "/api/circuit/load", {"v": 1, "id": "legacy-load", "name": "legacy-rt"})
+        self.assertEqual(status, 200)
+        status, export = http_json(self.base, "/api/command", {"v": 1, "id": "legacy-export", "cmd": "export_circuit", "args": {}})
+        self.assertEqual(status, 200)
+        element = next(e for e in export["result"]["elements"] if e["id"] == "r1")
+        self.assertNotIn("geometry", element)
+        self.assertEqual(element["nodes"], ["a", "b"])
+
     def test_admin_log_endpoint(self):
         http_json(self.base, "/api/command", {
             "v": 1, "id": "log-check", "cmd": "create", "args": {},

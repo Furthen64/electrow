@@ -13,7 +13,6 @@ export const PALETTE = [
   { label: "Inductor", kind: "inductor", defaults: {} },
   { label: "Diode", kind: "diode", defaults: {} },
   { label: "Switch", kind: "switch", defaults: {} },
-  { label: "Wire", kind: "wire", defaults: {} },
   { label: "Ground", kind: "ground", defaults: {} },
 ];
 
@@ -35,27 +34,33 @@ export class Editor {
     this.onOpen = onOpen || (() => {});
     this.onNew = onNew || (() => {});
     this.selected = null;
+    this.selection = [];
     this.busy = false;
+    this.clipboard = [];
+    this.dragMode = "element";
     this.registry = null;
     this.view.registry = this.registry;
 
     view.setDocument(document);
-    view.callbacks.onSelect = (id) => {
-      this.selected = id;
-      this.onStatus(id ? `Selected ${id}` : "Nothing selected");
+    view.callbacks.onSelect = ({ anchor, ids } = {}) => {
+      this.selection = Array.isArray(ids) ? [...ids] : [];
+      this.selected = anchor || null;
+      this.view.selected = this.selected;
+      const count = this.selection.length;
+      this.onStatus(count ? `Selected ${anchor || count + " element(s)"}${count > 1 ? ` (${count} selected)` : ""}` : "Nothing selected");
       this.refreshPropertiesPanel();
     };
-    view.callbacks.onMove = (id, dx, dy) => {
-      this.document.move(id, dx, dy);
+    view.callbacks.onMove = (ids, dx, dy) => {
+      const idList = Array.isArray(ids) ? ids : [ids];
+      this.applyDrag(idList, dx, dy);
       this.sync();
     };
-    view.callbacks.onWire = (start, end) => {
-      const nodes = [
-        start.nodeId || nodeId(start.x, start.y),
-        end.nodeId || nodeId(end.x, end.y),
-      ];
-      const id = this.document.add("wire", start.x, start.y, end.x, end.y, null, null, nodes);
-      if (!id) {
+    view.callbacks.onPostDrag = (id, postIndex, x, y) => this.postDrag(id, postIndex, x, y);
+    view.callbacks.onWire = (start, end, routed = false) => {
+      const startNode = start.nodeId || nodeId(start.x, start.y);
+      const endNode = end.nodeId || nodeId(end.x, end.y);
+      const token = this.document.addWireWithJunctions(start, end, startNode, endNode, routed);
+      if (!token) {
         this.onStatus("Wire could not be created");
         return;
       }
@@ -83,9 +88,13 @@ export class Editor {
       this.refreshPropertiesPanel();
     };
     view.callbacks.onDoubleClick = (id) => {
-      this.selected = id;
-      this.view.selected = id;
-      if (id) this.openProperties();
+      if (id) {
+        this.selection = [id];
+        this.selected = id;
+        this.view.selected = id;
+        this.view.selection = new Set([id]);
+        this.openProperties();
+      }
     };
     view.callbacks.onContextMenu = (clientX, clientY, world, hit) => this.showContextMenu(clientX, clientY, world, hit);
 
@@ -121,7 +130,7 @@ export class Editor {
     for (const name of ["select", "wire", "pan"]) {
       document.getElementById(`tool-${name}`)?.classList.toggle("active", tool === name);
     }
-    this.status(tool === "wire" ? "Wire: click two endpoints (Esc to cancel)" :
+    this.status(tool.startsWith("wire") ? "Wire (orthogonal): click two endpoints (Esc to cancel)" :
       tool === "pan" ? "Pan: drag to move the viewport" : "Select: click to select, drag to move");
   }
 
@@ -160,7 +169,25 @@ export class Editor {
         this.onOpen(); event.preventDefault();
       } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "n") {
         this.onNew(); event.preventDefault();
-      } else if (event.key === "Delete" || event.key === "Backspace") {
+      } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
+      this.selectAll(); event.preventDefault();
+      } else if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "d") {
+      this.duplicateSelection(); event.preventDefault();
+    } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "c") {
+      this.copySelection(); event.preventDefault();
+    } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "x") {
+      this.cutSelection(); event.preventDefault();
+    } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "v") {
+      this.pasteClipboard(); event.preventDefault();
+    } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
+      this.findPrompt(); event.preventDefault();
+    } else if (!event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "r" && !event.shiftKey) {
+      this.rotateSelection(90); event.preventDefault();
+    } else if (!event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "m") {
+      this.mirrorSelection(event.shiftKey ? "vertical" : "horizontal"); event.preventDefault();
+    } else if (!event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "s" && !event.shiftKey) {
+      this.splitSelectedWire(); event.preventDefault();
+    } else if (event.key === "Delete" || event.key === "Backspace") {
         this.deleteSelected(); event.preventDefault();
       } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
         if (event.shiftKey) this.redo(); else this.undo(); event.preventDefault();
@@ -193,18 +220,225 @@ export class Editor {
   }
 
   deleteSelected() {
-    if (!this.selected) return;
-    const id = this.selected;
-    this.document.remove(id);
+    const ids = this.selection.filter((id) => this.document.find(id));
+    if (!ids.length) return;
+    this.document.removeSelection(ids);
     this.selected = null;
+    this.selection = [];
     this.view.selected = null;
+    this.view.selection = new Set();
     this.sync();
-    this.status(`Deleted ${id}`);
+    this.status(ids.length === 1 ? `Deleted ${ids[0]}` : `Deleted ${ids.length} elements`);
     this.refreshPropertiesPanel();
+  }
+
+  selectAll() {
+    this.selection = this.document.elements.map((element) => element.id);
+    this.selected = this.selection[0] || null;
+    this.view.selected = this.selected;
+    this.view.selection = new Set(this.selection);
+    this.status(this.selection.length ? `Selected ${this.selection.length} elements` : "Nothing selected");
+    this.refreshPropertiesPanel();
+  }
+
+  async duplicateSelection() {
+    const ids = this.selection.filter((id) => this.document.find(id));
+    if (!ids.length) return;
+    const newIds = this.document.duplicateSelection(ids);
+    if (!newIds.length) return;
+    this.selection = [...newIds];
+    this.selected = newIds[0];
+    this.view.selected = this.selected;
+    this.view.selection = new Set(this.selection);
+    this.sync();
+    this.status(`Duplicated ${newIds.length} element${newIds.length === 1 ? "" : "s"}`);
+    this.refreshPropertiesPanel();
+  }
+
+  setDragMode(mode) {
+    this.dragMode = mode;
+    this.view.dragMode = mode;
+    this.status(`Drag mode: ${mode}`);
+  }
+
+  applyDrag(ids, dx, dy) {
+    const mode = this.dragMode || "element";
+    if (mode === "all") return this.document.moveAll(dx, dy);
+    if (mode === "row") return this.document.moveRow(ids, dx, dy);
+    if (mode === "column") return this.document.moveColumn(ids, dx, dy);
+    return this.document.moveSelection(ids, dx, dy);
+  }
+
+  // ---- clipboard ----
+
+  copySelection() {
+    const ids = this.selection.filter((id) => this.document.find(id));
+    if (!ids.length) { this.status("Nothing to copy"); return false; }
+    this.clipboard = this.document.cloneSelection(ids);
+    this.status(`Copied ${ids.length} element${ids.length === 1 ? "" : "s"}`);
+    return true;
+  }
+
+  cutSelection() {
+    const ids = this.selection.filter((id) => this.document.find(id));
+    if (!ids.length) { this.status("Nothing to cut"); return false; }
+    this.clipboard = this.document.cloneSelection(ids);
+    this.document.removeSelection(ids);
+    this.selected = null;
+    this.selection = [];
+    this.view.selected = null;
+    this.view.selection = new Set();
+    this.sync();
+    this.status(`Cut ${ids.length} element${ids.length === 1 ? "" : "s"}`);
+    this.refreshPropertiesPanel();
+    return true;
+  }
+
+  pasteClipboard(dx = null, dy = null) {
+    if (!this.clipboard.length) { this.status("Clipboard is empty"); return []; }
+    const newIds = this.document.insertCopies(this.clipboard, dx ?? undefined, dy ?? undefined);
+    if (!newIds.length) return [];
+    this.selection = [...newIds];
+    this.selected = newIds[0];
+    this.view.selected = this.selected;
+    this.view.selection = new Set(this.selection);
+    this.sync();
+    this.status(`Pasted ${newIds.length} element${newIds.length === 1 ? "" : "s"}`);
+    this.refreshPropertiesPanel();
+    return newIds;
+  }
+
+  // ---- find ----
+
+  findElements(query) {
+    const needle = String(query || "").trim().toLowerCase();
+    if (!needle) return [];
+    return this.document.elements.filter((element) => {
+      if (element.id.toLowerCase().includes(needle)) return true;
+      if (element.kind.toLowerCase().includes(needle)) return true;
+      const kindLabel = this.registryFor(element.kind)?.label || "";
+      if (kindLabel.toLowerCase().includes(needle)) return true;
+      const elementLabel = element.label || element.name || "";
+      return String(elementLabel).toLowerCase().includes(needle);
+    });
+  }
+
+  findAndFocus(query) {
+    const matches = this.findElements(query);
+    if (!matches.length) { this.status(`No match for "${query}"`); return []; }
+    const ids = matches.map((element) => element.id);
+    this.selection = [...ids];
+    this.selected = ids[0];
+    this.view.selected = this.selected;
+    this.view.selection = new Set(ids);
+    this.focusElement(matches[0]);
+    this.status(`Found ${ids.length} match${ids.length === 1 ? "" : "es"} for "${query}"`);
+    this.refreshPropertiesPanel();
+    return ids;
+  }
+
+  findPrompt() {
+    const query = window.prompt("Find by ID, kind or label");
+    if (query === null) return [];
+    return this.findAndFocus(query);
+  }
+
+  focusElement(element) {
+    if (!element) return;
+    const cx = (element.x + element.x2) / 2;
+    const cy = (element.y + element.y2) / 2;
+    this.view.camera = { x: cx, y: cy };
+  }
+
+  // ---- post manipulation ----
+
+  async splitWireAt(id, x, y) {
+    if (this.busy) return false;
+    const result = this.document.splitWireAtPoint(id, x, y);
+    if (!result) { this.status("No wire point there"); return false; }
+    const syncResult = await this.sync();
+    if (syncResult && !syncResult.ok) {
+      const code = syncResult.error?.code;
+      if (code !== "stale_revision" && code !== "session_lost") {
+        this.document.revertCommit(result.token);
+        await this.sync();
+        this.status(`Split rejected: ${syncResult.error?.message || "unknown"}`);
+        return false;
+      }
+    }
+    this.status("Wire split");
+    return true;
+  }
+
+  splitSelectedWire() {
+    const element = this.selected ? this.document.find(this.selected) : null;
+    if (!element || element.kind !== "wire") { this.status("Select a wire first"); return false; }
+    const mx = snap((element.x + element.x2) / 2);
+    const my = snap((element.y + element.y2) / 2);
+    // midpoint must be strictly inside; fall back to quarter point
+    const px = (mx === element.x && my === element.y) || (mx === element.x2 && my === element.y2) ? snap(element.x + (element.x2 - element.x) / 4) : mx;
+    const py = (mx === element.x && my === element.y) || (mx === element.x2 && my === element.y2) ? snap(element.y + (element.y2 - element.y) / 4) : my;
+    return this.splitWireAt(element.id, px, py);
+  }
+
+  async postDrag(id, postIndex, x, y) {
+    if (this.busy) return false;
+    const token = this.document.movePost(id, postIndex, x, y);
+    if (!token) return false;
+    const result = await this.sync();
+    if (result && !result.ok) {
+      const code = result.error?.code;
+      if (code !== "stale_revision" && code !== "session_lost") {
+        this.document.revertCommit(token);
+        await this.sync();
+        this.status(`Post move rejected: ${result.error?.message || "unknown"}`);
+        return false;
+      }
+    }
+    this.status("Terminal moved");
+    return true;
+  }
+
+  // ---- rotate / mirror / swap-terminal ----
+
+  async rotateSelection(degrees = 90) {
+    return this.applyGeometryEdit("rotate", (ids) => this.document.rotateSelection(ids, degrees));
+  }
+
+  async mirrorSelection(axis = "horizontal") {
+    return this.applyGeometryEdit("mirror", (ids) => this.document.mirrorSelection(ids, axis));
+  }
+
+  async swapTerminals(id = null) {
+    const elementId = id || this.selected;
+    if (!elementId || !this.document.find(elementId)) { this.status("Select an element first"); return false; }
+    return this.applyGeometryEdit("swap-terminal", () => this.document.swapTerminals(elementId));
+  }
+
+  async applyGeometryEdit(label, edit) {
+    if (this.busy) { this.status("Another edit is in progress"); return false; }
+    const ids = this.selection.filter((id) => this.document.find(id));
+    if (!ids.length) { this.status("Nothing selected"); return false; }
+    const token = edit(ids);
+    if (!token) { this.status(`${label}: no change`); return false; }
+    const result = await this.sync();
+    if (result && !result.ok) {
+      const code = result.error?.code;
+      if (code !== "stale_revision" && code !== "session_lost") {
+        this.document.revertCommit(token);
+        await this.sync();
+        this.status(`${label} rejected: ${result.error?.message || "unknown"}`);
+        return false;
+      }
+    }
+    this.status(`${label} applied`);
+    this.refreshPropertiesPanel();
+    return true;
   }
 
   undo() {
     if (!this.document.undo()) return;
+    this.clampSelection();
     this.sync();
     this.status("Undo");
     this.refreshPropertiesPanel();
@@ -212,9 +446,19 @@ export class Editor {
 
   redo() {
     if (!this.document.redo()) return;
+    this.clampSelection();
     this.sync();
     this.status("Redo");
     this.refreshPropertiesPanel();
+  }
+
+  clampSelection() {
+    this.selection = this.selection.filter((id) => this.document.find(id));
+    if (!this.document.find(this.selected)) {
+      this.selected = this.selection[0] || null;
+    }
+    this.view.selection = new Set(this.selection);
+    this.view.selected = this.selected;
   }
 
   async sync() {
@@ -313,13 +557,19 @@ export class Editor {
     const layout = this.autoLayout((source.elements || []).length);
     const elements = (source.elements || []).map((element, index) => {
       const existing = current.get(element.id);
+      const geometry = element.geometry;
+      const fallback = layout[index];
+      const x = existing ? existing.x : geometry ? geometry.x1 : fallback.x;
+      const y = existing ? existing.y : geometry ? geometry.y1 : fallback.y;
+      const x2 = existing ? existing.x2 : geometry ? geometry.x2 : fallback.x2;
+      const y2 = existing ? existing.y2 : geometry ? geometry.y2 : fallback.y2;
       return {
         id: element.id,
         kind: element.kind,
-        x: existing ? existing.x : layout[index].x,
-        y: existing ? existing.y : layout[index].y,
-        x2: existing ? existing.x2 : layout[index].x2,
-        y2: existing ? existing.y2 : layout[index].y2,
+        x,
+        y,
+        x2,
+        y2,
         nodes: [...element.nodes],
         params: { ...(element.params || {}) },
       };
@@ -332,16 +582,20 @@ export class Editor {
     if (!response.ok) return null;
     const source = response.result;
     const layout = this.autoLayout((source.elements || []).length);
-    const elements = (source.elements || []).map((element, index) => ({
-      id: element.id,
-      kind: element.kind,
-      x: layout[index].x,
-      y: layout[index].y,
-      x2: layout[index].x2,
-      y2: layout[index].y2,
-      nodes: [...element.nodes],
-      params: { ...(element.params || {}) },
-    }));
+    const elements = (source.elements || []).map((element, index) => {
+      const geometry = element.geometry;
+      const fallback = layout[index];
+      return {
+        id: element.id,
+        kind: element.kind,
+        x: geometry ? geometry.x1 : fallback.x,
+        y: geometry ? geometry.y1 : fallback.y,
+        x2: geometry ? geometry.x2 : fallback.x2,
+        y2: geometry ? geometry.y2 : fallback.y2,
+        nodes: [...element.nodes],
+        params: { ...(element.params || {}) },
+      };
+    });
     await this.loadFromDocument(elements);
     return elements.length;
   }
@@ -565,7 +819,9 @@ export class Editor {
     const element = hit || (this.selected ? this.document.find(this.selected) : null);
     if (element) {
       this.selected = element.id;
+      this.selection = [element.id];
       this.view.selected = element.id;
+      this.view.selection = new Set([element.id]);
       this.refreshPropertiesPanel();
     }
     menu.replaceChildren();
@@ -584,8 +840,19 @@ export class Editor {
       if (element.kind === "switch") {
         addItem(element.params.closed === 1 ? "Open switch" : "Close switch", () => this.toggleSwitch(element.id));
       }
+      if (element.kind === "wire") {
+        addItem("Split wire here", () => this.splitWireAt(element.id, world.x, world.y));
+      }
+      addItem("Rotate 90°", () => this.rotateSelection(90));
+      addItem("Mirror horizontal", () => this.mirrorSelection("horizontal"));
+      addItem("Mirror vertical", () => this.mirrorSelection("vertical"));
+      if (element.nodes.length >= 2) addItem("Swap terminals", () => this.swapTerminals(element.id));
+      addItem("Cut", () => this.cutSelection());
+      addItem("Copy", () => this.copySelection());
       addItem("Delete element", () => { this.selected = element.id; this.deleteSelected(); });
-    } else {
+    }
+    addItem("Paste", () => this.pasteClipboard());
+    if (!element) {
       addItem("New empty circuit", () => {});
     }
     menu.style.left = `${Math.min(clientX, window.innerWidth - 180)}px`;

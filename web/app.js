@@ -3,6 +3,9 @@ import { CircuitDocument, snap, parseEngineering, formatEngineering } from "./js
 import { SchematicView } from "./js/renderer.js";
 import { Scope } from "./js/scope.js";
 import { Editor } from "./js/editor.js";
+import { initTheme, bindThemeSelector } from "./js/theme.js";
+
+initTheme();
 
 const transport = new Transport();
 const documentModel = new CircuitDocument();
@@ -196,11 +199,21 @@ function bindMenus() {
     "save": () => saveFile(),
     "focus-import": () => focusField("dump-input"),
     "export": () => document.getElementById("btn-export").click(),
-    "health": () => health(),
     "undo": () => editor.undo(),
     "redo": () => editor.redo(),
     "delete": () => editor.deleteSelected(),
+    "duplicate": () => editor.duplicateSelection(),
+    "cut": () => editor.cutSelection(),
+    "copy": () => editor.copySelection(),
+    "paste": () => editor.pasteClipboard(),
+    "find": () => editor.findPrompt(),
+    "rotate": () => editor.rotateSelection(90),
+    "mirror-h": () => editor.mirrorSelection("horizontal"),
+    "mirror-v": () => editor.mirrorSelection("vertical"),
+    "swap-terminals": () => editor.swapTerminals(),
+    "select-all": () => editor.selectAll(),
     "fit": () => document.getElementById("btn-fit").click(),
+    "fit-circuit": () => editor.view.fitToCircuit(),
     "focus-schematic": () => focusField("schematic"),
     "focus-scope": () => focusField("scope"),
     "toggle-export": () => {
@@ -228,6 +241,7 @@ function bindMenus() {
     const action = item.dataset.menuAction;
     if (action.startsWith("place:")) editor.place(action.slice("place:".length));
     else if (action.startsWith("tool:")) editor.setTool(action.slice("tool:".length));
+    else if (action.startsWith("drag:")) editor.setDragMode(action.slice("drag:".length));
     else actions[action]?.();
   });
 
@@ -481,6 +495,9 @@ document.getElementById("file-list").addEventListener("change", (event) => {
   if (event.target.value) document.getElementById("file-name").value = event.target.value;
 });
 
+// Clicking the connection badge re-checks backend health.
+document.getElementById("status")?.addEventListener("click", () => health());
+
 async function health() {
   const result = await transport.health();
   if (result.ok) {
@@ -495,3 +512,5 @@ document.getElementById("btn-refresh-files").click();
 bindMenus();
 newCircuit().then(() => health());
 window.__electrow = { editor, documentModel, transport, view, scope };
+
+bindThemeSelector();
