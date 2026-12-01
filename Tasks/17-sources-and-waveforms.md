@@ -6,7 +6,7 @@ Electrow has ideal two-terminal DC voltage and current sources. The Falstad text
 
 ## Work
 
-- [ ] Implement sine, square, triangle, sawtooth and pulse voltage sources with explicit units for amplitude, frequency, bias, phase and duty cycle where applicable. Add pulse timing fields required by the supported dump variants. Keep existing DC documents valid.
+- [x] Implement sine, square, triangle, sawtooth and pulse voltage sources with explicit units for amplitude, frequency, bias, phase and duty cycle where applicable. Add pulse timing fields required by the supported dump variants. Keep existing DC documents valid.
 - [ ] Add single-terminal rails, variable voltage, clock and battery/rail presets. Let users configure a source from its schematic symbol and adjust a variable rail while running.
 - [ ] Define source evaluation at DC, reset, accepted transient steps and retries. Handle waveform discontinuities across adaptive timesteps and edits to a running source.
 - [ ] Import source and rail records and flags in the supported text/XML variants. Export the same subset through [Task 15](15-circuit-files-sharing-and-import-feedback.md).

@@ -314,6 +314,52 @@ pub struct Circuit {
     scratch: Matrix,
 }
 
+pub(crate) fn is_source_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "voltage_source"
+            | "sine_source"
+            | "square_source"
+            | "triangle_source"
+            | "sawtooth_source"
+            | "pulse_source"
+    )
+}
+
+pub fn waveform_voltage(kind: &str, params: &HashMap<String, f64>, time_s: f64) -> f64 {
+    const TWO_PI: f64 = std::f64::consts::TAU;
+    let amplitude = params.get("amplitude_v").copied().unwrap_or(0.0);
+    let bias = params.get("bias_v").copied().unwrap_or(0.0);
+    let frequency = params
+        .get("frequency_hz")
+        .copied()
+        .unwrap_or(1.0)
+        .max(1e-12);
+    let phase = params.get("phase_rad").copied().unwrap_or(0.0);
+    let frac = (time_s * frequency + phase / TWO_PI).rem_euclid(1.0);
+    match kind {
+        "sine_source" => bias + amplitude * (TWO_PI * frac).sin(),
+        "square_source" => {
+            let duty = params.get("duty_cycle").copied().unwrap_or(0.5).clamp(0.0, 1.0);
+            bias + amplitude * if frac < duty { 1.0 } else { -1.0 }
+        }
+        "triangle_source" => bias
+            + amplitude
+            * if frac < 0.5 {
+                4.0 * frac - 1.0
+            } else {
+                3.0 - 4.0 * frac
+            },
+        "sawtooth_source" => bias + amplitude * (2.0 * frac - 1.0),
+        "pulse_source" => {
+            let width = params.get("pulse_width_s").copied().unwrap_or(0.5 / frequency);
+            let duty = (width * frequency).clamp(0.0, 1.0);
+            bias + amplitude * if frac < duty { 1.0 } else { 0.0 }
+        }
+        _ => bias,
+    }
+}
+
 fn find_root(parent: &HashMap<String, String>, node: &str) -> String {
     let mut current = node.to_string();
     while let Some(next) = parent.get(&current) {
@@ -655,7 +701,7 @@ impl Circuit {
         self.voltage_sources = self
             .elements
             .iter()
-            .filter(|e| e.kind == "voltage_source" && e.nodes.len() == 2)
+            .filter(|e| is_source_kind(&e.kind) && e.nodes.len() == 2)
             .map(|e| e.id.clone())
             .collect();
 
@@ -854,6 +900,18 @@ impl Circuit {
                 }
                 "voltage_source" => {
                     let voltage = element.params.get("voltage_v").copied().unwrap_or(0.0);
+                    let index = self
+                        .voltage_sources
+                        .iter()
+                        .position(|id| id == &element.id)
+                        .unwrap_or(0);
+                    matrix.stamp_voltage_source(a, b, voltage, index);
+                    meta.insert(element.id.clone(), ElementMeta::VoltageSource { index });
+                }
+                "sine_source" | "square_source" | "triangle_source" | "sawtooth_source"
+                | "pulse_source" => {
+                    let voltage =
+                        waveform_voltage(element.kind.as_str(), &element.params, self.time_s);
                     let index = self
                         .voltage_sources
                         .iter()
@@ -1563,6 +1621,76 @@ mod tests {
         assert!((circuit.time_s() - 1e-3).abs() < 1e-12);
         let expected = 10.0 * (1.0 - (-1.0_f64).exp());
         assert!((voltage(&circuit, "n2") - expected).abs() < 0.05);
+    }
+
+    fn params(pairs: &[(&str, f64)]) -> HashMap<String, f64> {
+        pairs
+            .iter()
+            .map(|(key, value)| (key.to_string(), *value))
+            .collect()
+    }
+
+    #[test]
+    fn sine_source_evaluates_amplitude_bias_frequency() {
+        let p = params(&[("amplitude_v", 2.0), ("frequency_hz", 100.0), ("bias_v", 1.5)]);
+        assert!((waveform_voltage("sine_source", &p, 0.0) - 1.5).abs() < 1e-12);
+        assert!((waveform_voltage("sine_source", &p, 0.0025) - 3.5).abs() < 1e-12);
+        assert!((waveform_voltage("sine_source", &p, 0.0075) - (-0.5)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn square_source_respects_phase_and_duty() {
+        let p = params(&[
+            ("amplitude_v", 2.0),
+            ("frequency_hz", 100.0),
+            ("duty_cycle", 0.25),
+            ("phase_rad", 3.14159265358979),
+        ]);
+        // phase pi -> first half low when frac < 0.25 corresponds to phase-shifted window
+        let at_low = waveform_voltage("square_source", &p, 0.001);
+        let at_high = waveform_voltage("square_source", &p, 0.006);
+        assert!((at_low - (-2.0)).abs() < 1e-12);
+        assert!((at_high - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn pulse_source_uses_width_not_duty() {
+        let p = params(&[
+            ("amplitude_v", 3.0),
+            ("frequency_hz", 100.0),
+            ("pulse_width_s", 0.002),
+        ]);
+        assert!((waveform_voltage("pulse_source", &p, 0.0005) - 3.0).abs() < 1e-12);
+        assert!((waveform_voltage("pulse_source", &p, 0.0025) - 0.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn triangle_and_sawtooth_waveforms_are_bounded_and_symmetric() {
+        let p = params(&[("amplitude_v", 1.0), ("frequency_hz", 10.0)]);
+        for i in 0..20 {
+            let t = 0.05 * i as f64;
+            let tri = waveform_voltage("triangle_source", &p, t);
+            let saw = waveform_voltage("sawtooth_source", &p, t);
+            assert!((-1.0..=1.0).contains(&tri));
+            assert!((-1.0..=1.0).contains(&saw));
+        }
+        assert!((waveform_voltage("triangle_source", &p, 0.0) - (-1.0)).abs() < 1e-12);
+        assert!((waveform_voltage("triangle_source", &p, 0.05) - 1.0).abs() < 1e-12);
+        assert!((waveform_voltage("sawtooth_source", &p, 0.0) - (-1.0)).abs() < 1e-12);
+        assert!((waveform_voltage("sawtooth_source", &p, 0.049) - (2.0 * 0.49 - 1.0)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn square_source_edge_times_match_duty_and_period() {
+        // Explicit edge check at solver-relevant timestamps: period 0.01 s, duty 0.25.
+        let p = params(&[
+            ("amplitude_v", 2.0),
+            ("frequency_hz", 100.0),
+            ("duty_cycle", 0.25),
+        ]);
+        assert!((waveform_voltage("square_source", &p, 0.0) - 2.0).abs() < 1e-12);
+        assert!((waveform_voltage("square_source", &p, 0.0025) - (-2.0)).abs() < 1e-12);
+        assert!((waveform_voltage("square_source", &p, 0.0075) - (-2.0)).abs() < 1e-12);
     }
 
     #[test]

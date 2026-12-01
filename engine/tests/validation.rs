@@ -322,3 +322,61 @@ fn topology_edits_and_invalid_parameters_are_reported() {
         Err(Diagnostic::InvalidValue { .. })
     ));
 }
+
+
+#[test]
+fn ac_rc_filter_attenuates_as_expected() {
+    let mut circuit = Circuit::new();
+    circuit
+        .apply_operations(vec![
+            Operation::Add { id: "ground".into(), kind: "ground".into(), nodes: vec!["gnd".into()] },
+            Operation::Add { id: "s1".into(), kind: "sine_source".into(), nodes: vec!["n1".into(), "gnd".into()] },
+            Operation::Add { id: "r1".into(), kind: "resistor".into(), nodes: vec!["n1".into(), "n2".into()] },
+            Operation::Add { id: "c1".into(), kind: "capacitor".into(), nodes: vec!["n2".into(), "gnd".into()] },
+        ])
+        .unwrap();
+    circuit.set_parameter("s1", "amplitude_v", 1.0).unwrap();
+    circuit.set_parameter("s1", "frequency_hz", 1000.0).unwrap();
+    circuit.set_parameter("r1", "resistance_ohm", 1000.0).unwrap();
+    circuit.set_parameter("c1", "capacitance_f", 1e-6).unwrap();
+    let mut max_abs: f64 = 0.0;
+    let outcome = circuit.step(1e-5, 1000);
+    assert!(!outcome.failed, "RC filter step failed: {:?}", outcome.diagnostics);
+    for _ in 0..500 {
+        let outcome = circuit.step(1e-5, 1);
+        assert!(!outcome.failed);
+        let v = node_voltage(&circuit, "n2");
+        max_abs = max_abs.max(v.abs());
+    }
+    let expected = 1.0 / (1.0 + (2.0 * std::f64::consts::PI * 1000.0 * 1.0e-3).powi(2)).sqrt();
+    assert!(
+        (max_abs - expected).abs() < 0.05,
+        "max |n2| {max_abs}, expected amplitude {expected}"
+    );
+}
+
+#[test]
+fn square_source_drives_circuit_waveform() {
+    let mut circuit = Circuit::new();
+    circuit
+        .apply_operations(vec![
+            Operation::Add { id: "ground".into(), kind: "ground".into(), nodes: vec!["gnd".into()] },
+            Operation::Add { id: "s1".into(), kind: "square_source".into(), nodes: vec!["n1".into(), "gnd".into()] },
+        ])
+        .unwrap();
+    circuit.set_parameter("s1", "amplitude_v", 5.0).unwrap();
+    circuit.set_parameter("s1", "frequency_hz", 100.0).unwrap();
+    circuit.set_parameter("s1", "duty_cycle", 0.25).unwrap();
+    circuit.settings.adaptive = false;
+    circuit.settings.min_dt_s = 1e-4;
+    circuit.settings.max_dt_s = 1e-4;
+    let outcome = circuit.step(1e-4, 15);
+    assert!(!outcome.failed, "step failed: {:?}", outcome.diagnostics);
+    assert!((circuit.time_s() - 0.0015).abs() < 1e-12);
+    assert!((node_voltage(&circuit, "n1") - 5.0).abs() < 1e-6);
+    let outcome = circuit.step(1e-4, 16);
+    assert!(!outcome.failed, "step failed: {:?}", outcome.diagnostics);
+    assert!((circuit.time_s() - 0.0031).abs() < 1e-12);
+    let v = node_voltage(&circuit, "n1");
+    assert!((v - (-5.0)).abs() < 1e-6, "voltage was {v} at time {}", circuit.time_s());
+}
