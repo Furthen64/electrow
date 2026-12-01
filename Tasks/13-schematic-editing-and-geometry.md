@@ -2,7 +2,7 @@
 
 ## Current behavior
 
-The browser has multi-selection (box + modifier), group drag, duplicate, cut/copy/paste, find, rotate/mirror/swap-terminal, drag-post, straight wires, pan/zoom, fit-to-circuit and undo/redo. The document parser reads geometry and the importers use it to resolve connectivity. Browser moves used to regenerate nodes from snapped coordinates, which could change connections in an imported schematic whose displayed positions came from auto-layout.
+The browser has multi-selection (box + modifier), group drag, duplicate, cut/copy/paste, find, rotate/mirror/swap-terminal, drag-post, straight and routed wires, pan/zoom (Pan tool), fit-to-circuit and undo/redo. Space activates Select. The document parser reads geometry and the importers use it to resolve connectivity. Browser moves used to regenerate nodes from snapped coordinates, which could change connections in an imported schematic whose displayed positions came from auto-layout.
 
 ## Sub-tasks
 
@@ -73,6 +73,6 @@ Fit and center on circuit bounds. Keep pan and zoom, with a keyboard path to com
 Work:
 
 - [x] Fit/center on the circuit bounds (Reset view is the starting point). View → Fit to circuit; margins; zoom-capped.
-- [x] Keyboard path for common selection, placement and edit operations (select-all Ctrl+A, duplicate Ctrl+Shift+D, delete, find Ctrl+F, cut/copy/paste, rotate R, mirror M/Shift+M, undo/redo).
+- [x] Keyboard path for common selection, placement and edit operations (select-all Ctrl+A, duplicate Ctrl+Shift+D, delete, find Ctrl+F, cut/copy/paste, rotate R, mirror M/Shift+M, Space = Select, undo/redo). Palette placement itself remains click-based.
 
 Electrow entry points are [circuit.js](../web/js/circuit.js), [editor.js](../web/js/editor.js) and [renderer.js](../web/js/renderer.js). CircuitJS behavior references include `MouseManager.java`, `CommandManager.java`, `Menus.java` and `RoutedWireElm.java`.

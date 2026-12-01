@@ -1,6 +1,6 @@
 # Electrow CircuitJS follow-up tasks
 
-This backlog starts from checkpoint `2216907`. It uses the checked-out CircuitJS forks as behavior references and continues the previous task numbering. All tasks are open. Dependencies below identify which earlier slices are useful and where they are required for end-to-end verification.
+This backlog starts from checkpoint `2216907`. It uses the checked-out CircuitJS forks as behavior references and continues the previous task numbering. Tasks 01–13 are complete; the remaining tasks below are open. Dependencies below identify which earlier slices are useful and where they are required for end-to-end verification.
 
 # Electrow implementation tasks
 
@@ -29,9 +29,9 @@ Current list of tasks:
 
 | Task | Current gap | Suggested order |
 | --- | --- | --- |
-| [12. Component palette and properties](12-component-palette-and-properties.md) | Existing Rust models and parameters are only partly exposed in the browser | Start here |
-| [13. Schematic editing and geometry](13-schematic-editing-and-geometry.md) | Geometry preservation is in progress (13.1). [13.2](13-schematic-editing-and-geometry.md) selection/clipboard, [13.3](13-schematic-editing-and-geometry.md) post operations, [13.4](13-schematic-editing-and-geometry.md) wires, and [13.5](13-schematic-editing-and-geometry.md) view/keyboard are open | Continue with 13.2 after 13.1 closes |
-| [14. Scope channels and acquisition](14-scope-channels-and-acquisition.md) | Measurements work through the API, but manual subscriptions never become plotted traces. Polling misses intermediate samples | Start with existing snapshots, then add acquisition |
+| [12. Component palette and properties](12-component-palette-and-properties.md) | Complete — model metadata, palette, properties editor and switch toggle | Done |
+| [13. Schematic editing and geometry](13-schematic-editing-and-geometry.md) | Complete — geometry preservation, selection/clipboard, post operations, wires/junctions, view and keyboard path | Done |
+| [14. Scope channels and acquisition](14-scope-channels-and-acquisition.md) | Manual subscriptions never become plotted traces and polling misses intermediate samples. Split into 14.1 channel management, 14.2 controls, 14.3 quantities, 14.4 acquisition and 14.5 analysis | Start with 14.1; sequence 14.3/14.4 as one protocol change |
 | [15. Circuit files, sharing and import feedback](15-circuit-files-sharing-and-import-feedback.md) | Basic server saves and text/XML import exist. Local file workflows, clear import reports and export formats are incomplete | Start import feedback independently. Use 13 for layout round trips |
 | [16. Simulation controls and DC operating point](16-simulation-controls-and-dc-operating-point.md) | Run uses fixed driver settings. Imported timestep options are stored without configuring the solver. DC analysis is missing | Start before waveform timing and advanced acquisition |
 | [17. Sources and waveforms](17-sources-and-waveforms.md) | Independent sources are DC-only. Common AC, pulse, clock and rail circuits cannot be reproduced | Use 12 and 16 for the browser workflow |
