@@ -298,13 +298,25 @@
         <div class="button-row">
           <button id="btn-subscribe">Subscribe</button>
           <button id="btn-unsubscribe">Unsubscribe</button>
+          <button id="btn-scope-selected">Add selected to scope</button>
         </div>
+        <h3>Scope channels</h3>
+        <ul id="scope-channels" class="diagnostics"><li class="muted empty">No channels.</li></ul>
       </section>
 
       <section class="panel">
         <h2>Oscilloscope</h2>
         <p class="hint">Bounded 4096-sample traces for subscribed signals, plotted against simulated time.</p>
+        <div class="form-row">
+          <label>Time window (ms)<input id="scope-window" type="number" value="10" min="0.1" step="1"></label>
+        </div>
+        <div class="button-row">
+          <button id="btn-scope-freeze">Freeze</button>
+          <button id="btn-scope-csv">Export CSV</button>
+        </div>
         <canvas id="scope" class="scope-canvas" tabindex="0"></canvas>
+        <p id="scope-readout" class="hint">Move the cursor over the scope to read values.</p>
+        <pre id="scope-csv" class="output" hidden></pre>
       </section>
 
       <section class="panel">

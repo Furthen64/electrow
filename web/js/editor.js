@@ -23,7 +23,7 @@ export const BJT_PRESETS = {
 };
 
 export class Editor {
-  constructor({ transport, view, document, scope, onStatus, onDirty, onSave, onOpen, onNew }) {
+  constructor({ transport, view, document, scope, onStatus, onDirty, onSave, onOpen, onNew, onScopeChange, onCircuitReset }) {
     this.transport = transport;
     this.view = view;
     this.document = document;
@@ -33,6 +33,8 @@ export class Editor {
     this.onSave = onSave || (() => {});
     this.onOpen = onOpen || (() => {});
     this.onNew = onNew || (() => {});
+    this.onScopeChange = onScopeChange || (() => {});
+    this.onCircuitReset = onCircuitReset || (() => {});
     this.selected = null;
     this.selection = [];
     this.busy = false;
@@ -506,9 +508,13 @@ export class Editor {
         });
       }
     }
-    if (!signals.length) return;
-    await this.transport.send("subscribe", { stream_id: "schematic", signals }, { silent: true });
+    if (!signals.length) {
+      await this.transport.send("unsubscribe", { stream_id: "schematic" }, { silent: true });
+    } else {
+      await this.transport.send("subscribe", { stream_id: "schematic", signals }, { silent: true });
+    }
     this.scope.setSignals(signals);
+    this.onScopeChange();
   }
 
   onSnapshot(snapshot) {
@@ -528,8 +534,9 @@ export class Editor {
     this.document.resetSynced();
     this.selected = null;
     this.view.selected = null;
-    this.scope.clear();
+    this.scope.reset();
     this.onDirty(false);
+    this.onCircuitReset();
     this.status("New empty circuit");
     this.refreshPropertiesPanel();
   }
@@ -539,7 +546,8 @@ export class Editor {
     this.document.resetSynced();
     this.selected = null;
     this.view.selected = null;
-    this.scope.clear();
+    this.scope.reset();
+    this.onCircuitReset();
     await this.sync();
     this.onDirty(false);
     this.status(`Loaded ${elements.length} elements`);

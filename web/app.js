@@ -9,7 +9,11 @@ initTheme();
 
 const transport = new Transport();
 const documentModel = new CircuitDocument();
+let manualSignal = null;
 const scope = new Scope(document.getElementById("scope"));
+scope.onCursor = (text) => {
+  document.getElementById("scope-readout").textContent = text;
+};
 const view = new SchematicView(document.getElementById("schematic"));
 const editor = new Editor({
   transport,
@@ -23,6 +27,12 @@ const editor = new Editor({
   onSave: () => saveFile(),
   onOpen: () => loadFile(),
   onNew: () => newCircuit(),
+  onScopeChange: () => renderScopeChannels(),
+  onCircuitReset: () => {
+    manualSignal = null;
+    void transport.send("unsubscribe", { stream_id: "scope-1" }, { silent: true });
+    renderScopeChannels();
+  },
 });
 
 document.getElementById("btn-apply-preset-props")?.addEventListener("click", async () => {
@@ -65,6 +75,9 @@ const els = {
   backendChecked: document.getElementById("backend-checked"),
   backendDiagnostics: document.getElementById("backend-diagnostics"),
   backendLogs: document.getElementById("backend-logs"),
+  scopeChannels: document.getElementById("scope-channels"),
+  scopeReadout: document.getElementById("scope-readout"),
+  scopeCsv: document.getElementById("scope-csv"),
 };
 
 function setBadge(element, text, kind) {
@@ -211,6 +224,12 @@ transport.onSnapshot((snapshot) => {
     ]),
     "No subscriptions yet."
   );
+  if (manualSignal && !documentModel.find(manualSignal.elementId)) {
+    void transport.send("unsubscribe", { stream_id: "scope-1" }, { silent: true });
+    manualSignal = null;
+    scope.removeChannel("signal");
+    renderScopeChannels();
+  }
   renderRows(
     els.nodes,
     (snapshot.nodes || []).map((node) => [node.id, `${Number(node.voltage_v).toPrecision(6)} V`]),
@@ -261,6 +280,55 @@ async function showResult(promiseOrResult) {
   setBadge(els.status, "connected", "good");
   return result.result;
 }
+
+function renderScopeChannels() {
+  const channels = scope.channelList();
+  els.scopeChannels.replaceChildren();
+  if (!channels.length) {
+    const li = document.createElement("li");
+    li.className = "muted empty";
+    li.textContent = "No channels.";
+    els.scopeChannels.append(li);
+    return;
+  }
+  for (const channel of channels) {
+    const li = document.createElement("li");
+    const label = document.createElement("span");
+    label.textContent = `${channel.label} (${channel.unit})`;
+    const scale = document.createElement("input");
+    scale.type = "number";
+    scale.min = "0.1";
+    scale.step = "0.5";
+    scale.value = String(channel.scale);
+    scale.dataset.scale = channel.id;
+    scale.title = `Amplitude scale for ${channel.id}`;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Remove";
+    button.dataset.channel = channel.id;
+    li.append(label, scale, button);
+    els.scopeChannels.append(li);
+  }
+}
+
+function removeScopeChannel(id) {
+  if (!scope.removeChannel(id)) return;
+  if (id === "signal") {
+    manualSignal = null;
+    void transport.send("unsubscribe", { stream_id: "scope-1" }, { silent: true });
+  }
+  renderScopeChannels();
+  scope.draw();
+}
+
+els.scopeChannels.addEventListener("click", (event) => {
+  const button = event.target?.closest?.("button[data-channel]");
+  if (button) removeScopeChannel(button.dataset.channel);
+});
+els.scopeChannels.addEventListener("change", (event) => {
+  const input = event.target?.closest?.("input[data-scale]");
+  if (input) scope.setChannelScale(input.dataset.scale, Number(input.value));
+});
 
 function bind(id, handler) {
   document.getElementById(id)?.addEventListener("click", handler);
@@ -497,22 +565,70 @@ bind("btn-set-param", async () => {
   editor.status(`Parameter ${key} set to ${formatEngineering(value)}`);
 });
 
-bind("btn-subscribe", async () =>
-  await showResult(transport.send("subscribe", {
+bind("btn-subscribe", async () => {
+  const elementId = document.getElementById("signal-id").value.trim();
+  const quantity = document.getElementById("signal-quantity").value;
+  const unit = quantity === "current" ? "A" : "V";
+  const result = await showResult(transport.send("subscribe", {
     stream_id: "scope-1",
-    signals: [
-      {
-        id: "signal",
-        element_id: document.getElementById("signal-id").value.trim(),
-        quantity: document.getElementById("signal-quantity").value,
-        unit: document.getElementById("signal-quantity").value === "current" ? "A" : "V",
-      },
-    ],
-  }))
-);
-bind("btn-unsubscribe", async () =>
-  await showResult(transport.send("unsubscribe", { stream_id: "scope-1" }))
-);
+    signals: [{ id: "signal", element_id: elementId, quantity, unit }],
+  }));
+  if (!result) return;
+  manualSignal = { elementId, quantity, unit };
+  scope.addChannel({ id: "signal", unit, label: `${quantity} ${elementId}`, source: "manual" });
+  renderScopeChannels();
+  scope.draw();
+});
+bind("btn-unsubscribe", async () => {
+  const result = await showResult(transport.send("unsubscribe", { stream_id: "scope-1" }));
+  if (!result) return;
+  manualSignal = null;
+  scope.removeChannel("signal");
+  renderScopeChannels();
+  scope.draw();
+});
+bind("btn-scope-selected", () => {
+  const id = editor.selected;
+  if (!id) {
+    void showResult({ ok: false, error: { code: "bad_request", message: "Select an element first" } });
+    return;
+  }
+  const quantity = document.getElementById("signal-quantity").value;
+  const current = quantity === "current";
+  scope.addChannel({
+    id: `${current ? "i" : "v"}:${id}`,
+    unit: current ? "A" : "V",
+    label: `${quantity} ${id}`,
+    source: "schematic",
+  });
+  renderScopeChannels();
+  scope.draw();
+  editor.status(`Scope channel added: ${current ? "i" : "v"}:${id}`);
+});
+
+document.getElementById("scope-window")?.addEventListener("input", (event) => {
+  scope.setWindowSeconds(Number(event.target.value) / 1000);
+});
+bind("btn-scope-freeze", () => {
+  const frozen = !scope.frozen;
+  scope.setFrozen(frozen);
+  const button = document.getElementById("btn-scope-freeze");
+  button.textContent = frozen ? "Resume" : "Freeze";
+  button.classList.toggle("running", frozen);
+  editor.status(frozen ? "Scope frozen" : "Scope running");
+});
+bind("btn-scope-csv", () => {
+  const csv = scope.toCSV();
+  els.scopeCsv.hidden = false;
+  els.scopeCsv.textContent = csv;
+  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "electrow-scope.csv";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+  editor.status(`Scope CSV exported (${csv.split("\n").length - 1} samples)`);
+});
 
 bind("btn-run", async () => {
   const result = await transport.send("run");
@@ -531,6 +647,8 @@ bind("btn-step", async () =>
 );
 bind("btn-reset", async () => {
   transport.setPolling(false);
+  scope.clear();
+  renderScopeChannels();
   await showResult(transport.send("reset"));
 });
 bind("btn-snapshot", async () => await showResult(transport.send("snapshot")));
@@ -608,6 +726,7 @@ document.getElementById("file-list").addEventListener("change", (event) => {
 document.getElementById("status")?.addEventListener("click", () => refreshBackendStatus());
 bind("btn-refresh-status", () => refreshBackendStatus());
 
+renderScopeChannels();
 document.getElementById("btn-refresh-files").click();
 bindMenus();
 newCircuit().then(() => refreshBackendStatus());

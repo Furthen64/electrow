@@ -614,6 +614,122 @@ async function main() {
   })()`);
   results.push(report("orthogonal routed wire", routedCount.count === 2 && routedCount.shared, JSON.stringify(routedCount)));
 
+  const channels = await evaluate(`(async () => {
+    const s = window.__electrow.scope;
+    const d = window.__electrow.documentModel;
+    const id = d.elements[0].id;
+    document.getElementById('signal-id').value = id;
+    document.getElementById('signal-quantity').value = 'voltage';
+    document.getElementById('btn-subscribe').click();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await window.__electrow.transport.send('step', { dt_s: 0.000005, steps: 1 });
+    const subscribed = {
+      hasSignal: s.signals.has('signal'),
+      count: s.signals.size,
+      listed: document.querySelectorAll('#scope-channels button[data-channel]').length,
+      samples: [...s.signals.values()].some((channel) => channel.count > 0)
+    };
+    const removable = [...s.signals.keys()].find((key) => key !== 'signal');
+    const button = [...document.querySelectorAll('#scope-channels button[data-channel]')]
+      .find((item) => item.dataset.channel === removable);
+    button?.click();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const afterRemove = {
+      gone: !s.signals.has(removable),
+      others: s.signals.size,
+      signalStill: s.signals.has('signal'),
+      readouts: document.getElementById('measurements-body').innerText.length > 0
+    };
+    window.__electrow.editor.selected = removable.slice(2);
+    document.getElementById('signal-quantity').value = removable.startsWith('i:') ? 'current' : 'voltage';
+    document.getElementById('btn-scope-selected').click();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const reAdded = s.signals.has(removable);
+    document.getElementById('btn-reset').click();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const afterReset = {
+      channels: s.signals.size,
+      counts: [...s.signals.values()].map((channel) => channel.count),
+      times: [...s.signals.values()].flatMap((channel) => s.samples(channel).map(([time]) => time))
+    };
+    await window.__electrow.editor.newCircuit();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const afterNew = {
+      channels: s.signals.size,
+      listed: document.getElementById('scope-channels').textContent.includes('No channels')
+    };
+    return { subscribed, removable, afterRemove, reAdded, afterReset, afterNew };
+  })()`);
+  results.push(report(
+    "scope channels add, remove and rebind independently",
+    channels.subscribed.hasSignal && channels.subscribed.count >= 2 && channels.subscribed.listed > 0 &&
+      channels.subscribed.samples && channels.afterRemove.gone && channels.afterRemove.others >= 1 &&
+      channels.afterRemove.signalStill && channels.afterRemove.readouts && channels.reAdded &&
+      channels.afterReset.channels > 0 &&
+      channels.afterReset.counts.every((count) => count <= 1) &&
+      channels.afterReset.times.every((time) => time < 0.0001) &&
+      channels.afterNew.channels === 0 && channels.afterNew.listed,
+    JSON.stringify(channels)
+  ));
+
+  const scopeControls = await evaluate(`(async () => {
+    document.querySelector('#menu-circuits [data-menu-action=demo]').click();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const s = window.__electrow.scope;
+    const t = window.__electrow.transport;
+    await t.send('run');
+    t.setPolling(true);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    t.setPolling(false);
+    await t.send('pause');
+    const maxSamples = () => Math.max(...[...s.signals.values()].map((channel) => channel.count));
+    const before = { channels: s.signals.size, samples: maxSamples(), frozen: s.frozen };
+    document.getElementById('btn-scope-freeze').click();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const frozen = {
+      frozen: s.frozen,
+      samples: maxSamples(),
+      label: document.getElementById('btn-scope-freeze').textContent
+    };
+    const canvas = document.getElementById('scope');
+    const bounds = canvas.getBoundingClientRect();
+    canvas.dispatchEvent(new PointerEvent('pointermove', {
+      clientX: bounds.left + bounds.width / 2,
+      clientY: bounds.top + bounds.height / 2,
+      bubbles: true
+    }));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const cursor = document.getElementById('scope-readout').textContent;
+    const windowInput = document.getElementById('scope-window');
+    windowInput.value = '20';
+    windowInput.dispatchEvent(new Event('input', { bubbles: true }));
+    const target = [...s.signals.keys()][0];
+    const scaleInput = [...document.querySelectorAll('#scope-channels input[data-scale]')]
+      .find((input) => input.dataset.scale === target);
+    scaleInput.value = '2';
+    scaleInput.dispatchEvent(new Event('change', { bubbles: true }));
+    const scales = Object.fromEntries([...s.signals].map(([id, channel]) => [id, channel.scale]));
+    document.getElementById('btn-scope-csv').click();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const csv = document.getElementById('scope-csv').textContent;
+    document.getElementById('btn-scope-freeze').click();
+    return { before, frozen, cursor, windowMs: s.windowSeconds * 1000, target, scales, csv };
+  })()`);
+  results.push(report(
+    "scope controls freeze, cursor, CSV and per-channel scale",
+    scopeControls.before.channels >= 2 && scopeControls.before.samples > 2 && !scopeControls.before.frozen &&
+      scopeControls.frozen.frozen && scopeControls.frozen.samples === scopeControls.before.samples &&
+      scopeControls.frozen.label === "Resume" && scopeControls.cursor.includes("t=") &&
+      scopeControls.cursor.includes("ms") && Math.abs(scopeControls.windowMs - 20) < 0.01 &&
+      scopeControls.scales[scopeControls.target] === 2 &&
+      Object.entries(scopeControls.scales).every(([id, scale]) => id === scopeControls.target || scale === 1) &&
+      scopeControls.csv.startsWith("time_s,id,value,unit") &&
+      scopeControls.csv.includes(scopeControls.target) &&
+      (scopeControls.csv.includes(",V") || scopeControls.csv.includes(",A")) &&
+      scopeControls.csv.split("\n").length > 2,
+    JSON.stringify({ ...scopeControls, csv: `${scopeControls.csv.split("\n").length} lines` })
+  ));
+
   const spaceSelect = await evaluate(`(() => {
     document.getElementById('tool-wire').click();
     const before = document.getElementById('tool-wire').classList.contains('active');

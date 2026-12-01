@@ -12,15 +12,15 @@ Make the existing subscription readings usable as scope channels without changin
 
 Work:
 
-- [ ] Add explicit channel operations to `Scope`: add, remove and replace channels by stable ID, with stable colors and units. Removing one channel must not renumber or lose the others.
-- [ ] Register the Measurements form's `signal` subscription as a scope trace without dropping the schematic's automatic readouts. Add a trace from a selected element using the existing properties/selection workflow.
-- [ ] Clear or rebind traces when their targets disappear, or when the circuit is reset, replaced or loaded. Fix the empty-document path that currently leaves stale subscriptions and traces behind.
-- [ ] Keep channel state consistent when a topology edit removes a subscribed element (the engine currently leaves those subscriptions reading zero).
-- [ ] Add browser checks for adding and removing one channel and for reset/new-circuit behavior.
+- [x] Add explicit channel operations to `Scope`: add, remove and replace channels by stable ID, with stable colors and units. Removing one channel must not renumber or lose the others.
+- [x] Register the Measurements form's `signal` subscription as a scope trace without dropping the schematic's automatic readouts. Add a trace from a selected element using the existing properties/selection workflow.
+- [x] Clear or rebind traces when their targets disappear, or when the circuit is reset, replaced or loaded. Fix the empty-document path that currently leaves stale subscriptions and traces behind.
+- [x] Keep channel state consistent when a topology edit removes a subscribed element (the engine currently leaves those subscriptions reading zero).
+- [x] Add browser checks for adding and removing one channel and for reset/new-circuit behavior.
 
 Acceptance checks:
 
-- [ ] Plot a divider voltage and a resistor current by selecting them on the schematic. Add the Measurements-form signal, remove one channel, and confirm the other trace, the circuit readouts and the measurements table still work. Reset or replace the circuit and confirm no stale traces remain.
+- [x] Plot a divider voltage and a resistor current by selecting them on the schematic. Add the Measurements-form signal, remove one channel, and confirm the other trace, the circuit readouts and the measurements table still work. Reset or replace the circuit and confirm no stale traces remain.
 
 ### 14.2 Scope presentation and controls
 
@@ -28,14 +28,14 @@ Give each channel usable display controls once channel identity is stable. Multi
 
 Work:
 
-- [ ] Independent time window and amplitude controls, with explicit voltage and current axes for readings that use different units.
-- [ ] Pause/freeze, cursor readout, and CSV export with the channel's units in the output.
-- [ ] Keep legend entries, colors and units tied to the channel ID rather than the subscription order.
-- [ ] Add browser checks for freeze, cursor, CSV contents and independent time/amplitude settings.
+- [x] Independent time window and amplitude controls, with explicit voltage and current axes for readings that use different units.
+- [x] Pause/freeze, cursor readout, and CSV export with the channel's units in the output.
+- [x] Keep legend entries, colors and units tied to the channel ID rather than the subscription order.
+- [x] Add browser checks for freeze, cursor, CSV contents and independent time/amplitude settings.
 
 Acceptance checks:
 
-- [ ] Freeze a running trace, read a value at a cursor, export CSV with correct units, and change one channel's time or amplitude without disturbing the other channels.
+- [x] Freeze a running trace, read a value at a cursor, export CSV with correct units, and change one channel's time or amplitude without disturbing the other channels.
 
 ### 14.3 Measurement quantities and unavailable values
 

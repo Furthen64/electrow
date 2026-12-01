@@ -11,31 +11,99 @@ export class Scope {
     this.ctx = canvas.getContext("2d");
     this.capacity = capacity;
     this.signals = new Map();
+    this.suppressed = new Set();
+    this.paletteIndex = 0;
     this.windowSeconds = 0.01;
+    this.frozen = false;
+    this.cursorX = null;
+    this.onCursor = null;
     this.dpr = 1;
     this.resize();
     new ResizeObserver(() => this.resize()).observe(canvas);
+    canvas.addEventListener("pointermove", (event) => {
+      const rect = canvas.getBoundingClientRect();
+      this.cursorX = Math.min(rect.width - 10, Math.max(44, event.clientX - rect.left));
+      this.draw();
+    });
+    canvas.addEventListener("pointerleave", () => {
+      this.cursorX = null;
+      this.draw();
+    });
+  }
+
+  addChannel({ id, unit = "", label = id, source = "schematic" }) {
+    if (!id) return false;
+    this.suppressed.delete(id);
+    const existing = this.signals.get(id);
+    if (existing) {
+      existing.unit = unit || existing.unit;
+      existing.label = label || existing.label;
+      return false;
+    }
+    this.signals.set(id, {
+      id,
+      unit,
+      label,
+      source,
+      scale: 1,
+      color: COLORS[this.paletteIndex % COLORS.length],
+      times: new Float64Array(this.capacity),
+      values: new Float64Array(this.capacity),
+      head: 0,
+      count: 0,
+    });
+    this.paletteIndex += 1;
+    return true;
+  }
+
+  removeChannel(id) {
+    this.suppressed.add(id);
+    return this.signals.delete(id);
   }
 
   setSignals(signals) {
-    const ids = new Set(signals.map((signal) => signal.id));
-    for (const id of [...this.signals.keys()]) {
-      if (!ids.has(id)) this.signals.delete(id);
+    const ids = new Set(signals.filter((signal) => !this.suppressed.has(signal.id)).map((signal) => signal.id));
+    for (const [id, signal] of [...this.signals]) {
+      if (signal.source === "schematic" && !ids.has(id)) this.signals.delete(id);
     }
     for (const signal of signals) {
-      if (!this.signals.has(signal.id)) {
-        this.signals.set(signal.id, {
-          unit: signal.unit,
-          times: new Float64Array(this.capacity),
-          values: new Float64Array(this.capacity),
-          head: 0,
-          count: 0,
-        });
-      }
+      if (!this.suppressed.has(signal.id)) this.addChannel(signal);
     }
   }
 
+  channelList() {
+    return [...this.signals.values()].map((signal) => ({
+      id: signal.id,
+      unit: signal.unit,
+      label: signal.label,
+      color: signal.color,
+      count: signal.count,
+      scale: signal.scale,
+    }));
+  }
+
+  setChannelScale(id, scale) {
+    const signal = this.signals.get(id);
+    if (!signal || !Number.isFinite(scale) || scale <= 0) return false;
+    signal.scale = scale;
+    this.draw();
+    return true;
+  }
+
+  setWindowSeconds(seconds) {
+    if (!Number.isFinite(seconds) || seconds <= 0) return false;
+    this.windowSeconds = Math.min(10, Math.max(0.0001, seconds));
+    this.draw();
+    return true;
+  }
+
+  setFrozen(frozen) {
+    this.frozen = Boolean(frozen);
+    this.draw();
+  }
+
   addSample(time, values) {
+    if (this.frozen) return;
     for (const [id, value] of Object.entries(values)) {
       const signal = this.signals.get(id);
       if (!signal || !Number.isFinite(value)) continue;
@@ -51,6 +119,12 @@ export class Scope {
       signal.head = 0;
       signal.count = 0;
     }
+  }
+
+  reset() {
+    this.signals.clear();
+    this.suppressed.clear();
+    this.paletteIndex = 0;
   }
 
   resize() {
@@ -70,6 +144,38 @@ export class Scope {
     return result;
   }
 
+  toCSV() {
+    const lines = ["time_s,id,value,unit"];
+    for (const signal of this.signals.values()) {
+      for (const [time, value] of this.samples(signal)) {
+        lines.push(`${time},${signal.id},${value},${signal.unit}`);
+      }
+    }
+    return lines.join("\n");
+  }
+
+  cursorReadout(start, latest, rect) {
+    if (this.cursorX === null) return "Move the cursor over the scope to read values.";
+    const left = 44;
+    const right = rect.width - 10;
+    const ratio = Math.min(1, Math.max(0, (this.cursorX - left) / Math.max(1e-12, right - left)));
+    const time = start + ratio * Math.max(1e-12, latest - start);
+    const parts = [`t=${(time * 1000).toFixed(3)} ms`];
+    for (const signal of this.signals.values()) {
+      let best = null;
+      let difference = Infinity;
+      for (const sample of this.samples(signal)) {
+        const delta = Math.abs(sample[0] - time);
+        if (delta < difference) {
+          difference = delta;
+          best = sample;
+        }
+      }
+      if (best) parts.push(`${signal.label}=${best[1].toPrecision(5)} ${signal.unit}`.trim());
+    }
+    return parts.join(" · ");
+  }
+
   draw() {
     const ctx = this.ctx;
     const rect = this.canvas.getBoundingClientRect();
@@ -82,30 +188,41 @@ export class Scope {
     const top = 10;
     const bottom = rect.height - 24;
 
-    let min = Infinity;
-    let max = -Infinity;
+    const groups = new Map();
+    const plotted = new Map();
     let latest = 0;
     for (const signal of this.signals.values()) {
-      for (const [time, value] of this.samples(signal)) {
+      const samples = this.samples(signal);
+      plotted.set(signal.id, samples);
+      const unit = signal.unit === "A" ? "A" : "V";
+      if (!groups.has(unit)) groups.set(unit, { min: Infinity, max: -Infinity });
+      const group = groups.get(unit);
+      for (const [time, value] of samples) {
         latest = Math.max(latest, time);
-        if (Math.abs(value) < Infinity) {
-          min = Math.min(min, value);
-          max = Math.max(max, value);
+        const scaled = value * signal.scale;
+        if (Number.isFinite(scaled)) {
+          group.min = Math.min(group.min, scaled);
+          group.max = Math.max(group.max, scaled);
         }
       }
     }
-    if (!Number.isFinite(min)) {
-      min = -1;
-      max = 1;
-    }
-    if (max - min < 1e-12) {
-      const pad = Math.max(1e-6, Math.abs(max) * 0.1);
-      min -= pad;
-      max += pad;
+    for (const group of groups.values()) {
+      if (!Number.isFinite(group.min)) {
+        group.min = -1;
+        group.max = 1;
+      }
+      if (group.max - group.min < 1e-12) {
+        const pad = Math.max(1e-6, Math.abs(group.max) * 0.1);
+        group.min -= pad;
+        group.max += pad;
+      }
     }
     const start = Math.max(0, latest - this.windowSeconds);
     const x = (time) => left + ((time - start) / Math.max(1e-12, latest - start)) * (right - left);
-    const y = (value) => bottom - ((value - min) / (max - min)) * (bottom - top);
+    const y = (value, unit) => {
+      const group = groups.get(unit === "A" ? "A" : "V");
+      return bottom - ((value - group.min) / (group.max - group.min)) * (bottom - top);
+    };
 
     ctx.strokeStyle = readVar("--grid", "#243040");
     ctx.lineWidth = 1;
@@ -124,23 +241,25 @@ export class Scope {
 
     ctx.fillStyle = readVar("--muted", "#7f8fa4");
     ctx.font = "10px ui-monospace, monospace";
-    ctx.textAlign = "right";
-    ctx.fillText(max.toPrecision(3), left - 5, top + 8);
-    ctx.fillText(min.toPrecision(3), left - 5, bottom - 2);
+    for (const [unit, group] of groups) {
+      const current = unit === "A";
+      ctx.textAlign = current ? "left" : "right";
+      const axis = current ? right + 4 : left - 5;
+      ctx.fillText(group.max.toPrecision(3), axis, top + 8);
+      ctx.fillText(group.min.toPrecision(3), axis, bottom - 2);
+    }
     ctx.textAlign = "center";
     ctx.fillText(`${(start * 1000).toFixed(2)} ms`, left + 20, bottom + 15);
     ctx.fillText(`${(latest * 1000).toFixed(2)} ms`, right - 20, bottom + 15);
 
     let legend = 0;
-    let index = 0;
-    for (const [id, signal] of this.signals) {
-      const color = COLORS[index % COLORS.length];
+    for (const signal of this.signals.values()) {
       ctx.beginPath();
       let started = false;
-      for (const [time, value] of this.samples(signal)) {
+      for (const [time, value] of plotted.get(signal.id)) {
         if (time < start) continue;
         const px = x(time);
-        const py = y(value);
+        const py = y(value * signal.scale, signal.unit);
         if (!started) {
           ctx.moveTo(px, py);
           started = true;
@@ -148,14 +267,26 @@ export class Scope {
           ctx.lineTo(px, py);
         }
       }
-      ctx.strokeStyle = color;
+      ctx.strokeStyle = signal.color;
       ctx.lineWidth = 1.8;
       ctx.stroke();
-      ctx.fillStyle = color;
+      ctx.fillStyle = signal.color;
       ctx.textAlign = "left";
-      ctx.fillText(`${id} (${signal.unit})`, left + 8 + legend, top + 12);
+      const suffix = signal.scale === 1 ? "" : ` ×${signal.scale}`;
+      ctx.fillText(`${signal.label} (${signal.unit})${suffix}`, left + 8 + legend, top + 12);
       legend += 100;
-      index += 1;
     }
+
+    if (this.cursorX !== null) {
+      ctx.strokeStyle = readVar("--muted", "#7f8fa4");
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(this.cursorX, top);
+      ctx.lineTo(this.cursorX, bottom);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    if (this.onCursor) this.onCursor(this.cursorReadout(start, latest, rect));
   }
 }
