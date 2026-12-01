@@ -249,6 +249,8 @@ h1 { font-size: 1.35rem; margin: 0; letter-spacing: 0.02em; }
   text-align: left;
 }
 .menu-popover button:hover { background: var(--hover); }
+button:disabled { opacity: 0.45; cursor: not-allowed; }
+button:disabled:hover { background: var(--panel-2); }
 .menu-popover hr { margin: 0.3rem 0; }
 .menu-popover kbd { font-size: 0.7rem; color: var(--muted); font-family: inherit; }
 

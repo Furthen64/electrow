@@ -759,12 +759,18 @@ async function main() {
     await window.__electrow.transport.send("snapshot", {}, { silent: true });
     return {
       solver: document.getElementById('backend-solver').textContent,
-      diagnostics: document.getElementById('backend-diagnostics').textContent
+      diagnostics: document.getElementById('backend-diagnostics').textContent,
+      runDisabled: document.getElementById('btn-run').disabled
     };
   })()`);
   results.push(report(
     "status panel flags a disconnected circuit as an open loop",
     openLoop.solver.includes("open loop") && openLoop.diagnostics.includes("Open loop"),
+    JSON.stringify(openLoop)
+  ));
+  results.push(report(
+    "Run is gated off and animations stop while the circuit is disconnected",
+    openLoop.runDisabled === true,
     JSON.stringify(openLoop)
   ));
 

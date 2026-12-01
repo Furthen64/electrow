@@ -43,6 +43,7 @@ Current list of tasks:
 | [23. Subcircuits, examples and import coverage](23-subcircuits-examples-and-import-coverage.md) | One built-in demo and a narrow import subset. Reusable blocks and a circuit library are missing | Start the example library early. Expand as 13–22 land |
 | [24. Audio, data and embedding](24-audio-data-and-embedding.md) | No capture/playback, sampled inputs or embedding API | Use 14 for acquisition and 17 for input timing |
 | [25. Solver scaling and regression coverage](25-solver-scaling-and-regression-coverage.md) | Larger circuits hit dense-solver costs. New component families need numerical coverage | Extend fixtures and benchmarks alongside model work. Measure before selecting optimizations |
+| [26. Run gate and animations](26-run-gate-and-animations.md) | Complete — Run refuses to start with an open loop, auto-pause and animations stop | Gate Run on open-loop diagnostics and stop animations on failure |
 
 ## Implementation boundaries
 

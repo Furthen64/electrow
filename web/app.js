@@ -148,12 +148,19 @@ function renderInfoList(target, entries, emptyText) {
   }
 }
 
+function setRunBlocked(blocked, message) {
+  const button = document.getElementById("btn-run");
+  button.disabled = Boolean(blocked);
+  button.title = blocked ? (message || "Circuit is not connected") : "";
+}
+
 function updateSolverStatus(snapshot) {
   els.backendCircuit.textContent = snapshot.circuit_id || "—";
   els.backendRevision.textContent = String(snapshot.revision ?? "—");
   const state = snapshot.status || "unknown";
   const diagnostics = snapshot.diagnostics || [];
   const blocked = state === "failed" && diagnostics.some((item) => openLoopKinds.has(item.kind));
+  setRunBlocked(blocked, blocked ? "Circuit is not connected — check the loop or press Reset" : "");
   setBadge(
     els.backendSolver,
     blocked ? "failed · open loop" : state,
@@ -206,6 +213,8 @@ async function refreshBackendStatus() {
 
 transport.onSnapshot((snapshot) => {
   updateSolverStatus(snapshot);
+  const openLoop = (snapshot.status || "unknown") === "failed" && (snapshot.diagnostics || []).some((item) => openLoopKinds.has(item.kind));
+  if (openLoop && transport.pollTimer !== null) transport.setPolling(false);
   els.circuit.textContent = snapshot.circuit_id;
   els.revision.textContent = String(snapshot.revision);
   els.sequence.textContent = String(snapshot.sequence);
@@ -639,6 +648,10 @@ bind("btn-scope-csv", () => {
 });
 
 bind("btn-run", async () => {
+  if (document.getElementById("btn-run").disabled) {
+    await showResult({ ok: false, error: { code: "open_loop", message: "Circuit is not connected — nothing to run" } });
+    return;
+  }
   const result = await transport.send("run");
   if (result.ok) transport.setPolling(true);
   else await showResult(result);
