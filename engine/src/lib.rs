@@ -17,6 +17,8 @@ pub const MAX_STEPS: u64 = 10_000;
 pub const MAX_SUBSCRIBED_SIGNALS: usize = 64;
 pub const ACQUISITION_CAPACITY: usize = 4096;
 pub const MAX_ACQUISITION_BATCH: usize = 128;
+pub const MIN_DT_S: f64 = 1e-12;
+pub const MAX_DT_S: f64 = 1.0;
 
 struct AcquisitionSample {
     cursor: u64,
@@ -54,6 +56,7 @@ pub struct Engine {
     acquisition_cursor: u64,
     loaded_dump: Option<String>,
     loaded_document: Option<circuit_doc::CircuitDocument>,
+    auto_dc_on_reset: bool,
     layout: std::collections::HashMap<String, circuit_doc::Geometry>,
 }
 
@@ -154,6 +157,7 @@ impl Engine {
             acquisition_cursor: 0,
             loaded_dump: None,
             loaded_document: None,
+            auto_dc_on_reset: false,
             layout: std::collections::HashMap::new(),
         }
     }
@@ -229,6 +233,8 @@ impl Engine {
             "parameter_edit" => self.parameter_edit(&id, args),
             "model_list" => ok(&id, models::metadata_json()),
             "reset" => self.reset(&id, args),
+            "dc" => self.dc(&id, args),
+            "set_settings" => self.set_settings(&id, args),
             "run" => self.set_running(&id, args, true),
             "pause" => self.set_running(&id, args, false),
             "step" => self.step(&id, args),
@@ -296,6 +302,10 @@ impl Engine {
         self.invalidate_acquisition();
         self.loaded_dump = None;
         self.loaded_document = None;
+        self.auto_dc_on_reset = false;
+        self.circuit.settings.min_dt_s = 5e-11;
+        self.circuit.settings.max_dt_s = solver::DEFAULT_DT_S;
+        self.circuit.settings.adaptive = true;
         self.layout.clear();
         self.bump_sequence();
         ok(id, self.ack(id))
@@ -355,6 +365,9 @@ impl Engine {
             }
         }
 
+        let options = document.options.clone();
+        self.apply_document_options(&options);
+        self.auto_dc_on_reset = options.auto_dc_on_reset;
         self.loaded_dump = Some(dump);
         self.loaded_document = Some(document.clone());
         self.layout = document
@@ -444,9 +457,108 @@ impl Engine {
         Value::Object(ack_entries)
     }
 
+    fn apply_document_options(&mut self, options: &circuit_doc::CircuitOptions) {
+        let min = options.min_time_step_s;
+        let max = options.max_time_step_s;
+        if min.is_finite() && min >= MIN_DT_S {
+            self.circuit.settings.min_dt_s = min;
+        }
+        if max.is_finite() && max >= self.circuit.settings.min_dt_s && max <= MAX_DT_S {
+            self.circuit.settings.max_dt_s = max;
+        }
+        self.circuit.settings.adaptive = options.adjust_time_step;
+    }
+
+    fn set_settings(&mut self, id: &str, args: &Value) -> Value {
+        let min = args.get("min_dt_s").and_then(Value::as_f64);
+        let max = args.get("max_dt_s").and_then(Value::as_f64);
+        let adaptive = args.get("adaptive").and_then(Value::as_bool);
+        if min.is_none() && max.is_none() && adaptive.is_none() {
+            return fail(id, "bad_request", "at least one of min_dt_s, max_dt_s or adaptive is required");
+        }
+        let new_min = min.unwrap_or(self.circuit.settings.min_dt_s);
+        let new_max = max.unwrap_or(self.circuit.settings.max_dt_s);
+        if !new_min.is_finite() || new_min < MIN_DT_S {
+            return fail(id, "bad_request", "min_dt_s must be a finite number >= 1e-12");
+        }
+        if !new_max.is_finite() || new_max > MAX_DT_S {
+            return fail(id, "bad_request", "max_dt_s must be a finite number <= 1.0");
+        }
+        if new_max < new_min {
+            return fail(id, "bad_request", "max_dt_s must be >= min_dt_s");
+        }
+        self.circuit.settings.min_dt_s = new_min;
+        self.circuit.settings.max_dt_s = new_max;
+        if let Some(adaptive) = adaptive {
+            self.circuit.settings.adaptive = adaptive;
+        }
+        if let Some(document) = self.loaded_document.as_mut() {
+            document.options.min_time_step_s = new_min;
+            document.options.max_time_step_s = new_max;
+            document.options.adjust_time_step = self.circuit.settings.adaptive;
+        }
+        self.bump_sequence();
+        ok(
+            id,
+            obj(&[
+                ("type", text("settings")),
+                ("min_dt_s", num(self.circuit.settings.min_dt_s)),
+                ("max_dt_s", num(self.circuit.settings.max_dt_s)),
+                ("adaptive", Value::Bool(self.circuit.settings.adaptive)),
+            ]),
+        )
+    }
+
+    fn dc(&mut self, id: &str, args: &Value) -> Value {
+        let _ = args;
+        self.running = false;
+        let outcome = self.circuit.solve_dc();
+        let (converged, iterations, max_change) = match outcome {
+            Ok((iterations, max_change)) => (true, iterations, max_change),
+            Err(diagnostic) => {
+                self.last_step_failed = true;
+                self.refresh_status();
+                let code = match diagnostic {
+                    solver::Diagnostic::NonConvergence { .. } => "dc_nonconvergent",
+                    solver::Diagnostic::SingularMatrix => "dc_singular",
+                    _ => "dc_failed",
+                };
+                self.bump_sequence();
+                return fail(id, code, self.dc_error_message(&diagnostic));
+            }
+        };
+        self.last_step_failed = false;
+        self.refresh_status();
+        self.bump_sequence();
+        ok(
+            id,
+            obj(&[
+                ("type", text("dc")),
+                ("converged", Value::Bool(converged)),
+                ("iterations", num(iterations as f64)),
+                ("max_change_v", num(max_change)),
+                ("time_s", num(self.circuit.time_s())),
+            ]),
+        )
+    }
+
+    fn dc_error_message(&self, diagnostic: &solver::Diagnostic) -> String {
+        match diagnostic {
+            solver::Diagnostic::NonConvergence { iterations, change_v } => format!(
+                "DC solve did not converge after {iterations} iterations (max change {change_v:.3e} V)"
+            ),
+            solver::Diagnostic::SingularMatrix => "DC solve failed: singular matrix".to_string(),
+            _ => format!("DC solve failed: {diagnostic:?}"),
+        }
+    }
+
     fn export_document(&self) -> circuit_doc::CircuitDocument {
         let mut document = self.loaded_document.clone().unwrap_or_default();
         document.circuit_id = self.circuit_id.clone();
+        document.options.min_time_step_s = self.circuit.settings.min_dt_s;
+        document.options.max_time_step_s = self.circuit.settings.max_dt_s;
+        document.options.adjust_time_step = self.circuit.settings.adaptive;
+        document.options.auto_dc_on_reset = self.auto_dc_on_reset;
         document.elements = self
             .circuit
             .elements
@@ -631,6 +743,12 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
         self.invalidate_acquisition();
         self.running = false;
         self.last_step_failed = false;
+        if self.auto_dc_on_reset {
+            if let Err(diagnostic) = self.circuit.solve_dc() {
+                let _ = diagnostic;
+                self.last_step_failed = true;
+            }
+        }
         self.refresh_status();
         self.bump_sequence();
         ok(id, self.ack(id))
@@ -899,6 +1017,14 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
             ("sequence", num(self.sequence as f64)),
             ("simulation_time_s", num(self.circuit.time_s())),
             ("time_step_s", num(self.circuit.current_dt())),
+            (
+                "settings",
+                obj(&[
+                    ("min_dt_s", num(self.circuit.settings.min_dt_s)),
+                    ("max_dt_s", num(self.circuit.settings.max_dt_s)),
+                    ("adaptive", Value::Bool(self.circuit.settings.adaptive)),
+                ]),
+            ),
             ("running", Value::Bool(self.running)),
             ("status", text(self.status.clone())),
             ("nodes", nodes),
@@ -1352,6 +1478,98 @@ mod tests {
             Some(&text("ack"))
         );
     }
+    fn dc_circuit_ops() -> Value {
+        Value::Array(vec![
+            obj(&[("op", text("add")), ("element_id", text("ground")), ("kind", text("ground")), ("node_ids", Value::Array(vec![text("gnd")]))]),
+            obj(&[("op", text("add")), ("element_id", text("v1")), ("kind", text("voltage_source")), ("node_ids", Value::Array(vec![text("n1"), text("gnd")]))]),
+            obj(&[("op", text("add")), ("element_id", text("r1")), ("kind", text("resistor")), ("node_ids", Value::Array(vec![text("n1"), text("n2")]))]),
+            obj(&[("op", text("add")), ("element_id", text("r2")), ("kind", text("resistor")), ("node_ids", Value::Array(vec![text("n2"), text("gnd")]))]),
+        ])
+    }
+
+    fn parameter_edit(engine: &mut Engine, id: &str, element: &str, key: &str, value: f64) {
+        let response = engine.handle(&request(id, "parameter_edit", &[
+            ("base_revision", num(engine.revision() as f64)),
+            ("element_id", text(element)),
+            ("params", obj(&[(key, num(value))])),
+        ]));
+        assert!(is_ok(&response), "parameter_edit failed: {response:?}");
+    }
+
+    #[test]
+    fn set_settings_validates_and_persists() {
+        let mut engine = Engine::new();
+        engine.handle(&request("c1", "create", &[]));
+        let response = engine.handle(&request("c2", "set_settings", &[
+            ("min_dt_s", num(1e-8)), ("max_dt_s", num(1e-4)), ("adaptive", Value::Bool(true)),
+        ]));
+        assert!(is_ok(&response));
+        assert_eq!(response.get("result").and_then(|r| r.get("min_dt_s")), Some(&num(1e-8)));
+        let bad = engine.handle(&request("c3", "set_settings", &[
+            ("min_dt_s", num(1e-3)), ("max_dt_s", num(1e-4)),
+        ]));
+        assert_eq!(bad.get("error").and_then(|e| e.get("code")), Some(&text("bad_request")));
+        let none = engine.handle(&request("c4", "set_settings", &[]));
+        assert_eq!(none.get("error").and_then(|e| e.get("code")), Some(&text("bad_request")));
+        let snapshot = engine.handle(&request("c5", "snapshot", &[]));
+        assert_eq!(
+            snapshot.get("result").and_then(|r| r.get("settings")).and_then(|s| s.get("adaptive")),
+            Some(&Value::Bool(true))
+        );
+    }
+
+    #[test]
+    fn dc_command_solves_divider_and_reports_convergence() {
+        let mut engine = Engine::new();
+        engine.handle(&request("c1", "create", &[]));
+        let ops = dc_circuit_ops();
+        let response = engine.handle(&request("c2", "topology_edit", &[("base_revision", num(1.0)), ("ops", ops)]));
+        assert!(is_ok(&response));
+        parameter_edit(&mut engine, "c3", "v1", "voltage_v", 10.0);
+        parameter_edit(&mut engine, "c4", "r1", "resistance_ohm", 1000.0);
+        parameter_edit(&mut engine, "c5", "r2", "resistance_ohm", 1000.0);
+        let response = engine.handle(&request("c6", "dc", &[]));
+        assert!(is_ok(&response));
+        let result = response.get("result").unwrap();
+        assert_eq!(result.get("converged"), Some(&Value::Bool(true)));
+        let snapshot = engine.handle(&request("c7", "snapshot", &[]));
+        let nodes = snapshot.get("result").and_then(|r| r.get("nodes")).and_then(|n| n.as_array()).unwrap();
+        let n2 = nodes.iter().find(|n| n.get("id").and_then(|i| i.as_str()) == Some("n2")).unwrap();
+        let voltage = n2.get("voltage_v").and_then(|v| v.as_f64()).unwrap();
+        assert!((voltage - 5.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn dc_command_reports_singular_circuit() {
+        let mut engine = Engine::new();
+        engine.handle(&request("c1", "create", &[]));
+        let ops = Value::Array(vec![
+            obj(&[("op", text("add")), ("element_id", text("ground")), ("kind", text("ground")), ("node_ids", Value::Array(vec![text("gnd")]))]),
+            obj(&[("op", text("add")), ("element_id", text("v1")), ("kind", text("voltage_source")), ("node_ids", Value::Array(vec![text("n1"), text("gnd")]))]),
+            obj(&[("op", text("add")), ("element_id", text("v2")), ("kind", text("voltage_source")), ("node_ids", Value::Array(vec![text("n1"), text("gnd")]))]),
+        ]);
+        engine.handle(&request("c2", "topology_edit", &[("base_revision", num(1.0)), ("ops", ops)]));
+        parameter_edit(&mut engine, "c3", "v1", "voltage_v", 10.0);
+        parameter_edit(&mut engine, "c4", "v2", "voltage_v", 5.0);
+        let response = engine.handle(&request("c5", "dc", &[]));
+        assert!(!is_ok(&response));
+        let code = response.get("error").and_then(|e| e.get("code")).and_then(|c| c.as_str());
+        assert!(code == Some("dc_singular") || code == Some("dc_failed") || code == Some("dc_nonconvergent"));
+    }
+
+    #[test]
+    fn settings_changes_export_document_round_trip() {
+        let mut engine = Engine::new();
+        engine.handle(&request("c1", "create", &[]));
+        engine.handle(&request("c2", "set_settings", &[("min_dt_s", num(1e-9)), ("max_dt_s", num(1e-3)), ("adaptive", Value::Bool(false))]));
+        let response = engine.handle(&request("c3", "export_circuit", &[]));
+        assert!(is_ok(&response));
+        let options = response.get("result").and_then(|r| r.get("options")).unwrap();
+        assert_eq!(options.get("min_time_step_s"), Some(&num(1e-9)));
+        assert_eq!(options.get("max_time_step_s"), Some(&num(1e-3)));
+        assert_eq!(options.get("adjust_time_step"), Some(&Value::Bool(false)));
+    }
+
 }
 
 #[cfg(test)]
@@ -1503,6 +1721,7 @@ w 112 368 240 368 0
         assert_eq!(unsupported.len(), 1);
         assert_eq!(unsupported[0].get("type_token"), Some(&text("403")));
     }
+
 }
 
 #[cfg(test)]
@@ -1621,5 +1840,4 @@ mod atomic_tests {
         );
         let params = vactrol.get("params").and_then(Value::as_array).unwrap();
         assert!(params.iter().any(|p| p.get("key") == Some(&text("turn_on_s"))));
-    }
-}
+    }}

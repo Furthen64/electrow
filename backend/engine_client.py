@@ -41,6 +41,7 @@ class EngineClient:
         self.lock = threading.RLock()
         self.ids = itertools.count(1)
         self.running = False
+        self.speed = 1.0
         self._driver_stop = threading.Event()
         self._driver_thread = None
         self._responses = queue.Queue()
@@ -111,10 +112,27 @@ class EngineClient:
         while not self._driver_stop.wait(DRIVER_TICK_S):
             if not self.running:
                 continue
+            steps = max(1, int(round(DRIVER_STEPS_PER_TICK * self.speed)))
             try:
-                self.command("step", {"dt_s": DRIVER_BASE_DT_S, "steps": DRIVER_STEPS_PER_TICK})
+                self.command("step", {"dt_s": DRIVER_BASE_DT_S, "steps": steps})
             except (SessionLostError, EngineError, OSError, RuntimeError, ValueError):
                 self.running = False
+
+    def set_speed(self, speed):
+        if not isinstance(speed, (int, float)) or isinstance(speed, bool) or not (speed == speed) or speed <= 0.0 or speed == float("inf"):
+            raise ValueError("speed must be a finite number > 0")
+        if speed > 100.0:
+            raise ValueError("speed must be <= 100")
+        self.speed = float(speed)
+        return {"speed": self.speed}
+
+    def set_speed_payload(self, args):
+        if not isinstance(args, dict):
+            raise ValueError("args must be an object")
+        speed = args.get("speed")
+        if speed is None:
+            return {"speed": self.speed}
+        return self.set_speed(speed)
 
     def start(self):
         with self.lock:

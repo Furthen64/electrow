@@ -160,6 +160,7 @@ pub struct SolverSettings {
     pub max_dt_s: f64,
     pub max_halvings: u32,
     pub good_steps_before_growth: u32,
+    pub adaptive: bool,
 }
 
 impl Default for SolverSettings {
@@ -172,6 +173,7 @@ impl Default for SolverSettings {
             max_dt_s: DEFAULT_DT_S,
             max_halvings: 8,
             good_steps_before_growth: 3,
+            adaptive: true,
         }
     }
 }
@@ -815,7 +817,7 @@ impl Circuit {
         conductance + (target - conductance) * (1.0 - (-dt / time_constant).exp())
     }
 
-    fn assemble(&self, matrix: &mut Matrix, state: &State, dt: f64) -> Result<Assembly, Diagnostic> {
+    fn assemble(&self, matrix: &mut Matrix, state: &State, dt: f64, dc: bool) -> Result<Assembly, Diagnostic> {
         let node_count = self.node_ids.len();
         let size = node_count.saturating_sub(1) + self.voltage_sources.len();
         matrix.reset(size, node_count);
@@ -873,6 +875,10 @@ impl Circuit {
                             parameter: "capacitance_f".to_string(),
                         });
                     }
+                    if dc {
+                        meta.insert(element.id.clone(), ElementMeta::None);
+                        continue;
+                    }
                     let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
                     let g = 2.0 * capacitance / dt;
                     let ieq = -g * previous.v - previous.i;
@@ -887,6 +893,11 @@ impl Circuit {
                             element_id: element.id.clone(),
                             parameter: "inductance_h".to_string(),
                         });
+                    }
+                    if dc {
+                        matrix.stamp_conductance(a, b, 1e9);
+                        meta.insert(element.id.clone(), ElementMeta::None);
+                        continue;
                     }
                     let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
                     let g = dt / (2.0 * inductance);
@@ -1116,6 +1127,115 @@ impl Circuit {
         Ok(())
     }
 
+    fn update_nonlinear(
+        &self,
+        index: usize,
+        voltages: &[f64],
+        working: &mut State,
+        dt: f64,
+        dc: bool,
+    ) -> f64 {
+        let element = &self.elements[index];
+        let id = element.id.clone();
+        let mut change = 0.0;
+        match element.kind.as_str() {
+            "diode" => {
+                let a = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
+                let b = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
+                let new_voltage = voltages.get(a).copied().unwrap_or(0.0)
+                    - voltages.get(b).copied().unwrap_or(0.0);
+                let previous = working.elements.entry(id.clone()).or_default();
+                change = (new_voltage - previous.v).abs();
+                let limit = self.settings.max_diode_step_v;
+                previous.v = if change > limit {
+                    previous.v + (new_voltage - previous.v).signum() * limit
+                } else {
+                    new_voltage
+                };
+            }
+            "vactrol" => {
+                let anode = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
+                let cathode = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
+                let new_led_voltage = voltages.get(anode).copied().unwrap_or(0.0)
+                    - voltages.get(cathode).copied().unwrap_or(0.0);
+                let previous = working.elements.entry(id.clone()).or_default();
+                change = (new_led_voltage - previous.v).abs();
+                let limit = self.settings.max_diode_step_v;
+                previous.v = if change > limit {
+                    previous.v + (new_led_voltage - previous.v).signum() * limit
+                } else {
+                    new_led_voltage
+                };
+                let led_current = Self::vactrol_led_current(previous.v).0.max(0.0);
+                let target = Self::vactrol_target_conductance(element, led_current);
+                if previous.g <= 0.0 || !previous.g.is_finite() {
+                    previous.g = 1.0 / element
+                        .params
+                        .get("dark_resistance_ohm")
+                        .copied()
+                        .unwrap_or(10e6);
+                }
+                previous.g = if dc {
+                    target
+                } else {
+                    Self::vactrol_advance_conductance(element, previous.g, target, dt)
+                };
+            }
+            "bjt" => {
+                let pnp = element.params.get("pnp").copied().unwrap_or(0.0);
+                let pn = if pnp == 0.0 { 1.0 } else { -1.0 };
+                let base = voltages
+                    .get(self.node_index.get(&element.nodes[0]).copied().unwrap_or(0))
+                    .copied()
+                    .unwrap_or(0.0);
+                let emitter = voltages
+                    .get(self.node_index.get(&element.nodes[2]).copied().unwrap_or(0))
+                    .copied()
+                    .unwrap_or(0.0);
+                let new_vj = pn * (base - emitter);
+                let previous = working.elements.entry(id.clone()).or_default();
+                change = (new_vj - previous.v).abs();
+                let limit = self.settings.max_diode_step_v;
+                previous.v = if change > limit {
+                    previous.v + (new_vj - previous.v).signum() * limit
+                } else {
+                    new_vj
+                };
+            }
+            "mosfet" => {
+                let beta = element.params.get("beta").copied().unwrap_or(0.02);
+                let vs = [
+                    voltages
+                        .get(self.node_index.get(&element.nodes[0]).copied().unwrap_or(0))
+                        .copied()
+                        .unwrap_or(0.0),
+                    voltages
+                        .get(self.node_index.get(&element.nodes[1]).copied().unwrap_or(0))
+                        .copied()
+                        .unwrap_or(0.0),
+                    voltages
+                        .get(self.node_index.get(&element.nodes[2]).copied().unwrap_or(0))
+                        .copied()
+                        .unwrap_or(0.0),
+                ];
+                let previous = working.elements.entry(id.clone()).or_default();
+                let raw = (vs[0] - previous.v)
+                    .abs()
+                    .max((vs[1] - previous.v2).abs())
+                    .max((vs[2] - previous.v3).abs());
+                let change_scaled = if beta > 1.0 { raw * 100.0 } else { raw };
+                change = change_scaled;
+                const LIMIT: f64 = 0.5;
+                let clamp = |new: f64, old: f64| new.clamp(old - LIMIT, old + LIMIT);
+                previous.v2 = clamp(vs[1], previous.v2);
+                previous.v3 = clamp(vs[2], previous.v3);
+                previous.v = vs[0];
+            }
+            _ => {}
+        }
+        change
+    }
+
     fn attempt_step(&mut self, dt: f64) -> Result<(), Diagnostic> {
         let clone_start = if self.perf.enabled { Some(Instant::now()) } else { None };
         let mut working = self.state.clone();
@@ -1133,7 +1253,7 @@ impl Circuit {
         let mut matrix = std::mem::take(&mut self.scratch);
         loop {
             let stamp_start = if self.perf.enabled { Some(Instant::now()) } else { None };
-            let assembly = self.assemble(&mut matrix, &working, dt)?;
+            let assembly = self.assemble(&mut matrix, &working, dt, false)?;
             if let Some(start) = stamp_start {
                 self.perf.stamp_ns += start.elapsed().as_nanos() as u64;
             }
@@ -1145,112 +1265,9 @@ impl Circuit {
             let voltages = self.extract_voltages(&solution);
             let mut max_change = 0.0;
             for &index in &nonlinear_indices {
-                let element = &self.elements[index];
-                let id = &element.id;
-                match element.kind.as_str() {
-                    "diode" => {
-                        let a = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
-                        let b = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
-                        let new_voltage = voltages.get(a).copied().unwrap_or(0.0)
-                            - voltages.get(b).copied().unwrap_or(0.0);
-                        let previous = working.elements.entry(id.clone()).or_default();
-                        let change = (new_voltage - previous.v).abs();
-                        if change > max_change {
-                            max_change = change;
-                        }
-                        let limit = self.settings.max_diode_step_v;
-                        previous.v = if change > limit {
-                            previous.v + (new_voltage - previous.v).signum() * limit
-                        } else {
-                            new_voltage
-                        };
-                    }
-                    "vactrol" => {
-                        let anode = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
-                        let cathode = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
-                        let new_led_voltage = voltages.get(anode).copied().unwrap_or(0.0)
-                            - voltages.get(cathode).copied().unwrap_or(0.0);
-                        let previous = working.elements.entry(id.clone()).or_default();
-                        let change = (new_led_voltage - previous.v).abs();
-                        if change > max_change {
-                            max_change = change;
-                        }
-                        let limit = self.settings.max_diode_step_v;
-                        previous.v = if change > limit {
-                            previous.v + (new_led_voltage - previous.v).signum() * limit
-                        } else {
-                            new_led_voltage
-                        };
-                        let led_current = Self::vactrol_led_current(previous.v).0.max(0.0);
-                        let target = Self::vactrol_target_conductance(element, led_current);
-                        if previous.g <= 0.0 || !previous.g.is_finite() {
-                            previous.g = 1.0 / element
-                                .params
-                                .get("dark_resistance_ohm")
-                                .copied()
-                                .unwrap_or(10e6);
-                        }
-                        previous.g =
-                            Self::vactrol_advance_conductance(element, previous.g, target, dt);
-                    }
-                    "bjt" => {
-                        let pnp = element.params.get("pnp").copied().unwrap_or(0.0);
-                        let pn = if pnp == 0.0 { 1.0 } else { -1.0 };
-                        let base = voltages
-                            .get(self.node_index.get(&element.nodes[0]).copied().unwrap_or(0))
-                            .copied()
-                            .unwrap_or(0.0);
-                        let emitter = voltages
-                            .get(self.node_index.get(&element.nodes[2]).copied().unwrap_or(0))
-                            .copied()
-                            .unwrap_or(0.0);
-                        let new_vj = pn * (base - emitter);
-                        let previous = working.elements.entry(id.clone()).or_default();
-                        let change = (new_vj - previous.v).abs();
-                        if change > max_change {
-                            max_change = change;
-                        }
-                        let limit = self.settings.max_diode_step_v;
-                        previous.v = if change > limit {
-                            previous.v + (new_vj - previous.v).signum() * limit
-                        } else {
-                            new_vj
-                        };
-                    }
-                    "mosfet" => {
-                        let beta = element.params.get("beta").copied().unwrap_or(0.02);
-                        let vs = [
-                            voltages
-                                .get(self.node_index.get(&element.nodes[0]).copied().unwrap_or(0))
-                                .copied()
-                                .unwrap_or(0.0),
-                            voltages
-                                .get(self.node_index.get(&element.nodes[1]).copied().unwrap_or(0))
-                                .copied()
-                                .unwrap_or(0.0),
-                            voltages
-                                .get(self.node_index.get(&element.nodes[2]).copied().unwrap_or(0))
-                                .copied()
-                                .unwrap_or(0.0),
-                        ];
-                        let previous = working.elements.entry(id.clone()).or_default();
-                        let change = (vs[0] - previous.v)
-                            .abs()
-                            .max((vs[1] - previous.v2).abs())
-                            .max((vs[2] - previous.v3).abs());
-                        let change_scaled = if beta > 1.0 { change * 100.0 } else { change };
-                        if change_scaled > max_change {
-                            max_change = change_scaled;
-                        }
-                        const LIMIT: f64 = 0.5;
-                        let clamp = |new: f64, old: f64| {
-                            new.clamp(old - LIMIT, old + LIMIT)
-                        };
-                        previous.v2 = clamp(vs[1], previous.v2);
-                        previous.v3 = clamp(vs[2], previous.v3);
-                        previous.v = vs[0];
-                    }
-                    _ => {}
+                let change = self.update_nonlinear(index, &voltages, &mut working, dt, false);
+                if change > max_change {
+                    max_change = change;
                 }
             }
             iterations += 1;
@@ -1259,6 +1276,48 @@ impl Circuit {
                 self.last_step_iterations = iterations;
                 self.scratch = matrix;
                 return self.commit(working, &solution, &voltages, &assembly, dt);
+            }
+            if iterations >= self.settings.max_iterations {
+                self.scratch = matrix;
+                return Err(Diagnostic::NonConvergence {
+                    iterations,
+                    change_v: max_change,
+                });
+            }
+        }
+    }
+
+    pub fn solve_dc(&mut self) -> Result<(u32, f64), Diagnostic> {
+        self.analyze();
+        let mut working = self.state.clone();
+        let nonlinear_indices: Vec<usize> = self
+            .elements
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| matches!(e.kind.as_str(), "diode" | "bjt" | "mosfet" | "vactrol"))
+            .map(|(index, _)| index)
+            .collect();
+        let mut matrix = std::mem::take(&mut self.scratch);
+        let mut iterations = 0u32;
+        let mut max_change: f64;
+        loop {
+            let assembly = self.assemble(&mut matrix, &working, 1.0, true)?;
+            let solution = lu_solve_in_place(&mut matrix.a, &mut matrix.b)?;
+            let voltages = self.extract_voltages(&solution);
+            max_change = 0.0;
+            for &index in &nonlinear_indices {
+                let change = self.update_nonlinear(index, &voltages, &mut working, 0.0, true);
+                if change > max_change {
+                    max_change = change;
+                }
+            }
+            iterations += 1;
+            self.total_iterations += 1;
+            if nonlinear_indices.is_empty() || max_change <= self.settings.convergence_tolerance_v {
+                self.last_step_iterations = iterations;
+                self.scratch = matrix;
+                self.commit(working, &solution, &voltages, &assembly, 0.0)?;
+                return Ok((iterations, max_change));
             }
             if iterations >= self.settings.max_iterations {
                 self.scratch = matrix;
@@ -1288,7 +1347,12 @@ impl Circuit {
             });
             return outcome;
         }
-        if !self.started {
+        if !self.settings.adaptive {
+            self.current_dt = requested_dt
+                .min(self.settings.max_dt_s)
+                .max(self.settings.min_dt_s);
+            self.started = true;
+        } else if !self.started {
             self.current_dt = requested_dt
                 .min(self.settings.max_dt_s)
                 .max(self.settings.min_dt_s);
@@ -1332,10 +1396,16 @@ impl Circuit {
                 outcome.failed = true;
                 break;
             }
-            self.good_steps += 1;
-            if self.good_steps >= self.settings.good_steps_before_growth {
-                self.current_dt = (self.current_dt * 2.0).min(self.settings.max_dt_s);
-                self.good_steps = 0;
+            if self.settings.adaptive {
+                self.good_steps += 1;
+                if self.good_steps >= self.settings.good_steps_before_growth {
+                    self.current_dt = (self.current_dt * 2.0).min(self.settings.max_dt_s);
+                    self.good_steps = 0;
+                }
+            } else {
+                self.current_dt = requested_dt
+                    .min(self.settings.max_dt_s)
+                    .max(self.settings.min_dt_s);
             }
         }
         outcome
@@ -1581,6 +1651,17 @@ mod tests {
             .any(|d| matches!(d, Diagnostic::NonConvergence { .. })));
         assert_eq!(circuit.node_voltages(), before);
         assert_eq!(circuit.time_s(), 0.0);
+    }
+
+    #[test]
+    fn dc_solve_rc_and_rl_steady_states() {
+        let mut rc = rc();
+        let (iterations, _change) = rc.solve_dc().unwrap();
+        assert!(iterations >= 1);
+        assert!((voltage(&rc, "n2") - 10.0).abs() < 1e-6);
+        let mut rl = rl();
+        rl.solve_dc().unwrap();
+        assert!(voltage(&rl, "n2").abs() < 1e-6);
     }
 
     #[test]

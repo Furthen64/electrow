@@ -59,6 +59,7 @@ const els = {
   sequence: document.getElementById("stat-sequence"),
   time: document.getElementById("stat-time"),
   dt: document.getElementById("stat-dt"),
+  settings: document.getElementById("stat-settings"),
   simStatus: document.getElementById("stat-status"),
   measurements: document.getElementById("measurements-body"),
   nodes: document.getElementById("nodes-body"),
@@ -210,6 +211,11 @@ transport.onSnapshot((snapshot) => {
   els.sequence.textContent = String(snapshot.sequence);
   els.time.textContent = `${Number(snapshot.simulation_time_s).toPrecision(4)} s`;
   els.dt.textContent = `${Number(snapshot.time_step_s).toPrecision(3)} s`;
+  const settings = snapshot.settings;
+  if (settings && els.settings) {
+    const adaptive = settings.adaptive === false ? "fixed" : "adaptive";
+    els.settings.textContent = `Bounds: ${settings.min_dt_s} s – ${settings.max_dt_s} s (${adaptive})`;
+  }
   const state = snapshot.status || "unknown";
   const kind = state === "failed" ? "bad" : state === "running" ? "good" : "muted";
   setBadge(els.simStatus, `${state}${snapshot.running ? " · running" : ""}`, kind);
@@ -647,6 +653,27 @@ bind("btn-step", async () =>
     steps: Number(document.getElementById("step-count").value),
   }))
 );
+function applySimulationSettings() {
+  const minDt = Number(document.getElementById("set-min-dt").value);
+  const maxDt = Number(document.getElementById("set-max-dt").value);
+  const adaptive = document.getElementById("set-adaptive").checked;
+  return transport.send("set_settings", { min_dt_s: minDt, max_dt_s: maxDt, adaptive });
+}
+
+bind("btn-apply-settings", async () => await showResult(applySimulationSettings()));
+
+bind("btn-dc", async () => await showResult(transport.send("dc")));
+
+const speedSlider = document.getElementById("speed-slider");
+const speedDisplay = document.getElementById("speed-display");
+if (speedSlider) {
+  speedSlider.addEventListener("input", async () => {
+    const speed = Number(speedSlider.value);
+    speedDisplay.textContent = `${speed.toFixed(1)}×`;
+    await transport.send("set_speed", { speed }, { silent: true });
+  });
+}
+
 bind("btn-reset", async () => {
   transport.setPolling(false);
   scope.clear();

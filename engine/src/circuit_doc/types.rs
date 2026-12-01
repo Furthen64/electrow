@@ -35,7 +35,7 @@ impl Default for CircuitOptions {
             flags: 0,
             max_time_step_s: 5e-6,
             min_time_step_s: 50e-12,
-            adjust_time_step: false,
+            adjust_time_step: true,
             auto_dc_on_reset: false,
             voltage_range: 5.0,
         }

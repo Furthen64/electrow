@@ -194,6 +194,63 @@ class EngineClientTests(unittest.TestCase):
         self.assertIsNone(self.client.process)
 
 
+class SettingsAndDcTests(unittest.TestCase):
+    def setUp(self):
+        self.client = EngineClient()
+
+    def tearDown(self):
+        self.client.stop()
+
+    def test_set_settings_round_trips_snapshot_and_export(self):
+        self.client.command("create", {"circuit_id": "settings-test"})
+        result = self.client.command("set_settings", {
+            "min_dt_s": 1e-9, "max_dt_s": 1e-3, "adaptive": False,
+        })
+        self.assertEqual(result["adaptive"], False)
+        with self.assertRaises(EngineError) as invalid:
+            self.client.command("set_settings", {"min_dt_s": 1e-3, "max_dt_s": 1e-4})
+        self.assertEqual(invalid.exception.code, "bad_request")
+        snapshot = self.client.command("snapshot")
+        self.assertEqual(snapshot["settings"]["adaptive"], False)
+        self.assertEqual(snapshot["settings"]["min_dt_s"], 1e-9)
+        exported = self.client.command("export_circuit")
+        self.assertEqual(exported["options"]["adjust_time_step"], False)
+        self.assertEqual(exported["options"]["min_time_step_s"], 1e-9)
+
+    def test_dc_command_solves_divider(self):
+        ops = []
+        for idx, (kind, nodes) in enumerate([
+            ("ground", ["gnd"]), ("voltage_source", ["n1", "gnd"]),
+            ("resistor", ["n1", "n2"]), ("resistor", ["n2", "gnd"]),
+        ]):
+            ops.append({"op": "add", "element_id": ["g1", "v1", "r1", "r2"][idx],
+                        "kind": kind, "node_ids": nodes})
+        self.client.command("create", {"circuit_id": "dc-test"})
+        self.client.command("topology_edit", {"base_revision": 1, "ops": ops})
+        self.client.command("parameter_edit", {
+            "base_revision": 2, "element_id": "v1", "params": {"voltage_v": 10.0},
+        })
+        self.client.command("parameter_edit", {
+            "base_revision": 3, "element_id": "r1", "params": {"resistance_ohm": 1000.0},
+        })
+        self.client.command("parameter_edit", {
+            "base_revision": 4, "element_id": "r2", "params": {"resistance_ohm": 1000.0},
+        })
+        result = self.client.command("dc")
+        self.assertTrue(result["converged"])
+        snapshot = self.client.command("snapshot")
+        node_voltages = {n["id"]: n["voltage_v"] for n in snapshot["nodes"]}
+        self.assertAlmostEqual(node_voltages["n2"], 5.0, places=3)
+
+    def test_set_speed_validates_and_reports(self):
+        result = self.client.set_speed_payload({"speed": 2.5})
+        self.assertEqual(result["speed"], 2.5)
+        with self.assertRaises(ValueError):
+            self.client.set_speed_payload({"speed": 0})
+        with self.assertRaises(ValueError):
+            self.client.set_speed_payload({"speed": "fast"})
+
+
 class SpstToggleTests(unittest.TestCase):
     def setUp(self):
         self.client = EngineClient()

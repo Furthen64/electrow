@@ -188,13 +188,25 @@
           <label>Step size (s)<input id="step-dt" type="number" value="0.000005" min="0" step="1e-6"></label>
           <label>Steps<input id="step-count" type="number" value="100" min="1" max="10000"></label>
         </div>
+        <div class="form-row">
+          <label>Min dt (s)<input id="set-min-dt" type="number" value="0.00000000005" min="0" step="1e-9"></label>
+          <label>Max dt (s)<input id="set-max-dt" type="number" value="0.000005" min="0" step="1e-9"></label>
+        </div>
+        <div class="form-row">
+          <label>Run speed <input id="speed-slider" type="range" min="0.1" max="10" step="0.1" value="1"></label>
+          <span id="speed-display" class="value">1.0×</span>
+          <label><input id="set-adaptive" type="checkbox" checked> Adaptive timestep</label>
+        </div>
         <div class="button-row">
           <button id="btn-run">Run</button>
           <button id="btn-pause">Pause</button>
           <button id="btn-step">Step</button>
           <button id="btn-reset">Reset</button>
+          <button id="btn-dc">DC solve</button>
+          <button id="btn-apply-settings" type="button">Apply settings</button>
         </div>
-        <p class="hint">Run drives the solver every 16 ms; this panel refreshes every 50 ms while running.</p>
+        <p class="hint">Run drives the solver every 16 ms; this panel refreshes every 50 ms while running. Display polling is independent of simulated-time advance speed.</p>
+        <p class="hint" id="stat-settings">Bounds: 5e-11 s – 5e-6 s (adaptive)</p>
       </section>
 
       <section class="panel" id="backend-status-panel">

@@ -218,7 +218,14 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(args, dict):
                 self._error(400, "bad_request", "args must be an object", request_id)
                 return
-            result = self._call_engine(cmd, args, request_id)
+            if cmd == "set_speed":
+                try:
+                    result = engine.set_speed_payload(args)
+                except ValueError as exc:
+                    self._error(400, "bad_request", str(exc), request_id)
+                    return
+            else:
+                result = self._call_engine(cmd, args, request_id)
             if result is None:
                 return
         elif path == "/api/circuit/load":
