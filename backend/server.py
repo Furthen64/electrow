@@ -33,6 +33,7 @@ CLIENT_ERROR_CODES = {
     "bad_document",
     "invalid_document",
     "no_document",
+    "open_loop",
 }
 engine = EngineClient()
 log_entries = deque(maxlen=LOG_LIMIT)

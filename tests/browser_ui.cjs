@@ -252,6 +252,53 @@ async function main() {
   const parsedTime = Number.parseFloat(afterRun.time);
   results.push(report("run advances simulated time", parsedTime > 0.0001, afterRun.time));
   results.push(report("scope draws traces", afterRun.scopePixels > 10, `${afterRun.scopePixels} lit samples`));
+
+  // Break the circuit while running: move the lower resistor off its node.
+  await click("btn-run");
+  await wait(600);
+  const broken = await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    const resistors = e.document.elements.filter(x => x.kind === "resistor");
+    const lower = resistors[resistors.length - 1];
+    lower.x2 += 200;
+    lower.nodes = [lower.nodes[0], "n620_300"];
+    await e.sync();
+    await new Promise(resolve => setTimeout(resolve, 400));
+    const snapshot = window.__electrow.view.snapshot;
+    return {
+      id: lower.id,
+      status: snapshot?.status,
+      closedLoop: snapshot?.closed_loop,
+      running: snapshot?.running,
+      runDisabled: document.getElementById("btn-run").disabled,
+      diagnostics: (snapshot?.diagnostics || []).map(d => d.kind),
+      current: snapshot?.measurements?.find(m => m.id === "i:" + lower.id)?.value,
+      solver: document.getElementById("backend-solver").textContent
+    };
+  })()`);
+  results.push(report("moving a component away blocks Run and stops current animation",
+    broken.status === "failed" && broken.closedLoop === false &&
+    broken.runDisabled === true && broken.diagnostics.includes("open_path") &&
+    Math.abs(broken.current) < 1e-9,
+    JSON.stringify(broken)));
+  const repaired = await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    const lower = e.document.elements.find(x => x.id === "${broken.id}");
+    lower.x2 -= 200;
+    lower.nodes = [lower.nodes[0], "n420_300"];
+    await e.sync();
+    await new Promise(resolve => setTimeout(resolve, 400));
+    const snapshot = window.__electrow.view.snapshot;
+    return {
+      status: snapshot?.status,
+      closedLoop: snapshot?.closed_loop,
+      runDisabled: document.getElementById("btn-run").disabled
+    };
+  })()`);
+  results.push(report("reconnecting the component re-enables Run",
+    repaired.status === "ready" && repaired.closedLoop === true && repaired.runDisabled === false,
+    JSON.stringify(repaired)));
+  await click("btn-reset");
   await evaluate("document.getElementById('scope').scrollIntoView({block:'center'})");
   await wait(200);
   await screenshot("scope.png");
@@ -630,6 +677,11 @@ async function main() {
   const channels = await evaluate(`(async () => {
     const s = window.__electrow.scope;
     const d = window.__electrow.documentModel;
+    d.add('voltage_source', 100, 300, 100, 400, 'vs', null, ['nA', 'nB']);
+    d.elements.find(x => x.id === 'vs').params.voltage_v = 5;
+    d.add('ground', 100, 400, 100, 400, 'g', null, ['nB']);
+    d.add('resistor', 100, 300, 300, 300, 'r', null, ['nA', 'nB']);
+    await window.__electrow.editor.sync();
     const id = d.elements[0].id;
     document.getElementById('signal-id').value = id;
     document.getElementById('signal-quantity').value = 'voltage';
@@ -716,7 +768,9 @@ async function main() {
     const windowInput = document.getElementById('scope-window');
     windowInput.value = '20';
     windowInput.dispatchEvent(new Event('input', { bubbles: true }));
-    const target = [...s.signals.keys()][0];
+    const target = [...s.signals.entries()]
+      .find(([, channel]) => s.samples(channel).some(([, value]) => Number.isFinite(value)))?.[0]
+      || [...s.signals.keys()][0];
     const scaleInput = [...document.querySelectorAll('#scope-channels input[data-scale]')]
       .find((input) => input.dataset.scale === target);
     scaleInput.value = '2';

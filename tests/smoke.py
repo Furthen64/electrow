@@ -38,11 +38,13 @@ def test_engine_client():
             {
                 "base_revision": 1,
                 "ops": [
+                    {"op": "add", "element_id": "g", "kind": "ground", "node_ids": ["n0"]},
+                    {"op": "add", "element_id": "v1", "kind": "voltage_source", "node_ids": ["n0", "n1"]},
                     {
                         "op": "add",
                         "element_id": "r1",
                         "kind": "resistor",
-                        "node_ids": ["n0", "n1"],
+                        "node_ids": ["n1", "n0"],
                     }
                 ],
             },

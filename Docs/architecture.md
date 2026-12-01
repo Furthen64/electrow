@@ -160,8 +160,10 @@ Example request/response:
 ```
 
 ```json
-{"v":1,"id":"cmd-5","ok":true,"result":{"type":"snapshot","circuit_id":"circ-smoke","revision":3,"sequence":8,"simulation_time_s":0.0005,"time_step_s":0.000005,"running":false,"status":"ready","nodes":[{"id":"n0","voltage_v":0.0},{"id":"n1","voltage_v":0.0}],"measurements":[{"id":"vout","element_id":"r1","quantity":"voltage","value":0.0,"unit":"V","available":true}],"diagnostics":[]}}
+{"v":1,"id":"cmd-5","ok":true,"result":{"type":"snapshot","circuit_id":"circ-smoke","revision":3,"sequence":8,"simulation_time_s":0.0005,"time_step_s":0.000005,"running":false,"status":"ready","closed_loop":true,"nodes":[{"id":"n0","voltage_v":0.0},{"id":"n1","voltage_v":0.0}],"measurements":[{"id":"vout","element_id":"r1","quantity":"voltage","value":0.0,"unit":"V","available":true}],"diagnostics":[]}}
 ```
+
+The engine computes `closed_loop` from topology: each non-wire element must lie on a closed path, a driving source and a ground reference must exist, and every referenced node must be reachable. `status` is `failed` when that verdict is false or a solver step fails. `run`, `step` and `dc` refuse an open circuit with error code `open_loop`, and snapshots report `open_loop`/`no_source`/`open_path` diagnostics; measurements are marked unavailable while the verdict is false. The browser disables Run and stops the current-flow animation from that verdict rather than inferring connectivity itself.
 
 Stale edit example:
 

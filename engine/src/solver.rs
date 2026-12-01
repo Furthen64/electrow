@@ -12,6 +12,9 @@ const PIVOT_EPSILON: f64 = 1e-12;
 pub enum Diagnostic {
     NoGround { node_id: String },
     FloatingNode { node_id: String },
+    NoSource,
+    OpenPath { element_id: String },
+    OpenLoop,
     SingularMatrix,
     InvalidValue { element_id: String, parameter: String },
     NonConvergence { iterations: u32, change_v: f64 },
@@ -37,6 +40,12 @@ impl Diagnostic {
                 ("kind", Value::String("floating_node".to_string())),
                 ("node_id", Value::String(node_id.clone())),
             ]),
+            Diagnostic::NoSource => obj(&[("kind", Value::String("no_source".to_string()))]),
+            Diagnostic::OpenPath { element_id } => obj(&[
+                ("kind", Value::String("open_path".to_string())),
+                ("element_id", Value::String(element_id.clone())),
+            ]),
+            Diagnostic::OpenLoop => obj(&[("kind", Value::String("open_loop".to_string()))]),
             Diagnostic::SingularMatrix => {
                 obj(&[("kind", Value::String("singular_matrix".to_string()))])
             }
@@ -324,6 +333,10 @@ pub(crate) fn is_source_kind(kind: &str) -> bool {
             | "sawtooth_source"
             | "pulse_source"
     )
+}
+
+fn is_driving_source(kind: &str) -> bool {
+    is_source_kind(kind) || kind == "current_source"
 }
 
 pub fn waveform_voltage(kind: &str, params: &HashMap<String, f64>, time_s: f64) -> f64 {
@@ -843,8 +856,89 @@ impl Circuit {
                 }
             }
         }
+
+        let conductors: Vec<(String, String, Vec<String>)> = self
+            .elements
+            .iter()
+            .filter(|element| element.kind != "wire" && element.kind != "ground")
+            .map(|element| (element.id.clone(), element.kind.clone(), element.nodes.clone()))
+            .collect();
+        if !conductors.is_empty() && !conductors.iter().any(|(_, kind, _)| is_driving_source(kind)) {
+            self.diagnostics.push(Diagnostic::NoSource);
+        }
+        for (id, _, nodes) in &conductors {
+            let mut terminals: Vec<&str> = Vec::new();
+            for node in nodes {
+                if !terminals.contains(&node.as_str()) {
+                    terminals.push(node.as_str());
+                }
+            }
+            if terminals.is_empty() {
+                self.diagnostics.push(Diagnostic::OpenPath { element_id: id.clone() });
+                continue;
+            }
+            if terminals.len() == 1 {
+                continue;
+            }
+            let mut adjacency: HashMap<&str, Vec<&str>> = HashMap::new();
+            for (other_id, _, other_nodes) in &conductors {
+                if other_id == id {
+                    continue;
+                }
+                let mut other_terminals: Vec<&str> = Vec::new();
+                for node in other_nodes {
+                    if !other_terminals.contains(&node.as_str()) {
+                        other_terminals.push(node.as_str());
+                    }
+                }
+                for (index, a) in other_terminals.iter().enumerate() {
+                    for b in other_terminals.iter().skip(index + 1) {
+                        adjacency.entry(a).or_default().push(b);
+                        adjacency.entry(b).or_default().push(a);
+                    }
+                }
+            }
+            let mut on_path = false;
+            for (index, start) in terminals.iter().enumerate() {
+                let mut visited: HashSet<&str> = HashSet::new();
+                let mut stack = vec![*start];
+                while let Some(node) = stack.pop() {
+                    if visited.insert(node) {
+                        if let Some(neighbors) = adjacency.get(node) {
+                            stack.extend(neighbors.iter().copied());
+                        }
+                    }
+                }
+                if terminals.iter().skip(index + 1).any(|node| visited.contains(node)) {
+                    on_path = true;
+                    break;
+                }
+            }
+            if !on_path {
+                self.diagnostics.push(Diagnostic::OpenPath { element_id: id.clone() });
+            }
+        }
+        if self.diagnostics.iter().any(|diagnostic| matches!(
+            diagnostic,
+            Diagnostic::NoGround { .. }
+                | Diagnostic::FloatingNode { .. }
+                | Diagnostic::NoSource
+                | Diagnostic::OpenPath { .. }
+        )) {
+            self.diagnostics.push(Diagnostic::OpenLoop);
+        }
     }
 
+    pub fn closed_loop(&self) -> bool {
+        !self.diagnostics.iter().any(|diagnostic| matches!(
+            diagnostic,
+            Diagnostic::NoGround { .. }
+                | Diagnostic::FloatingNode { .. }
+                | Diagnostic::NoSource
+                | Diagnostic::OpenPath { .. }
+                | Diagnostic::OpenLoop
+        ))
+    }
 
     pub fn reset(&mut self) {
         self.state = State::default();
@@ -1879,6 +1973,78 @@ mod tests {
             .diagnostics
             .iter()
             .any(|d| matches!(d, Diagnostic::SingularMatrix)));
+    }
+
+    #[test]
+    fn closed_loop_requires_a_source_ground_and_a_path_through_every_element() {
+        let circuit = divider();
+        assert!(circuit.closed_loop());
+        assert!(circuit.diagnostics.is_empty());
+
+        let mut no_source = Circuit::new();
+        no_source
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("r1", "resistor", &["gnd", "n1"]),
+                op_add("r2", "resistor", &["n1", "gnd"]),
+            ])
+            .unwrap();
+        assert!(!no_source.closed_loop());
+        assert!(no_source
+            .diagnostics
+            .iter()
+            .any(|d| matches!(d, Diagnostic::NoSource)));
+    }
+
+    #[test]
+    fn dead_end_element_breaks_the_closed_loop() {
+        let mut circuit = divider();
+        circuit
+            .apply_operations(vec![Operation::Connect {
+                id: "r2".to_string(),
+                nodes: vec!["n2".to_string(), "n3".to_string()],
+            }])
+            .unwrap();
+        assert!(!circuit.closed_loop());
+        assert!(circuit.diagnostics.iter().any(|d| matches!(
+            d,
+            Diagnostic::OpenPath { element_id } if element_id == "r2"
+        )));
+
+        let outcome = circuit.step(5e-6, 1);
+        assert!(!outcome.failed);
+        assert_eq!(circuit.measurement("r2", "current").unwrap(), 0.0);
+    }
+
+    #[test]
+    fn unused_pole_on_multi_terminal_device_is_not_an_open_loop() {
+        let mut circuit = divider();
+        circuit
+            .apply_operations(vec![
+                Operation::Remove { id: "r2".to_string() },
+                op_add("sw", "switch_spdt", &["n2", "gnd", "unused"]),
+            ])
+            .unwrap();
+        assert!(circuit.closed_loop(), "{:?}", circuit.diagnostics);
+    }
+
+    #[test]
+    fn reconnecting_a_dead_end_restores_the_closed_loop() {
+        let mut circuit = divider();
+        circuit
+            .apply_operations(vec![Operation::Connect {
+                id: "r2".to_string(),
+                nodes: vec!["n2".to_string(), "n3".to_string()],
+            }])
+            .unwrap();
+        assert!(!circuit.closed_loop());
+        circuit
+            .apply_operations(vec![Operation::Connect {
+                id: "r2".to_string(),
+                nodes: vec!["n2".to_string(), "gnd".to_string()],
+            }])
+            .unwrap();
+        assert!(circuit.closed_loop());
     }
 
     #[test]

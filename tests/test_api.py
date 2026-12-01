@@ -71,12 +71,11 @@ class EngineClientTests(unittest.TestCase):
         self.client.command("create", {"circuit_id": "api-step"})
         self.client.command("topology_edit", {
             "base_revision": 1,
-            "ops": [{
-                "op": "add",
-                "element_id": "r1",
-                "kind": "resistor",
-                "node_ids": ["n0", "n1"],
-            }],
+            "ops": [
+                {"op": "add", "element_id": "g", "kind": "ground", "node_ids": ["n0"]},
+                {"op": "add", "element_id": "v1", "kind": "voltage_source", "node_ids": ["n0", "n1"]},
+                {"op": "add", "element_id": "r1", "kind": "resistor", "node_ids": ["n1", "n0"]},
+            ],
         })
         self.client.command("subscribe", {
             "stream_id": "scope-1",
@@ -93,6 +92,46 @@ class EngineClientTests(unittest.TestCase):
         self.assertEqual(len(snapshot["measurements"]), 1)
         self.client.command("reset")
         self.assertEqual(self.client.command("snapshot")["simulation_time_s"], 0.0)
+
+    def test_open_loop_blocks_run_and_step_until_repaired(self):
+        client = self.client
+        client.command("create", {"circuit_id": "api-open-loop"})
+        client.command("topology_edit", {
+            "base_revision": 1,
+            "ops": [
+                {"op": "add", "element_id": "g", "kind": "ground", "node_ids": ["gnd"]},
+                {"op": "add", "element_id": "v", "kind": "voltage_source", "node_ids": ["gnd", "n1"]},
+                {"op": "add", "element_id": "r1", "kind": "resistor", "node_ids": ["n1", "n2"]},
+                {"op": "add", "element_id": "r2", "kind": "resistor", "node_ids": ["n2", "gnd"]},
+            ],
+        })
+        client.command("run")
+        self.assertTrue(client.command("snapshot")["closed_loop"])
+        client.command("topology_edit", {
+            "base_revision": client.command("snapshot")["revision"],
+            "ops": [{"op": "connect", "element_id": "r2", "node_ids": ["n2", "n3"]}],
+        })
+        snapshot = client.command("snapshot")
+        self.assertFalse(snapshot["closed_loop"])
+        self.assertEqual(snapshot["status"], "failed")
+        self.assertFalse(snapshot["running"])
+        self.assertIn("open_path", [d["kind"] for d in snapshot["diagnostics"]])
+        with self.assertRaises(EngineError) as refused_run:
+            client.command("run")
+        self.assertEqual(refused_run.exception.code, "open_loop")
+        with self.assertRaises(EngineError) as refused_step:
+            client.command("step", {"dt_s": 5e-6, "steps": 1})
+        self.assertEqual(refused_step.exception.code, "open_loop")
+
+        client.command("topology_edit", {
+            "base_revision": client.command("snapshot")["revision"],
+            "ops": [{"op": "connect", "element_id": "r2", "node_ids": ["n2", "gnd"]}],
+        })
+        snapshot = client.command("snapshot")
+        self.assertTrue(snapshot["closed_loop"])
+        self.assertEqual(snapshot["status"], "ready")
+        client.command("run")
+        self.assertTrue(client.command("snapshot")["running"])
 
     def test_acquisition_command_returns_each_accepted_step(self):
         self.client.command("create", {"circuit_id": "api-acquisition"})
@@ -416,6 +455,22 @@ class HttpApiTests(unittest.TestCase):
         cls.httpd.shutdown()
         cls.httpd.server_close()
         server.engine.stop()
+
+    def test_open_loop_error_maps_to_client_http_status(self):
+        http_json(self.base, "/api/command", {
+            "v": 1, "id": "ol-create", "cmd": "create", "args": {"circuit_id": "http-open-loop"},
+        })
+        http_json(self.base, "/api/command", {
+            "v": 1, "id": "ol-topology", "cmd": "topology_edit", "args": {
+                "base_revision": 1,
+                "ops": [{"op": "add", "element_id": "r", "kind": "resistor", "node_ids": ["n0", "n1"]}],
+            },
+        })
+        status, response = http_json(self.base, "/api/command", {
+            "v": 1, "id": "ol-run", "cmd": "run", "args": {},
+        })
+        self.assertEqual(status, 400)
+        self.assertEqual(response["error"]["code"], "open_loop")
 
     def test_acquisition_command_available_over_http(self):
         status, _ = http_json(self.base, "/api/command", {

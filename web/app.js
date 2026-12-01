@@ -109,7 +109,15 @@ function renderRows(target, rows, emptyText) {
   }
 }
 
-const openLoopKinds = new Set(["no_ground", "floating_node", "singular_matrix"]);
+const openLoopKinds = new Set([
+  "no_ground", "floating_node", "no_source", "open_path", "open_loop", "singular_matrix",
+]);
+
+function isOpenLoop(snapshot) {
+  if (snapshot.closed_loop === false) return true;
+  return (snapshot.status || "unknown") === "failed"
+    && (snapshot.diagnostics || []).some((item) => openLoopKinds.has(item.kind));
+}
 
 function diagnosticMessage(item) {
   switch (item.kind) {
@@ -117,6 +125,12 @@ function diagnosticMessage(item) {
       return `No ground reference on ${item.node_id} — add a ground element.`;
     case "floating_node":
       return `Floating node ${item.node_id} — a component is disconnected.`;
+    case "no_source":
+      return "No voltage or current source — add a source to drive the loop.";
+    case "open_path":
+      return `${item.element_id} is not part of a closed path — reconnect it.`;
+    case "open_loop":
+      return "Open loop — no closed current path from a source to ground.";
     case "singular_matrix":
       return "Open loop — no closed current path; the solver stopped.";
     case "invalid_value":
@@ -159,7 +173,7 @@ function updateSolverStatus(snapshot) {
   els.backendRevision.textContent = String(snapshot.revision ?? "—");
   const state = snapshot.status || "unknown";
   const diagnostics = snapshot.diagnostics || [];
-  const blocked = state === "failed" && diagnostics.some((item) => openLoopKinds.has(item.kind));
+  const blocked = isOpenLoop(snapshot);
   setRunBlocked(blocked, blocked ? "Circuit is not connected — check the loop or press Reset" : "");
   setBadge(
     els.backendSolver,
@@ -213,8 +227,7 @@ async function refreshBackendStatus() {
 
 transport.onSnapshot((snapshot) => {
   updateSolverStatus(snapshot);
-  const openLoop = (snapshot.status || "unknown") === "failed" && (snapshot.diagnostics || []).some((item) => openLoopKinds.has(item.kind));
-  if (openLoop && transport.pollTimer !== null) transport.setPolling(false);
+  if (isOpenLoop(snapshot) && transport.pollTimer !== null) transport.setPolling(false);
   els.circuit.textContent = snapshot.circuit_id;
   els.revision.textContent = String(snapshot.revision);
   els.sequence.textContent = String(snapshot.sequence);

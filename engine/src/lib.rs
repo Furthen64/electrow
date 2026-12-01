@@ -262,7 +262,7 @@ impl Engine {
     }
 
     fn refresh_status(&mut self) {
-        self.status = if self.last_step_failed {
+        self.status = if self.last_step_failed || !self.circuit.closed_loop() {
             "failed"
         } else if self.running {
             "running"
@@ -270,6 +270,39 @@ impl Engine {
             "ready"
         }
         .to_string();
+    }
+
+    fn open_loop_message(&self) -> String {
+        let mut reasons = Vec::new();
+        for diagnostic in &self.circuit.diagnostics {
+            match diagnostic {
+                solver::Diagnostic::NoGround { node_id } => {
+                    reasons.push(format!("no ground reference at {node_id}"))
+                }
+                solver::Diagnostic::FloatingNode { node_id } => {
+                    reasons.push(format!("floating node {node_id}"))
+                }
+                solver::Diagnostic::NoSource => reasons.push("no voltage or current source".to_string()),
+                solver::Diagnostic::OpenPath { element_id } => {
+                    reasons.push(format!("{element_id} is not in a closed path"))
+                }
+                _ => {}
+            }
+        }
+        if reasons.is_empty() {
+            "circuit is not connected".to_string()
+        } else {
+            format!("open loop: {}", reasons.join("; "))
+        }
+    }
+
+    fn open_loop_error(&mut self, id: &str) -> Value {
+        let message = self.open_loop_message();
+        self.running = false;
+        self.last_step_failed = false;
+        self.refresh_status();
+        self.bump_sequence();
+        fail(id, "open_loop", message)
     }
 
     fn check_base(&self, args: &Value, required: bool) -> Result<(), (&'static str, String)> {
@@ -534,6 +567,9 @@ impl Engine {
 
     fn dc(&mut self, id: &str, args: &Value) -> Value {
         let _ = args;
+        if !self.circuit.closed_loop() {
+            return self.open_loop_error(id);
+        }
         self.running = false;
         let outcome = self.circuit.solve_dc();
         let (converged, iterations, max_change) = match outcome {
@@ -709,6 +745,11 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
         for element_id in geometry_removals {
             self.layout.remove(&element_id);
         }
+        if !self.circuit.closed_loop() {
+            self.running = false;
+        }
+        self.last_step_failed = false;
+        self.refresh_status();
         self.revision += 1;
         self.invalidate_acquisition();
         self.bump_sequence();
@@ -753,6 +794,7 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
                 return fail(id, "bad_request", format!("{diagnostic:?}"));
             }
         }
+        self.refresh_status();
         self.revision += 1;
         self.bump_sequence();
         ok(id, self.ack(id))
@@ -819,6 +861,9 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
         if let Err((code, message)) = self.check_base(args, false) {
             return fail(id, code, message);
         }
+        if running && !self.circuit.closed_loop() {
+            return self.open_loop_error(id);
+        }
         self.running = running;
         self.refresh_status();
         self.bump_sequence();
@@ -826,6 +871,9 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
     }
 
     fn step(&mut self, id: &str, args: &Value) -> Value {
+        if !self.circuit.closed_loop() {
+            return self.open_loop_error(id);
+        }
         let dt = args.get("dt_s").and_then(Value::as_f64).unwrap_or(0.0);
         if !dt.is_finite() || dt <= 0.0 || dt > MAX_STEP_SECONDS {
             return fail(id, "bad_request", "dt_s must be in (0, 1]");
@@ -1014,6 +1062,7 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
     }
 
     fn snapshot(&self) -> Value {
+        let closed_loop = self.circuit.closed_loop();
         let nodes = Value::Array(
             self.circuit
                 .node_voltages()
@@ -1054,6 +1103,11 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
                         None => (0.0, false),
                     },
                 };
+                let (value, available) = if closed_loop {
+                    (value, available)
+                } else {
+                    (0.0, false)
+                };
                 let mut fields = vec![
                     ("id", text(signal.id.clone())),
                     ("element_id", text(signal.element_id.clone())),
@@ -1088,6 +1142,7 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
             ),
             ("running", Value::Bool(self.running)),
             ("status", text(self.status.clone())),
+            ("closed_loop", Value::Bool(closed_loop)),
             ("nodes", nodes),
             ("measurements", Value::Array(measurements)),
             (
@@ -1213,59 +1268,116 @@ mod tests {
     fn status_recovers_after_successful_step() {
         let mut engine = Engine::new();
         engine.handle(&request("c1", "create", &[]));
-        let initial = Value::Array(vec![
-            obj(&[
-                ("op", text("add")),
-                ("element_id", text("g")),
-                ("kind", text("ground")),
-                ("node_ids", Value::Array(vec![text("gnd")])),
-            ]),
-            obj(&[
-                ("op", text("add")),
-                ("element_id", text("r")),
-                ("kind", text("resistor")),
-                ("node_ids", Value::Array(vec![text("n1"), text("n2")])),
-            ]),
-        ]);
         engine.handle(&request(
             "c2",
             "topology_edit",
-            &[("base_revision", num(1.0)), ("ops", initial)],
+            &[("base_revision", num(1.0)), ("ops", dc_circuit_ops())],
         ));
+        parameter_edit(&mut engine, "c3", "v1", "voltage_v", 5.0);
         engine.handle(&request(
-            "c3",
+            "c4",
+            "topology_edit",
+            &[("base_revision", num(3.0)), ("ops", Value::Array(vec![obj(&[
+                ("op", text("add")),
+                ("element_id", text("d1")),
+                ("kind", text("diode")),
+                ("node_ids", Value::Array(vec![text("n2"), text("gnd")])),
+            ])]))],
+        ));
+        engine.circuit.settings.max_iterations = 1;
+        engine.handle(&request(
+            "c5",
             "step",
             &[("dt_s", num(5e-6)), ("steps", num(1.0))],
         ));
         let snapshot = engine
-            .handle(&request("c4", "snapshot", &[]))
+            .handle(&request("c6", "snapshot", &[]))
             .get("result")
             .unwrap()
             .clone();
         assert_eq!(snapshot.get("status"), Some(&text("failed")));
 
-        let wire = Value::Array(vec![obj(&[
-            ("op", text("add")),
-            ("element_id", text("w")),
-            ("kind", text("wire")),
-            ("node_ids", Value::Array(vec![text("n1"), text("gnd")])),
-        ])]);
+        engine.circuit.settings.max_iterations = 100;
         engine.handle(&request(
-            "c5",
-            "topology_edit",
-            &[("base_revision", num(2.0)), ("ops", wire)],
-        ));
-        engine.handle(&request(
-            "c6",
+            "c7",
             "step",
             &[("dt_s", num(5e-6)), ("steps", num(1.0))],
         ));
         let snapshot = engine
-            .handle(&request("c7", "snapshot", &[]))
+            .handle(&request("c8", "snapshot", &[]))
             .get("result")
             .unwrap()
             .clone();
         assert_eq!(snapshot.get("status"), Some(&text("ready")));
+        assert_eq!(snapshot.get("closed_loop"), Some(&Value::Bool(true)));
+    }
+
+    #[test]
+    fn open_loop_blocks_run_and_step_until_the_circuit_is_repaired() {
+        let mut engine = Engine::new();
+        engine.handle(&request("c1", "create", &[]));
+        engine.handle(&request(
+            "c2",
+            "topology_edit",
+            &[("base_revision", num(1.0)), ("ops", dc_circuit_ops())],
+        ));
+        parameter_edit(&mut engine, "c3", "v1", "voltage_v", 10.0);
+        parameter_edit(&mut engine, "c4", "r1", "resistance_ohm", 1000.0);
+        parameter_edit(&mut engine, "c5", "r2", "resistance_ohm", 1000.0);
+        assert!(is_ok(&engine.handle(&request("c6", "run", &[]))));
+
+        let break_op = Value::Array(vec![obj(&[
+            ("op", text("connect")),
+            ("element_id", text("r2")),
+            ("node_ids", Value::Array(vec![text("n2"), text("n3")])),
+        ])]);
+        engine.handle(&request(
+            "c7",
+            "topology_edit",
+            &[("base_revision", num(engine.revision() as f64)), ("ops", break_op)],
+        ));
+        let snapshot = engine
+            .handle(&request("c8", "snapshot", &[]))
+            .get("result")
+            .unwrap()
+            .clone();
+        assert_eq!(snapshot.get("status"), Some(&text("failed")));
+        assert_eq!(snapshot.get("closed_loop"), Some(&Value::Bool(false)));
+        assert_eq!(snapshot.get("running"), Some(&Value::Bool(false)));
+        assert!(snapshot
+            .get("diagnostics")
+            .and_then(Value::as_array)
+            .unwrap()
+            .iter()
+            .any(|d| d.get("kind") == Some(&text("open_path"))));
+
+        let run = engine.handle(&request("c9", "run", &[]));
+        assert!(!is_ok(&run));
+        assert_eq!(run.get("error").and_then(|e| e.get("code")), Some(&text("open_loop")));
+        let step = engine.handle(&request("c10", "step", &[
+            ("dt_s", num(5e-6)),
+            ("steps", num(1.0)),
+        ]));
+        assert_eq!(step.get("error").and_then(|e| e.get("code")), Some(&text("open_loop")));
+
+        let repair_op = Value::Array(vec![obj(&[
+            ("op", text("connect")),
+            ("element_id", text("r2")),
+            ("node_ids", Value::Array(vec![text("n2"), text("gnd")])),
+        ])]);
+        engine.handle(&request(
+            "c11",
+            "topology_edit",
+            &[("base_revision", num(engine.revision() as f64)), ("ops", repair_op)],
+        ));
+        let snapshot = engine
+            .handle(&request("c12", "snapshot", &[]))
+            .get("result")
+            .unwrap()
+            .clone();
+        assert_eq!(snapshot.get("status"), Some(&text("ready")));
+        assert_eq!(snapshot.get("closed_loop"), Some(&Value::Bool(true)));
+        assert!(is_ok(&engine.handle(&request("c13", "run", &[]))));
     }
 
     #[test]
