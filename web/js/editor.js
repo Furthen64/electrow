@@ -198,11 +198,8 @@ export class Editor {
         this.setTool("select");
         this.hideContextMenu();
       } else if (event.code === "Space") {
-        this.view.setPanMode(true); event.preventDefault();
+        this.setTool("select"); event.preventDefault();
       }
-    });
-    window.addEventListener("keyup", (event) => {
-      if (event.code === "Space") this.view.setPanMode(false);
     });
   }
 

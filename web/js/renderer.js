@@ -23,7 +23,6 @@ export class SchematicView {
     this.postPreview = null;
     this.phase = 0;
     this.lastFrame = 0;
-    this.panMode = false;
     this.dragMode = "element";
     this.dpr = 1;
     this.lastClickTime = 0;
@@ -71,11 +70,6 @@ export class SchematicView {
     this.canvas.style.cursor = tool.startsWith("wire") ? "crosshair" : tool === "pan" ? "grab" : "default";
   }
 
-  setPanMode(enabled) {
-    this.panMode = enabled;
-    this.canvas.style.cursor = enabled ? "grab" : this.tool === "wire" ? "crosshair" : "default";
-  }
-
   resize() {
     const rect = this.canvas.getBoundingClientRect();
     this.dpr = window.devicePixelRatio || 1;
@@ -94,14 +88,14 @@ export class SchematicView {
   onDown(event) {
     this.canvas.setPointerCapture(event.pointerId);
     const now = performance.now();
-    if (now - this.lastClickTime < 300 && !this.tool.startsWith("wire") && !this.panMode) {
+    if (now - this.lastClickTime < 300 && !this.tool.startsWith("wire")) {
       const world = this.toWorld(event.clientX, event.clientY);
       const hit = this.findHit(world);
       this.callbacks.onDoubleClick?.(hit ? hit.id : null);
     }
     this.lastClickTime = now;
     const world = this.toWorld(event.clientX, event.clientY);
-    if (event.button === 1 || event.button === 2 || this.tool === "pan" || this.panMode) {
+    if (event.button === 1 || event.button === 2 || this.tool === "pan") {
       this.pointer = { mode: "pan", x: event.clientX, y: event.clientY, camera: { ...this.camera } };
       return;
     }
@@ -116,7 +110,7 @@ export class SchematicView {
       }
       return;
     }
-    if (this.tool === "select" && !this.placement && !this.panMode && event.button === 0) {
+    if (this.tool === "select" && !this.placement && event.button === 0) {
       const post = this.findPostHit(world);
       if (post) {
         this.anchor = post.elementId;
@@ -339,9 +333,12 @@ export class SchematicView {
     }
 
     const voltages = new Map((this.snapshot?.nodes || []).map((node) => [node.id, node.voltage_v]));
-    const currents = new Map(
-      (this.snapshot?.measurements || []).map((measurement) => [measurement.id, measurement.value])
-    );
+    const currents =
+      this.snapshot?.status === "failed"
+        ? new Map()
+        : new Map(
+            (this.snapshot?.measurements || []).map((measurement) => [measurement.id, measurement.value])
+          );
 
     for (const element of this.document.elements) {
       const preview = this.preview?.ids?.includes(element.id) ? this.preview : null;

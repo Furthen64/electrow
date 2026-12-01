@@ -65,7 +65,7 @@ def circuit_path(name):
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         message = format % args
-        noisy = ("POST /api/command", "GET /api/snapshot", "GET /api/logs")
+        noisy = ("POST /api/command", "GET /api/snapshot", "GET /api/logs", "GET /api/health")
         if not any(item in message for item in noisy):
             debug_log("info", message.strip())
         super().log_message(format, *args)

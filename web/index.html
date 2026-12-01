@@ -147,7 +147,7 @@
         </div>
         <div id="palette" class="palette"></div>
         <canvas id="schematic" class="schematic-canvas" tabindex="0"></canvas>
-        <p id="editor-status" class="hint">Pick a component, click the canvas to place it. Drag to move, scroll to zoom, space-drag to pan.</p>
+        <p id="editor-status" class="hint">Pick a component, click the canvas to place it. Drag to move, scroll to zoom, press Space for Select.</p>
       </section>
 
       <section class="panel panel-wide" id="properties-panel">
@@ -195,6 +195,29 @@
           <button id="btn-reset">Reset</button>
         </div>
         <p class="hint">Run drives the solver every 16 ms; this panel refreshes every 50 ms while running.</p>
+      </section>
+
+      <section class="panel" id="backend-status-panel">
+        <h2>Backend status</h2>
+        <p class="hint">Live health of the HTTP server, Rust worker and solver. Refreshes every 2 seconds.</p>
+        <div class="button-row">
+          <span id="backend-health" class="badge badge-muted">checking…</span>
+          <button type="button" id="btn-refresh-status">Refresh status</button>
+        </div>
+        <div class="stat-grid">
+          <div><span class="label">Backend</span><span id="backend-state" class="value">—</span></div>
+          <div><span class="label">Worker</span><span id="backend-worker" class="value">—</span></div>
+          <div><span class="label">Engine</span><span id="backend-engine" class="value">—</span></div>
+          <div><span class="label">Protocol</span><span id="backend-protocol" class="value">—</span></div>
+          <div><span class="label">Circuit</span><span id="backend-circuit" class="value">—</span></div>
+          <div><span class="label">Revision</span><span id="backend-revision" class="value">—</span></div>
+          <div><span class="label">Solver</span><span id="backend-solver" class="badge badge-muted">—</span></div>
+          <div><span class="label">Last check</span><span id="backend-checked" class="value">—</span></div>
+        </div>
+        <h3>Solver diagnostics</h3>
+        <ul id="backend-diagnostics" class="diagnostics"><li class="muted empty">No diagnostics.</li></ul>
+        <h3>Recent backend log</h3>
+        <ul id="backend-logs" class="diagnostics"><li class="muted empty">No log entries.</li></ul>
       </section>
 
       <section class="panel">

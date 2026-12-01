@@ -343,6 +343,9 @@ td.muted { text-align: left; }
 .diagnostics { list-style: none; padding: 0; margin: 0; font-size: 0.85rem; }
 .diagnostics li { padding: 0.35rem 0.5rem; border-left: 3px solid var(--warn); background: var(--panel-2); margin-bottom: 0.3rem; }
 .diagnostics li.empty { border-left-color: var(--panel-border); color: var(--muted); }
+.diagnostics li.level-error { border-left-color: var(--bad); }
+.diagnostics li.level-info { border-left-color: var(--accent); }
+.value.truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .toolbar { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; margin: 0.6rem 0; }
 .toolbar-divider { width: 1px; height: 1.4rem; background: var(--panel-border); margin: 0 0.3rem; }

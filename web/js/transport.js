@@ -60,6 +60,7 @@ export class Transport {
       return { ok: false, error: { code: "transport", message: String(error) } };
     }
     if (typeof result.revision === "number") this.revision = result.revision;
+    if (cmd === "create") this.sequence = -1;
     if (result.type === "snapshot") {
       if (result.sequence <= this.sequence) return { ok: true, stale: true, result };
       this.sequence = result.sequence;
@@ -73,6 +74,16 @@ export class Transport {
   async health() {
     try {
       const response = await fetch("/api/health");
+      const data = await response.json();
+      return { ok: response.ok, data };
+    } catch (error) {
+      return { ok: false, error: String(error) };
+    }
+  }
+
+  async logs() {
+    try {
+      const response = await fetch("/api/logs");
       const data = await response.json();
       return { ok: response.ok, data };
     } catch (error) {

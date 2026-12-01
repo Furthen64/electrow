@@ -54,6 +54,17 @@ const els = {
   nodes: document.getElementById("nodes-body"),
   diagnostics: document.getElementById("diagnostics-list"),
   exportOutput: document.getElementById("export-output"),
+  backendHealth: document.getElementById("backend-health"),
+  backendState: document.getElementById("backend-state"),
+  backendWorker: document.getElementById("backend-worker"),
+  backendEngine: document.getElementById("backend-engine"),
+  backendProtocol: document.getElementById("backend-protocol"),
+  backendCircuit: document.getElementById("backend-circuit"),
+  backendRevision: document.getElementById("backend-revision"),
+  backendSolver: document.getElementById("backend-solver"),
+  backendChecked: document.getElementById("backend-checked"),
+  backendDiagnostics: document.getElementById("backend-diagnostics"),
+  backendLogs: document.getElementById("backend-logs"),
 };
 
 function setBadge(element, text, kind) {
@@ -84,7 +95,103 @@ function renderRows(target, rows, emptyText) {
   }
 }
 
+const openLoopKinds = new Set(["no_ground", "floating_node", "singular_matrix"]);
+
+function diagnosticMessage(item) {
+  switch (item.kind) {
+    case "no_ground":
+      return `No ground reference on ${item.node_id} — add a ground element.`;
+    case "floating_node":
+      return `Floating node ${item.node_id} — a component is disconnected.`;
+    case "singular_matrix":
+      return "Open loop — no closed current path; the solver stopped.";
+    case "invalid_value":
+      return `Invalid ${item.parameter} on ${item.element_id}.`;
+    case "non_convergence":
+      return item.change_v === undefined
+        ? "Solver did not converge."
+        : `Solver did not converge (ΔV ${Number(item.change_v).toPrecision(3)}).`;
+    default:
+      return String(item.kind);
+  }
+}
+
+function renderInfoList(target, entries, emptyText) {
+  target.replaceChildren();
+  if (!entries.length) {
+    const li = document.createElement("li");
+    li.className = "muted empty";
+    li.textContent = emptyText;
+    target.append(li);
+    return;
+  }
+  for (const entry of entries) {
+    const li = document.createElement("li");
+    if (entry.kind) li.className = `level-${entry.kind}`;
+    if (entry.title) li.title = entry.title;
+    li.textContent = entry.text;
+    target.append(li);
+  }
+}
+
+function updateSolverStatus(snapshot) {
+  els.backendCircuit.textContent = snapshot.circuit_id || "—";
+  els.backendRevision.textContent = String(snapshot.revision ?? "—");
+  const state = snapshot.status || "unknown";
+  const diagnostics = snapshot.diagnostics || [];
+  const blocked = state === "failed" && diagnostics.some((item) => openLoopKinds.has(item.kind));
+  setBadge(
+    els.backendSolver,
+    blocked ? "failed · open loop" : state,
+    state === "failed" ? "bad" : state === "running" ? "good" : "muted"
+  );
+  renderInfoList(
+    els.backendDiagnostics,
+    diagnostics.map((item) => ({
+      text: diagnosticMessage(item),
+      kind: openLoopKinds.has(item.kind) ? "error" : "",
+    })),
+    "Healthy — no solver diagnostics."
+  );
+}
+
+let statusRefreshPending = false;
+async function refreshBackendStatus() {
+  if (statusRefreshPending) return;
+  statusRefreshPending = true;
+  try {
+    const [healthResult, logsResult] = await Promise.all([transport.health(), transport.logs()]);
+    const data = healthResult.data || {};
+    const healthy = healthResult.ok && data.status === "ok";
+    const error = data.error || healthResult.error;
+    els.backendState.textContent = healthy ? "online" : "offline";
+    els.backendWorker.textContent = healthy ? "responding" : "unavailable";
+    els.backendEngine.textContent =
+      healthy && data.engine_version ? `v${data.engine_version}` : "unknown";
+    els.backendProtocol.textContent =
+      healthy && data.protocol !== undefined ? String(data.protocol) : "—";
+    els.backendChecked.textContent = new Date().toLocaleTimeString();
+    setBadge(els.backendHealth, healthy ? "backend online" : "backend offline", healthy ? "good" : "bad");
+    setBadge(els.status, healthy ? "connected" : "disconnected", healthy ? "good" : "bad");
+    els.engineInfo.textContent = healthy && data.engine_version ? `engine ${data.engine_version}` : "engine: unknown";
+    els.backendHealth.title = healthy ? "" : `${error?.code || "error"}: ${error?.message || "backend unreachable"}`;
+    const entries = logsResult.ok ? logsResult.data?.entries || [] : [];
+    renderInfoList(
+      els.backendLogs,
+      entries.slice(-8).reverse().map((entry) => ({
+        text: `${String(entry.ts || "").slice(11, 19)} ${entry.level} ${entry.message}`,
+        kind: entry.level === "error" || entry.level === "warn" ? entry.level : "info",
+        title: `${entry.ts || ""} ${entry.level}: ${entry.message}`,
+      })),
+      "No log entries yet."
+    );
+  } finally {
+    statusRefreshPending = false;
+  }
+}
+
 transport.onSnapshot((snapshot) => {
+  updateSolverStatus(snapshot);
   els.circuit.textContent = snapshot.circuit_id;
   els.revision.textContent = String(snapshot.revision);
   els.sequence.textContent = String(snapshot.sequence);
@@ -133,7 +240,9 @@ transport.onSnapshot((snapshot) => {
 
 transport.onSessionLost = async () => {
   setBadge(els.status, "session restarted", "bad");
+  setBadge(els.backendHealth, "session restarted", "bad");
   await editor.newCircuit();
+  await refreshBackendStatus();
 };
 
 transport.onStateChange = ({ polling }) => {
@@ -229,7 +338,7 @@ function bindMenus() {
     "step": () => document.getElementById("btn-step").click(),
     "reset": () => document.getElementById("btn-reset").click(),
     "snapshot": () => document.getElementById("btn-snapshot").click(),
-    "shortcuts": () => editor.status("Shortcuts: Ctrl+N/O/S, Ctrl+Z/Y, Delete, Esc, Space-drag to pan"),
+    "shortcuts": () => editor.status("Shortcuts: Ctrl+N/O/S, Ctrl+Z/Y, Delete, Esc, Space = Select"),
     "admin": () => { window.location.href = "/admin"; },
     "about": () => editor.status("Electrow — local circuit simulator backed by the Rust engine"),
   };
@@ -496,21 +605,13 @@ document.getElementById("file-list").addEventListener("change", (event) => {
 });
 
 // Clicking the connection badge re-checks backend health.
-document.getElementById("status")?.addEventListener("click", () => health());
-
-async function health() {
-  const result = await transport.health();
-  if (result.ok) {
-    setBadge(els.status, "connected", "good");
-    els.engineInfo.textContent = result.data.engine_version ? `engine ${result.data.engine_version}` : "engine: unknown";
-  } else {
-    setBadge(els.status, "disconnected", "bad");
-  }
-}
+document.getElementById("status")?.addEventListener("click", () => refreshBackendStatus());
+bind("btn-refresh-status", () => refreshBackendStatus());
 
 document.getElementById("btn-refresh-files").click();
 bindMenus();
-newCircuit().then(() => health());
+newCircuit().then(() => refreshBackendStatus());
+setInterval(refreshBackendStatus, 2000);
 window.__electrow = { editor, documentModel, transport, view, scope };
 
 bindThemeSelector();

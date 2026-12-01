@@ -169,6 +169,22 @@ async function main() {
   const adminEntries = await evaluate(`fetch('/api/logs').then(response => response.json()).then(data => data.entries.length)`);
   results.push(report("admin page and log endpoint respond", adminPage && adminEntries > 0, `${adminEntries} log entries`));
 
+  const backendPanel = await evaluate(`({
+    present: Boolean(document.getElementById('backend-status-panel')),
+    health: document.getElementById('backend-health').textContent,
+    engine: document.getElementById('backend-engine').textContent,
+    protocol: document.getElementById('backend-protocol').textContent,
+    solver: document.getElementById('backend-solver').textContent,
+    logs: document.querySelectorAll('#backend-logs li').length
+  })`);
+  results.push(report(
+    "backend status panel reports health, engine and solver",
+    backendPanel.present && backendPanel.health.includes("online") &&
+      backendPanel.engine.startsWith("v") && backendPanel.protocol === "1" &&
+      backendPanel.solver !== "—" && backendPanel.logs > 0,
+    JSON.stringify(backendPanel)
+  ));
+
   await evaluate("document.querySelector('#menu-circuits [data-menu-action=demo]').click()");
   await wait(700);
   const divider = await evaluate(`({
@@ -597,6 +613,44 @@ async function main() {
     return { count: wires.length, shared: wires.length === 2 && wires[0].nodes[1] === wires[1].nodes[0] };
   })()`);
   results.push(report("orthogonal routed wire", routedCount.count === 2 && routedCount.shared, JSON.stringify(routedCount)));
+
+  const spaceSelect = await evaluate(`(() => {
+    document.getElementById('tool-wire').click();
+    const before = document.getElementById('tool-wire').classList.contains('active');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true }));
+    return {
+      before,
+      select: document.getElementById('tool-select').classList.contains('active'),
+      wire: document.getElementById('tool-wire').classList.contains('active'),
+      panMode: Boolean(window.__electrow.view.panMode),
+      status: document.getElementById('editor-status').textContent
+    };
+  })()`);
+  results.push(report(
+    "spacebar activates the Select tool",
+    spaceSelect.before && spaceSelect.select && !spaceSelect.wire &&
+      !spaceSelect.panMode && spaceSelect.status.includes("Select:"),
+    JSON.stringify(spaceSelect)
+  ));
+
+  const openLoop = await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    await e.newCircuit();
+    e.document.add("ground", 100, 100, 100, 100);
+    e.document.add("resistor", 200, 100, 300, 100);
+    await e.sync();
+    await window.__electrow.transport.send("step", { dt_s: 0.000005, steps: 1 });
+    await window.__electrow.transport.send("snapshot", {}, { silent: true });
+    return {
+      solver: document.getElementById('backend-solver').textContent,
+      diagnostics: document.getElementById('backend-diagnostics').textContent
+    };
+  })()`);
+  results.push(report(
+    "status panel flags a disconnected circuit as an open loop",
+    openLoop.solver.includes("open loop") && openLoop.diagnostics.includes("Open loop"),
+    JSON.stringify(openLoop)
+  ));
 
   results.push(report("no page exceptions", pageErrors.length === 0, pageErrors.slice(0, 2).join("; ").slice(0, 300)));
 
