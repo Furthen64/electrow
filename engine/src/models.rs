@@ -356,25 +356,47 @@ static CURRENT_SOURCE_PARAMS: &[ParamSpec] = &[ParamSpec {
         unit: "A",
 }];
 
-static CAPACITOR_PARAMS: &[ParamSpec] = &[ParamSpec {
-    key: "capacitance_f",
-    default: 1e-6,
-    positive: true,
-    binary: false,
-    description: "Capacitance (F)",
+static CAPACITOR_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "capacitance_f",
+        default: 1e-6,
+        positive: true,
+        binary: false,
+        description: "Capacitance (F)",
         label: "Capacitance",
         unit: "F",
-}];
+    },
+    ParamSpec {
+        key: "initial_voltage_v",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Initial capacitor voltage (V) applied on reset and load",
+        label: "Initial voltage",
+        unit: "V",
+    },
+];
 
-static INDUCTOR_PARAMS: &[ParamSpec] = &[ParamSpec {
-    key: "inductance_h",
-    default: 1e-3,
-    positive: true,
-    binary: false,
-    description: "Inductance (H)",
+static INDUCTOR_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "inductance_h",
+        default: 1e-3,
+        positive: true,
+        binary: false,
+        description: "Inductance (H)",
         label: "Inductance",
         unit: "H",
-}];
+    },
+    ParamSpec {
+        key: "initial_current_a",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Initial inductor current (A) applied on reset and load",
+        label: "Initial current",
+        unit: "A",
+    },
+];
 
 static VACTROL_PARAMS: &[ParamSpec] = &[
     ParamSpec {

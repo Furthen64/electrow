@@ -6,7 +6,7 @@ Electrow has ideal RLC and a two-terminal switch with a closed flag and on-resis
 
 ## Work
 
-- [ ] Add explicit capacitor initial voltage and inductor initial current, with defined reset behavior and import semantics for saved state versus configured initial conditions. Add capacitor ESR and a polarized-capacitor variant. Evaluate inductor saturation and integration-mode options as separate changes.
+- [x] Add explicit capacitor initial voltage and inductor initial current, with defined reset behavior and import semantics for saved state versus configured initial conditions (configured values only; saved transient state is not imported). (Still open in this slice: capacitor ESR and polarized variant, inductor saturation/integration-mode options.)
 - [ ] Add a three-terminal potentiometer with a wiper control and a reusable live parameter slider. Add pushbutton, SPDT and DPDT, then make-before-break and cross switches. Define release behavior on pointer cancel and keyboard focus changes.
 - [ ] Add coupled inductors and transformers with explicit polarity and turns ratio. Follow with tapped/custom windings and transmission lines after the basic model passes transient checks.
 - [ ] Add relay coil/contact pairs and a standard relay. Follow with delayed relays, fuses, thermistors, photoresistors, crystals, memristors, spark gaps and gyrators as separately verified slices. Review existing provenance findings before selecting donor code.

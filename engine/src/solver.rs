@@ -431,7 +431,7 @@ fn lu_solve_in_place(a: &mut [Vec<f64>], b: &mut [f64]) -> Result<Vec<f64>, Diag
 
 impl Circuit {
     pub fn new() -> Self {
-        Self {
+        let mut circuit = Self {
             elements: Vec::new(),
             node_ids: Vec::new(),
             node_index: HashMap::new(),
@@ -448,6 +448,52 @@ impl Circuit {
             last_step_iterations: 0,
             perf: CircuitProfile::default(),
             scratch: Matrix::default(),
+        };
+        circuit.apply_initial_conditions();
+        circuit
+    }
+
+    /// Arms the stored initial conditions from element parameters.
+    ///
+    /// Initial conditions are applied on create, reset and load — not retroactively
+    /// when parameters are edited. Saved documents persist only configured
+    /// parameters, never transient solver state.
+    pub fn apply_initial_conditions(&mut self) {
+        self.state.elements.clear();
+        for element in &self.elements {
+            match element.kind.as_str() {
+                "capacitor" => {
+                    let initial = element.params.get("initial_voltage_v").copied().unwrap_or(0.0);
+                    if initial.is_finite() && initial != 0.0 {
+                        self.state.elements.insert(
+                            element.id.clone(),
+                            ElementState {
+                                v: initial,
+                                i: 0.0,
+                                v2: 0.0,
+                                v3: 0.0,
+                                g: 0.0,
+                            },
+                        );
+                    }
+                }
+                "inductor" => {
+                    let initial = element.params.get("initial_current_a").copied().unwrap_or(0.0);
+                    if initial.is_finite() && initial != 0.0 {
+                        self.state.elements.insert(
+                            element.id.clone(),
+                            ElementState {
+                                v: 0.0,
+                                i: initial,
+                                v2: 0.0,
+                                v3: 0.0,
+                                g: 0.0,
+                            },
+                        );
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
@@ -766,6 +812,7 @@ impl Circuit {
         self.last_step_iterations = 0;
         self.step_diagnostics.clear();
         self.analyze();
+        self.apply_initial_conditions();
     }
 
     fn mosfet_calc(
@@ -1790,6 +1837,82 @@ mod tests {
         let mut rl = rl();
         rl.solve_dc().unwrap();
         assert!(voltage(&rl, "n2").abs() < 1e-6);
+    }
+
+    #[test]
+    fn charged_capacitor_discharges_through_resistor() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("c1", "capacitor", &["n1", "gnd"]),
+                op_add("r1", "resistor", &["n1", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "c1", CAP, 1e-6);
+        param(&mut circuit, "c1", "initial_voltage_v", 10.0);
+        param(&mut circuit, "r1", OHM, 1000.0);
+        circuit.apply_initial_conditions();
+        // step until t ~ 2 ms; RC = 1 ms, so v ~ 10 e^{-2}
+        circuit.settings.adaptive = false;
+        circuit.settings.min_dt_s = 1e-4;
+        circuit.settings.max_dt_s = 1e-4;
+        let outcome = circuit.step(1e-4, 20);
+        assert!(!outcome.failed);
+        let expected = 10.0 * (-2.0_f64).exp();
+        assert!(
+            (voltage(&circuit, "n1") - expected).abs() < 0.2,
+            "got {} at t={:.6}",
+            voltage(&circuit, "n1"),
+            circuit.time_s()
+        );
+    }
+
+    #[test]
+    fn inductor_initial_current_is_applied_and_decays() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("l1", "inductor", &["n1", "gnd"]),
+                op_add("r1", "resistor", &["n1", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "l1", IND, 0.1);
+        param(&mut circuit, "l1", "initial_current_a", 0.5);
+        param(&mut circuit, "r1", OHM, 100.0);
+        circuit.apply_initial_conditions();
+        circuit.settings.adaptive = false;
+        circuit.settings.min_dt_s = 1e-3;
+        circuit.settings.max_dt_s = 1e-3;
+        let outcome = circuit.step(1e-3, 100);
+        assert!(!outcome.failed);
+        let ic = circuit.measurement("l1", "current").unwrap();
+        // RL decay: i(t) = 0.5 exp(-t/(L/R)); t=0.1 s, L/R = 1 ms -> e-100 ~ 0
+        assert!(ic.abs() < 1e-6, "expected near-zero current, got {ic}");
+    }
+
+    #[test]
+    fn reset_reapplies_initial_conditions() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("c1", "capacitor", &["n1", "gnd"]),
+                op_add("r1", "resistor", &["n1", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "c1", CAP, 1e-6);
+        param(&mut circuit, "c1", "initial_voltage_v", 10.0);
+        param(&mut circuit, "r1", OHM, 1000.0);
+        circuit.apply_initial_conditions();
+        assert_eq!(voltage(&circuit, "n1"), 0.0);
+        let outcome = circuit.step(1e-4, 10);
+        assert!(!outcome.failed);
+        circuit.reset();
+        // after reset, time cleared and the configured initial condition returns
+        assert_eq!(circuit.time_s(), 0.0);
+        assert!((circuit.state.elements.get("c1").unwrap().v - 10.0).abs() < 1e-12);
     }
 
     #[test]

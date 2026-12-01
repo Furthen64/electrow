@@ -386,6 +386,7 @@ impl Engine {
                 }
             }
         }
+        self.circuit.apply_initial_conditions();
 
         let options = document.options.clone();
         self.apply_document_options(&options);
