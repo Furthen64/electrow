@@ -111,12 +111,15 @@ Full schema, including per-command argument validation and examples, is in [inte
 | `reset` | optional `base_revision` | `ack` |
 | `run` / `pause` | optional `base_revision` | `ack` |
 | `step` | `dt_s` in (0, 1], optional `steps` in [1, 10000] | `ack` |
-| `subscribe` | `stream_id`, `signals[]` (`id`, `element_id`, `quantity`, `unit`, optional `node_id`/`reference_node_id`) | `ack` |
+| `subscribe` | `stream_id`, `signals[]` (`id`, `element_id`, `quantity`, `unit`, optional `node_id`/`reference_node_id`); at most 64 total across streams | `ack` |
 | `unsubscribe` | `stream_id` | `ack` |
+| `acquire` | optional `epoch`, `cursor`, `limit` (1–128) | `acquisition` page |
 | `snapshot` | — | `snapshot` object |
 | `shutdown` | — | `ack`, then worker exits |
 
 Measurement quantities are `voltage` and `current` for an element, `node_voltage` for `node_id` relative to the ground reference, `differential_voltage` for `node_id - reference_node_id`, and signed `power` for element voltage × current. Two-terminal voltage and current follow the element's first-to-second node order; transistor voltage and current use collector-to-emitter or drain-to-source conventions. Positive power is absorbed and negative power is delivered. Snapshot measurements include an `available` boolean; unavailable readings keep `value: 0` so clients do not mistake them for a measured zero.
+
+Acquisition records every accepted solver step with its simulated timestamp and the subscribed signal values. The engine retains the newest 4096 samples. Clients page forward with `epoch` and `cursor`, up to 128 samples per request; the stream is append-only within an epoch. If older samples have been overwritten, the response sets `gap` and marks the first returned sample with `gap_before`. An epoch change clears the client history: create, load, reset, topology edits, and subscription changes start a new epoch; parameter edits preserve it. Unavailable per-sample values are `null`. The browser draws min/max envelopes when many samples land in the same horizontal pixel, keeping narrow peaks visible without connecting across gaps. Snapshot polling remains in place for status, diagnostics, nodes, and measurements.
 
 Error codes: `unsupported_version`, `bad_request`, `unknown_command`, `stale_revision`, `unknown_element`, `unknown_stream`, `bad_document`, `invalid_document`, `no_document`, `session_lost`, `host_not_allowed`, `not_found`, `invalid_request_size`, `bad_file`, `file_error`, `engine_unavailable`, `internal_error`.
 

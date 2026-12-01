@@ -12,6 +12,7 @@ export class Scope {
     this.capacity = capacity;
     this.signals = new Map();
     this.suppressed = new Set();
+    this.gapCount = 0;
     this.paletteIndex = 0;
     this.windowSeconds = 0.01;
     this.frozen = false;
@@ -49,8 +50,10 @@ export class Scope {
       color: COLORS[this.paletteIndex % COLORS.length],
       times: new Float64Array(this.capacity),
       values: new Float64Array(this.capacity),
+      breaks: new Uint8Array(this.capacity),
       head: 0,
       count: 0,
+      pendingBreak: false,
     });
     this.paletteIndex += 1;
     return true;
@@ -107,17 +110,45 @@ export class Scope {
     for (const [id, value] of Object.entries(values)) {
       const signal = this.signals.get(id);
       if (!signal || !Number.isFinite(value)) continue;
-      signal.times[signal.head] = time;
-      signal.values[signal.head] = value;
-      signal.head = (signal.head + 1) % this.capacity;
-      signal.count = Math.min(signal.count + 1, this.capacity);
+      this.storeSample(signal, time, value, false);
     }
   }
 
+  addAcquisition(page) {
+    if (page.reset) this.clear();
+    if (page.gap) {
+      this.gapCount += 1;
+      for (const signal of this.signals.values()) signal.pendingBreak = true;
+    }
+    if (this.frozen) {
+      this.draw();
+      return;
+    }
+    for (const sample of page.samples || []) {
+      for (const signal of this.signals.values()) {
+        const value = sample.values?.[signal.id];
+        this.storeSample(signal, sample.time_s, value, Boolean(sample.gap_before));
+      }
+    }
+    this.draw();
+  }
+
+  storeSample(signal, time, value, gapBefore) {
+    const available = Number.isFinite(value);
+    signal.times[signal.head] = time;
+    signal.values[signal.head] = available ? value : Number.NaN;
+    signal.breaks[signal.head] = gapBefore || signal.pendingBreak || !available ? 1 : 0;
+    signal.pendingBreak = !available;
+    signal.head = (signal.head + 1) % this.capacity;
+    signal.count = Math.min(signal.count + 1, this.capacity);
+  }
+
   clear() {
+    this.gapCount = 0;
     for (const signal of this.signals.values()) {
       signal.head = 0;
       signal.count = 0;
+      signal.pendingBreak = false;
     }
   }
 
@@ -139,7 +170,7 @@ export class Scope {
     const result = [];
     for (let i = 0; i < signal.count; i += 1) {
       const index = (start + i) % this.capacity;
-      result.push([signal.times[index], signal.values[index]]);
+      result.push([signal.times[index], signal.values[index], signal.breaks[index] === 1]);
     }
     return result;
   }
@@ -148,6 +179,7 @@ export class Scope {
     const lines = ["time_s,id,value,unit"];
     for (const signal of this.signals.values()) {
       for (const [time, value] of this.samples(signal)) {
+        if (!Number.isFinite(value)) continue;
         lines.push(`${time},${signal.id},${value},${signal.unit}`);
       }
     }
@@ -165,6 +197,7 @@ export class Scope {
       let best = null;
       let difference = Infinity;
       for (const sample of this.samples(signal)) {
+        if (!Number.isFinite(sample[1])) continue;
         const delta = Math.abs(sample[0] - time);
         if (delta < difference) {
           difference = delta;
@@ -194,7 +227,7 @@ export class Scope {
     for (const signal of this.signals.values()) {
       const samples = this.samples(signal);
       plotted.set(signal.id, samples);
-      const unit = signal.unit === "A" ? "A" : "V";
+      const unit = signal.unit || "V";
       if (!groups.has(unit)) groups.set(unit, { min: Infinity, max: -Infinity });
       const group = groups.get(unit);
       for (const [time, value] of samples) {
@@ -220,7 +253,7 @@ export class Scope {
     const start = Math.max(0, latest - this.windowSeconds);
     const x = (time) => left + ((time - start) / Math.max(1e-12, latest - start)) * (right - left);
     const y = (value, unit) => {
-      const group = groups.get(unit === "A" ? "A" : "V");
+      const group = groups.get(unit || "V");
       return bottom - ((value - group.min) / (group.max - group.min)) * (bottom - top);
     };
 
@@ -242,31 +275,59 @@ export class Scope {
     ctx.fillStyle = readVar("--muted", "#7f8fa4");
     ctx.font = "10px ui-monospace, monospace";
     for (const [unit, group] of groups) {
-      const current = unit === "A";
-      ctx.textAlign = current ? "left" : "right";
-      const axis = current ? right + 4 : left - 5;
-      ctx.fillText(group.max.toPrecision(3), axis, top + 8);
-      ctx.fillText(group.min.toPrecision(3), axis, bottom - 2);
+      const axis = unit === "A" ? right + 4 : unit === "W" ? right - 34 : left - 5;
+      ctx.textAlign = unit === "A" ? "left" : "right";
+      ctx.fillText(`${group.max.toPrecision(3)} ${unit}`, axis, top + 8);
+      ctx.fillText(`${group.min.toPrecision(3)} ${unit}`, axis, bottom - 2);
     }
     ctx.textAlign = "center";
     ctx.fillText(`${(start * 1000).toFixed(2)} ms`, left + 20, bottom + 15);
     ctx.fillText(`${(latest * 1000).toFixed(2)} ms`, right - 20, bottom + 15);
+    if (this.gapCount) {
+      ctx.fillStyle = "#ff9b72";
+      ctx.textAlign = "right";
+      ctx.fillText(`data gap ×${this.gapCount}`, right - 6, top + 14);
+    }
 
     let legend = 0;
     for (const signal of this.signals.values()) {
       ctx.beginPath();
-      let started = false;
-      for (const [time, value] of plotted.get(signal.id)) {
-        if (time < start) continue;
-        const px = x(time);
-        const py = y(value * signal.scale, signal.unit);
-        if (!started) {
-          ctx.moveTo(px, py);
-          started = true;
-        } else {
-          ctx.lineTo(px, py);
+      let segment = [];
+      const drawSegment = () => {
+        if (!segment.length) return;
+        const buckets = new Map();
+        for (const [time, value] of segment) {
+          const px = Math.floor(x(time));
+          const scaled = value * signal.scale;
+          const bucket = buckets.get(px) || { min: Infinity, max: -Infinity };
+          bucket.min = Math.min(bucket.min, scaled);
+          bucket.max = Math.max(bucket.max, scaled);
+          buckets.set(px, bucket);
         }
+        let first = true;
+        for (const [px, bucket] of buckets) {
+          const low = y(bucket.min, signal.unit);
+          const high = y(bucket.max, signal.unit);
+          if (first) {
+            ctx.moveTo(px, low);
+            first = false;
+          } else {
+            ctx.lineTo(px, low);
+          }
+          ctx.lineTo(px, high);
+        }
+        segment = [];
+      };
+      for (const [time, value, breakBefore] of plotted.get(signal.id)) {
+        if (time < start) continue;
+        if (!Number.isFinite(value)) {
+          drawSegment();
+          continue;
+        }
+        if (breakBefore) drawSegment();
+        segment.push([time, value]);
       }
+      drawSegment();
       ctx.strokeStyle = signal.color;
       ctx.lineWidth = 1.8;
       ctx.stroke();

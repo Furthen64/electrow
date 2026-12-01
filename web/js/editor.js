@@ -101,6 +101,10 @@ export class Editor {
     view.callbacks.onContextMenu = (clientX, clientY, world, hit) => this.showContextMenu(clientX, clientY, world, hit);
 
     this.transport.onSnapshot((snapshot) => this.onSnapshot(snapshot));
+    this.transport.onAcquisition((page) => {
+      this.scope.addAcquisition(page);
+      this.onScopeChange();
+    });
     this.bindControls();
     this.bindKeys();
     this.setTool("select");
@@ -519,12 +523,6 @@ export class Editor {
 
   onSnapshot(snapshot) {
     this.view.setSnapshot(snapshot);
-    const values = {};
-    for (const measurement of snapshot.measurements || []) {
-      if (measurement.available === false) continue;
-      values[measurement.id] = measurement.value;
-    }
-    this.scope.addSample(snapshot.simulation_time_s, values);
     this.scope.draw();
   }
 

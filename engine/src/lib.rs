@@ -8,12 +8,21 @@ pub mod solver;
 
 use json::Value;
 use solver::{Circuit, Operation};
+use std::collections::VecDeque;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const ENGINE_VERSION: &str = "0.2.0";
 pub const MAX_STEP_SECONDS: f64 = 1.0;
 pub const MAX_STEPS: u64 = 10_000;
 pub const MAX_SUBSCRIBED_SIGNALS: usize = 64;
+pub const ACQUISITION_CAPACITY: usize = 4096;
+pub const MAX_ACQUISITION_BATCH: usize = 128;
+
+struct AcquisitionSample {
+    cursor: u64,
+    time_s: f64,
+    values: Vec<(String, Option<f64>)>,
+}
 
 #[derive(Clone)]
 pub struct Signal {
@@ -40,6 +49,9 @@ pub struct Engine {
     last_step_failed: bool,
     circuit: Circuit,
     subscriptions: Vec<Subscription>,
+    acquisition: VecDeque<AcquisitionSample>,
+    acquisition_epoch: u64,
+    acquisition_cursor: u64,
     loaded_dump: Option<String>,
     loaded_document: Option<circuit_doc::CircuitDocument>,
     layout: std::collections::HashMap<String, circuit_doc::Geometry>,
@@ -88,6 +100,45 @@ fn fail(id: &str, code: &str, message: impl Into<String>) -> Value {
 }
 
 impl Engine {
+    fn invalidate_acquisition(&mut self) {
+        self.acquisition.clear();
+        self.acquisition_epoch = self.acquisition_epoch.wrapping_add(1);
+    }
+
+    fn push_acquisition_sample(&mut self, time_s: f64, values: Vec<(String, Option<f64>)>) {
+        self.acquisition_cursor = self.acquisition_cursor.wrapping_add(1);
+        self.acquisition.push_back(AcquisitionSample {
+            cursor: self.acquisition_cursor,
+            time_s,
+            values,
+        });
+        if self.acquisition.len() > ACQUISITION_CAPACITY {
+            self.acquisition.pop_front();
+        }
+    }
+
+    fn sample_values(circuit: &Circuit, subscriptions: &[Subscription]) -> Vec<(String, Option<f64>)> {
+        subscriptions
+            .iter()
+            .flat_map(|subscription| subscription.signals.iter())
+            .map(|signal| {
+                let value = match signal.quantity.as_str() {
+                    "node_voltage" => signal.node_id.as_deref().and_then(|node| circuit.node_voltage(node)),
+                    "differential_voltage" => match (
+                        signal.node_id.as_deref(),
+                        signal.reference_node_id.as_deref(),
+                    ) {
+                        (Some(a), Some(b)) => circuit.differential_voltage(a, b),
+                        _ => None,
+                    },
+                    "power" => circuit.element_power(&signal.element_id),
+                    _ => circuit.measurement(&signal.element_id, &signal.quantity),
+                };
+                (signal.id.clone(), value)
+            })
+            .collect()
+    }
+
     pub fn new() -> Self {
         Self {
             circuit_id: String::new(),
@@ -98,6 +149,9 @@ impl Engine {
             last_step_failed: false,
             circuit: Circuit::new(),
             subscriptions: Vec::new(),
+            acquisition: VecDeque::new(),
+            acquisition_epoch: 0,
+            acquisition_cursor: 0,
             loaded_dump: None,
             loaded_document: None,
             layout: std::collections::HashMap::new(),
@@ -162,6 +216,7 @@ impl Engine {
                             text("versioned-edits-v1"),
                             text("replaceable-snapshots-v1"),
                             text("bounded-subscriptions-v1"),
+                            text("bounded-acquisition-v1"),
                             text("dense-mna-solver-v1"),
                         ]),
                     ),
@@ -177,6 +232,7 @@ impl Engine {
             "run" => self.set_running(&id, args, true),
             "pause" => self.set_running(&id, args, false),
             "step" => self.step(&id, args),
+            "acquire" => self.acquire(&id, args),
             "subscribe" => self.subscribe(&id, args),
             "unsubscribe" => self.unsubscribe(&id, args),
             "snapshot" => ok(&id, self.snapshot()),
@@ -237,6 +293,7 @@ impl Engine {
         self.last_step_failed = false;
         self.refresh_status();
         self.subscriptions.clear();
+        self.invalidate_acquisition();
         self.loaded_dump = None;
         self.loaded_document = None;
         self.layout.clear();
@@ -308,10 +365,12 @@ impl Engine {
             })
             .collect();
         self.circuit_id = document.circuit_id.clone();
+        self.subscriptions.clear();
         self.running = false;
         self.last_step_failed = false;
         self.refresh_status();
         self.revision += 1;
+        self.invalidate_acquisition();
         self.bump_sequence();
         ok(id, self.ack_with_document(id, unsupported, warnings))
     }
@@ -516,6 +575,7 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
             self.layout.remove(&element_id);
         }
         self.revision += 1;
+        self.invalidate_acquisition();
         self.bump_sequence();
         ok(id, self.ack(id))
     }
@@ -568,6 +628,7 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
             return fail(id, code, message);
         }
         self.circuit.reset();
+        self.invalidate_acquisition();
         self.running = false;
         self.last_step_failed = false;
         self.refresh_status();
@@ -600,7 +661,16 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
         if steps < 1 || steps > MAX_STEPS {
             return fail(id, "bad_request", "steps must be in [1, 10000]");
         }
-        let outcome = self.circuit.step(dt, steps);
+        let subscriptions = self.subscriptions.clone();
+        let mut captured = Vec::new();
+        let outcome = self.circuit.step_with_samples(dt, steps, |circuit| {
+            if !subscriptions.is_empty() {
+                captured.push((circuit.time_s(), Self::sample_values(circuit, &subscriptions)));
+            }
+        });
+        for (time_s, values) in captured {
+            self.push_acquisition_sample(time_s, values);
+        }
         self.last_step_failed = outcome.failed;
         self.refresh_status();
         self.bump_sequence();
@@ -655,11 +725,21 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
                 reference_node_id,
             });
         }
+        let retained_signal_count: usize = self
+            .subscriptions
+            .iter()
+            .filter(|subscription| subscription.stream_id != stream_id)
+            .map(|subscription| subscription.signals.len())
+            .sum();
+        if retained_signal_count + parsed.len() > MAX_SUBSCRIBED_SIGNALS {
+            return fail(id, "bad_request", "subscriptions may contain at most 64 signals total");
+        }
         self.subscriptions.retain(|s| s.stream_id != stream_id);
         self.subscriptions.push(Subscription {
             stream_id: stream_id.to_string(),
             signals: parsed,
         });
+        self.invalidate_acquisition();
         self.bump_sequence();
         ok(id, self.ack(id))
     }
@@ -671,8 +751,87 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
         if self.subscriptions.len() == before {
             return fail(id, "unknown_stream", "stream not found");
         }
+        self.invalidate_acquisition();
         self.bump_sequence();
         ok(id, self.ack(id))
+    }
+
+    fn acquire(&self, id: &str, args: &Value) -> Value {
+        let requested_cursor = match args.get("cursor") {
+            None => 0,
+            Some(value) => match value.as_u64() {
+                Some(cursor) => cursor,
+                None => return fail(id, "bad_request", "cursor must be a non-negative integer"),
+            },
+        };
+        let requested_epoch = match args.get("epoch") {
+            None => None,
+            Some(value) => match value.as_u64() {
+                Some(epoch) => Some(epoch),
+                None => return fail(id, "bad_request", "epoch must be a non-negative integer"),
+            },
+        };
+        let limit = match args.get("limit") {
+            None => MAX_ACQUISITION_BATCH,
+            Some(value) => match value.as_u64() {
+                Some(limit) if (1..=MAX_ACQUISITION_BATCH as u64).contains(&limit) => limit as usize,
+                _ => return fail(id, "bad_request", "limit must be in [1, 128]"),
+            },
+        };
+        let reset = requested_epoch.is_some_and(|epoch| epoch != self.acquisition_epoch);
+        let oldest_cursor = self
+            .acquisition
+            .front()
+            .map(|sample| sample.cursor)
+            .unwrap_or(self.acquisition_cursor.saturating_add(1));
+        let mut cursor = requested_cursor.min(self.acquisition_cursor);
+        let gap = !reset && cursor.saturating_add(1) < oldest_cursor;
+        if reset || gap {
+            cursor = oldest_cursor.saturating_sub(1);
+        }
+        let selected: Vec<&AcquisitionSample> = self
+            .acquisition
+            .iter()
+            .filter(|sample| sample.cursor > cursor)
+            .take(limit)
+            .collect();
+        let samples = Value::Array(
+            selected
+                .iter()
+                .enumerate()
+                .map(|(index, sample)| {
+                    let values = Value::Object(
+                        sample
+                            .values
+                            .iter()
+                            .map(|(signal_id, value)| {
+                                (signal_id.clone(), value.map(Value::Number).unwrap_or(Value::Null))
+                            })
+                            .collect(),
+                    );
+                    obj(&[
+                        ("cursor", num(sample.cursor as f64)),
+                        ("time_s", num(sample.time_s)),
+                        ("gap_before", Value::Bool(gap && index == 0)),
+                        ("values", values),
+                    ])
+                })
+                .collect(),
+        );
+        let next_cursor = selected.last().map(|sample| sample.cursor).unwrap_or(cursor);
+        ok(
+            id,
+            obj(&[
+                ("type", text("acquisition")),
+                ("epoch", num(self.acquisition_epoch as f64)),
+                ("reset", Value::Bool(reset)),
+                ("gap", Value::Bool(gap)),
+                ("oldest_cursor", num(oldest_cursor as f64)),
+                ("latest_cursor", num(self.acquisition_cursor as f64)),
+                ("next_cursor", num(next_cursor as f64)),
+                ("samples", samples),
+            ]),
+        )
     }
 
     fn snapshot(&self) -> Value {
@@ -1114,6 +1273,73 @@ mod tests {
         let missing = find("missing");
         assert_eq!(missing.get("available"), Some(&Value::Bool(false)));
         assert_eq!(missing.get("value"), Some(&num(0.0)));
+    }
+
+    #[test]
+    fn acquisition_is_bounded_timestamped_and_epoch_scoped() {
+        let mut engine = Engine::new();
+        engine.handle(&request("a1", "create", &[]));
+        let ops = Value::Array(vec![
+            obj(&[("op", text("add")), ("element_id", text("g")), ("kind", text("ground")), ("node_ids", Value::Array(vec![text("gnd")]))]),
+            obj(&[("op", text("add")), ("element_id", text("v")), ("kind", text("voltage_source")), ("node_ids", Value::Array(vec![text("gnd"), text("n1")]))]),
+            obj(&[("op", text("add")), ("element_id", text("r")), ("kind", text("resistor")), ("node_ids", Value::Array(vec![text("n1"), text("gnd")]))]),
+        ]);
+        engine.handle(&request("a2", "topology_edit", &[("base_revision", num(1.0)), ("ops", ops)]));
+        engine.handle(&request("a3", "parameter_edit", &[("base_revision", num(2.0)), ("element_id", text("v")), ("params", obj(&[("voltage_v", num(5.0))]))]));
+        engine.handle(&request("a4", "parameter_edit", &[("base_revision", num(3.0)), ("element_id", text("r")), ("params", obj(&[("resistance_ohm", num(1000.0))]))]));
+        engine.handle(&request("a5", "subscribe", &[
+            ("stream_id", text("scope")),
+            ("signals", Value::Array(vec![
+                obj(&[("id", text("v:r")), ("element_id", text("r")), ("quantity", text("voltage")), ("unit", text("V"))]),
+                obj(&[("id", text("missing")), ("element_id", text("")), ("quantity", text("node_voltage")), ("unit", text("V")), ("node_id", text("absent"))]),
+            ])),
+        ]));
+        engine.handle(&request("a6", "step", &[("dt_s", num(1e-6)), ("steps", num(3.0))]));
+        let epoch = engine.acquisition_epoch;
+        let first = engine.handle(&request("a7", "acquire", &[("cursor", num(0.0)), ("epoch", num(epoch as f64))]));
+        let result = first.get("result").unwrap();
+        let samples = result.get("samples").and_then(Value::as_array).unwrap();
+        assert_eq!(samples.len(), 3);
+        assert_eq!(samples[0].get("gap_before"), Some(&Value::Bool(false)));
+        assert!(samples[0].get("time_s").and_then(Value::as_f64).unwrap() < samples[1].get("time_s").and_then(Value::as_f64).unwrap());
+        assert_eq!(samples[0].get("values").and_then(|values| values.get("v:r")), Some(&num(-5.0)));
+        assert_eq!(samples[0].get("values").and_then(|values| values.get("missing")), Some(&Value::Null));
+        let cursor = result.get("next_cursor").and_then(Value::as_f64).unwrap();
+        engine.handle(&request("a8", "step", &[("dt_s", num(1e-6)), ("steps", num((ACQUISITION_CAPACITY + 1) as f64))]));
+        assert_eq!(engine.acquisition.len(), ACQUISITION_CAPACITY);
+        let overrun = engine.handle(&request("a9", "acquire", &[("cursor", num(cursor)), ("epoch", num(epoch as f64)), ("limit", num(1.0))]));
+        let overrun = overrun.get("result").unwrap();
+        assert_eq!(overrun.get("gap"), Some(&Value::Bool(true)));
+        assert_eq!(overrun.get("samples").and_then(Value::as_array).unwrap()[0].get("gap_before"), Some(&Value::Bool(true)));
+        engine.handle(&request("a10", "reset", &[]));
+        let after_reset = engine.handle(&request("a11", "acquire", &[("cursor", num(overrun.get("next_cursor").and_then(Value::as_f64).unwrap())), ("epoch", num(epoch as f64))]));
+        let after_reset = after_reset.get("result").unwrap();
+        assert_eq!(after_reset.get("reset"), Some(&Value::Bool(true)));
+        assert_eq!(after_reset.get("samples").and_then(Value::as_array).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn subscriptions_bound_total_acquisition_channels() {
+        let mut engine = Engine::new();
+        engine.handle(&request("s1", "create", &[]));
+        engine.handle(&request("s2", "topology_edit", &[
+            ("base_revision", num(1.0)),
+            ("ops", Value::Array(vec![obj(&[("op", text("add")), ("element_id", text("r")), ("kind", text("resistor")), ("node_ids", Value::Array(vec![text("n1"), text("n2")]))])])),
+        ]));
+        let signals = Value::Array((0..MAX_SUBSCRIBED_SIGNALS).map(|index| obj(&[
+            ("id", text(format!("v{index}"))),
+            ("element_id", text("r")),
+            ("quantity", text("voltage")),
+            ("unit", text("V")),
+        ])).collect());
+        let first = engine.handle(&request("s3", "subscribe", &[("stream_id", text("first")), ("signals", signals)]));
+        assert!(is_ok(&first));
+        let overflow = engine.handle(&request("s4", "subscribe", &[
+            ("stream_id", text("second")),
+            ("signals", Value::Array(vec![obj(&[("id", text("extra")), ("element_id", text("r")), ("quantity", text("voltage")), ("unit", text("V"))])])),
+        ]));
+        assert!(!is_ok(&overflow));
+        assert_eq!(overflow.get("error").and_then(|error| error.get("code")), Some(&text("bad_request")));
     }
 
     #[test]

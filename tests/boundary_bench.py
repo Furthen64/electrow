@@ -44,9 +44,29 @@ def main():
     client = EngineClient()
     try:
         client.command("create", {"circuit_id": "bench"})
+        client.command("topology_edit", {
+            "base_revision": 1,
+            "ops": [
+                {"op": "add", "element_id": "g", "kind": "ground", "node_ids": ["gnd"]},
+                {"op": "add", "element_id": "v", "kind": "voltage_source", "node_ids": ["gnd", "n1"]},
+                {"op": "add", "element_id": "r", "kind": "resistor", "node_ids": ["n1", "gnd"]},
+            ],
+        })
+        client.command("parameter_edit", {"base_revision": 2, "element_id": "v", "params": {"voltage_v": 5}})
+        client.command("parameter_edit", {"base_revision": 3, "element_id": "r", "params": {"resistance_ohm": 1000}})
+        client.command("subscribe", {
+            "stream_id": "bench-scope",
+            "signals": [
+                {"id": "v:r", "element_id": "r", "quantity": "voltage", "unit": "V"},
+                {"id": "i:r", "element_id": "r", "quantity": "current", "unit": "A"},
+            ],
+        })
+        client.command("step", {"dt_s": 5e-6, "steps": 1000})
+        epoch = client.command("acquire", {"cursor": 0})["epoch"]
         for cmd, args, count in [
             ("snapshot", {}, 500),
             ("step", {"dt_s": 5e-6, "steps": 1}, 200),
+            ("acquire", {"cursor": 0, "epoch": epoch, "limit": 128}, 200),
         ]:
             result = measure(client, cmd, args, count)
             print(

@@ -2,7 +2,7 @@
 
 ## Current behavior
 
-The engine supplies element voltage and current subscriptions and snapshot node voltages. The schematic subscribes automatically to up to 60 readings and registers those IDs with a single browser scope. The Measurements form separately subscribes under the ID `signal`, which is displayed in the measurements table but never registered as a scope trace. The canvas uses a fixed 10 ms time window, a shared Y scale and one point per received snapshot. Scopes have no add/remove channel API, no pause or cursor, no CSV export, no trigger and no statistics. Samples taken between the Python driver's 16 ms ticks and the browser's 50 ms snapshot polls are discarded, so a pulse shorter than the polling interval cannot be captured.
+The engine supplies element, node and differential measurements to subscriptions and snapshots. The schematic and Measurements form register channels with a single browser scope. The scope has a bounded, cursor-paged acquisition stream of accepted solver steps and plots min/max envelopes when samples outnumber horizontal pixels. It supports per-channel scales, freeze, cursor and CSV export. Triggers and signal statistics remain future work in 14.5.
 
 ## Sub-tasks
 
@@ -58,10 +58,10 @@ Capture accepted solver steps so the scope sees samples that the browser polling
 
 Work:
 
-- [ ] Add a bounded, timestamped sample buffer filled from accepted steps, with min/max envelopes and explicit gap markers.
-- [ ] Define a new acquisition command or stream through the Rust engine, Python client, HTTP layer and browser transport; respect the single-in-flight request rule and the request/response size caps. Decide whether the stream is replaceable or append-only and document it.
-- [ ] Define reset, topology-edit and new-circuit behavior for the buffer and for stale subscriptions.
-- [ ] Consume the stream without disturbing snapshot-driven panels; measure round-trip size with `tests/boundary_bench.py`.
+- [x] Add a bounded, timestamped sample buffer filled from accepted steps, with min/max envelopes and explicit gap markers.
+- [x] Define a new acquisition command or stream through the Rust engine, Python client, HTTP layer and browser transport; respect the single-in-flight request rule and the request/response size caps. Decide whether the stream is replaceable or append-only and document it.
+- [x] Define reset, topology-edit and new-circuit behavior for the buffer and for stale subscriptions.
+- [x] Consume the stream without disturbing snapshot-driven panels; measure round-trip size with `tests/boundary_bench.py`.
 
 Acceptance checks:
 

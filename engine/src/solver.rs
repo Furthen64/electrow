@@ -1271,6 +1271,13 @@ impl Circuit {
     }
 
     pub fn step(&mut self, requested_dt: f64, steps: u64) -> StepOutcome {
+        self.step_with_samples(requested_dt, steps, |_| {})
+    }
+
+    pub fn step_with_samples<F>(&mut self, requested_dt: f64, steps: u64, mut on_accepted: F) -> StepOutcome
+    where
+        F: FnMut(&Self),
+    {
         let mut outcome = StepOutcome::default();
         self.step_diagnostics.clear();
         if !requested_dt.is_finite() || requested_dt <= 0.0 {
@@ -1307,6 +1314,7 @@ impl Circuit {
                         outcome.steps_done += 1;
                         outcome.advanced_s += dt;
                         self.current_dt = dt;
+                        on_accepted(self);
                         break;
                     }
                     Err(diagnostic) => {

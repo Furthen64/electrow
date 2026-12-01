@@ -94,6 +94,36 @@ class EngineClientTests(unittest.TestCase):
         self.client.command("reset")
         self.assertEqual(self.client.command("snapshot")["simulation_time_s"], 0.0)
 
+    def test_acquisition_command_returns_each_accepted_step(self):
+        self.client.command("create", {"circuit_id": "api-acquisition"})
+        self.client.command("topology_edit", {
+            "base_revision": 1,
+            "ops": [
+                {"op": "add", "element_id": "g", "kind": "ground", "node_ids": ["gnd"]},
+                {"op": "add", "element_id": "v", "kind": "voltage_source", "node_ids": ["gnd", "n1"]},
+                {"op": "add", "element_id": "r", "kind": "resistor", "node_ids": ["n1", "gnd"]},
+            ],
+        })
+        self.client.command("parameter_edit", {"base_revision": 2, "element_id": "v", "params": {"voltage_v": 5}})
+        self.client.command("parameter_edit", {"base_revision": 3, "element_id": "r", "params": {"resistance_ohm": 1000}})
+        self.client.command("subscribe", {
+            "stream_id": "scope",
+            "signals": [{"id": "vout", "element_id": "r", "quantity": "voltage", "unit": "V"}],
+        })
+        self.client.command("step", {"dt_s": 5e-6, "steps": 7})
+        first = self.client.command("acquire", {"cursor": 0, "epoch": 0, "limit": 3})
+        self.assertEqual(len(first["samples"]), 3)
+        self.assertEqual(first["samples"][0]["cursor"], 1)
+        self.assertEqual(first["samples"][0]["values"]["vout"], -5)
+        self.assertEqual(first["samples"][0]["gap_before"], False)
+        second = self.client.command("acquire", {"cursor": first["next_cursor"], "epoch": first["epoch"]})
+        self.assertEqual(len(second["samples"]), 4)
+        self.assertGreater(second["samples"][0]["time_s"], first["samples"][-1]["time_s"])
+        self.client.command("reset")
+        reset = self.client.command("acquire", {"cursor": second["next_cursor"], "epoch": second["epoch"]})
+        self.assertTrue(reset["reset"])
+        self.assertEqual(reset["samples"], [])
+
     def test_node_differential_power_and_unavailable_signals(self):
         self.client.command("create", {"circuit_id": "api-measurements"})
         self.client.command("topology_edit", {
@@ -329,6 +359,49 @@ class HttpApiTests(unittest.TestCase):
         cls.httpd.shutdown()
         cls.httpd.server_close()
         server.engine.stop()
+
+    def test_acquisition_command_available_over_http(self):
+        status, _ = http_json(self.base, "/api/command", {
+            "v": 1, "id": "acq-create", "cmd": "create", "args": {"circuit_id": "http-acquisition"},
+        })
+        self.assertEqual(status, 200)
+        status, _ = http_json(self.base, "/api/command", {
+            "v": 1, "id": "acq-topology", "cmd": "topology_edit", "args": {
+                "base_revision": 1,
+                "ops": [
+                    {"op": "add", "element_id": "g", "kind": "ground", "node_ids": ["gnd"]},
+                    {"op": "add", "element_id": "v", "kind": "voltage_source", "node_ids": ["gnd", "n1"]},
+                    {"op": "add", "element_id": "r", "kind": "resistor", "node_ids": ["n1", "gnd"]},
+                ],
+            },
+        })
+        self.assertEqual(status, 200)
+        for revision, element, params in (
+            (2, "v", {"voltage_v": 5}),
+            (3, "r", {"resistance_ohm": 1000}),
+        ):
+            status, _ = http_json(self.base, "/api/command", {
+                "v": 1, "id": f"acq-param-{revision}", "cmd": "parameter_edit", "args": {
+                    "base_revision": revision, "element_id": element, "params": params,
+                },
+            })
+            self.assertEqual(status, 200)
+        status, _ = http_json(self.base, "/api/command", {
+            "v": 1, "id": "acq-subscribe", "cmd": "subscribe", "args": {
+                "stream_id": "http-scope",
+                "signals": [{"id": "vout", "element_id": "r", "quantity": "voltage", "unit": "V"}],
+            },
+        })
+        self.assertEqual(status, 200)
+        http_json(self.base, "/api/command", {
+            "v": 1, "id": "acq-step", "cmd": "step", "args": {"dt_s": 5e-6, "steps": 4},
+        })
+        status, response = http_json(self.base, "/api/command", {
+            "v": 1, "id": "acq-page", "cmd": "acquire", "args": {"cursor": 0, "epoch": 0},
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(len(response["result"]["samples"]), 4)
+        self.assertEqual(response["result"]["samples"][0]["values"]["vout"], -5)
 
     def test_health_snapshot_and_command(self):
         status, health = http_json(self.base, "/api/health")
