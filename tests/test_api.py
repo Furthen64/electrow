@@ -94,6 +94,52 @@ class EngineClientTests(unittest.TestCase):
         self.client.command("reset")
         self.assertEqual(self.client.command("snapshot")["simulation_time_s"], 0.0)
 
+    def test_node_differential_power_and_unavailable_signals(self):
+        self.client.command("create", {"circuit_id": "api-measurements"})
+        self.client.command("topology_edit", {
+            "base_revision": 1,
+            "ops": [
+                {"op": "add", "element_id": "g", "kind": "ground", "node_ids": ["gnd"]},
+                {"op": "add", "element_id": "v", "kind": "voltage_source", "node_ids": ["gnd", "n1"]},
+                {"op": "add", "element_id": "r", "kind": "resistor", "node_ids": ["n1", "gnd"]},
+            ],
+        })
+        self.client.command("parameter_edit", {
+            "base_revision": 2,
+            "element_id": "v",
+            "params": {"voltage_v": 10},
+        })
+        self.client.command("parameter_edit", {
+            "base_revision": 3,
+            "element_id": "r",
+            "params": {"resistance_ohm": 1000},
+        })
+        self.client.command("step", {"dt_s": 5e-6, "steps": 1})
+        self.client.command("subscribe", {
+            "stream_id": "quantities",
+            "signals": [
+                {"id": "node", "element_id": "", "quantity": "node_voltage", "unit": "V", "node_id": "n1"},
+                {"id": "diff", "element_id": "", "quantity": "differential_voltage", "unit": "V", "node_id": "n1", "reference_node_id": "gnd"},
+                {"id": "power", "element_id": "r", "quantity": "power", "unit": "W"},
+                {"id": "missing", "element_id": "", "quantity": "node_voltage", "unit": "V", "node_id": "absent"},
+            ],
+        })
+        measurements = {m["id"]: m for m in self.client.command("snapshot")["measurements"]}
+        self.assertAlmostEqual(measurements["node"]["value"], -10.0, places=9)
+        self.assertTrue(measurements["node"]["available"])
+        self.assertAlmostEqual(measurements["diff"]["value"], -10.0, places=9)
+        self.assertTrue(measurements["diff"]["available"])
+        self.assertAlmostEqual(measurements["power"]["value"], 0.1, places=9)
+        self.assertEqual(measurements["power"]["unit"], "W")
+        self.assertFalse(measurements["missing"]["available"])
+        self.assertEqual(measurements["missing"]["value"], 0)
+        with self.assertRaises(EngineError) as bad:
+            self.client.command("subscribe", {
+                "stream_id": "bad",
+                "signals": [{"id": "bad", "element_id": "", "quantity": "node_voltage", "unit": "V", "node_id": ""}],
+            })
+        self.assertEqual(bad.exception.code, "bad_request")
+
     def test_read_does_not_use_windows_incompatible_select(self):
         import select
         from unittest import mock

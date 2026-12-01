@@ -218,9 +218,9 @@ transport.onSnapshot((snapshot) => {
     els.measurements,
     (snapshot.measurements || []).map((m) => [
       m.id,
-      m.element_id,
+      m.element_id || (m.reference_node_id ? `${m.node_id} − ${m.reference_node_id}` : m.node_id || "—"),
       m.quantity,
-      `${Number(m.value).toPrecision(6)} ${m.unit}`,
+      m.available === false ? "n/a" : `${Number(m.value).toPrecision(6)} ${m.unit}`,
     ]),
     "No subscriptions yet."
   );
@@ -568,7 +568,7 @@ bind("btn-set-param", async () => {
 bind("btn-subscribe", async () => {
   const elementId = document.getElementById("signal-id").value.trim();
   const quantity = document.getElementById("signal-quantity").value;
-  const unit = quantity === "current" ? "A" : "V";
+  const unit = quantity === "current" ? "A" : quantity === "power" ? "W" : "V";
   const result = await showResult(transport.send("subscribe", {
     stream_id: "scope-1",
     signals: [{ id: "signal", element_id: elementId, quantity, unit }],
@@ -595,15 +595,17 @@ bind("btn-scope-selected", () => {
   }
   const quantity = document.getElementById("signal-quantity").value;
   const current = quantity === "current";
+  const power = quantity === "power";
+  const prefix = current ? "i" : power ? "p" : "v";
   scope.addChannel({
-    id: `${current ? "i" : "v"}:${id}`,
-    unit: current ? "A" : "V",
+    id: `${prefix}:${id}`,
+    unit: current ? "A" : power ? "W" : "V",
     label: `${quantity} ${id}`,
     source: "schematic",
   });
   renderScopeChannels();
   scope.draw();
-  editor.status(`Scope channel added: ${current ? "i" : "v"}:${id}`);
+  editor.status(`Scope channel added: ${prefix}:${id}`);
 });
 
 document.getElementById("scope-window")?.addEventListener("input", (event) => {

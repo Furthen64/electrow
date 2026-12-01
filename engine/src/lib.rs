@@ -21,6 +21,8 @@ pub struct Signal {
     pub element_id: String,
     pub quantity: String,
     pub unit: String,
+    pub node_id: Option<String>,
+    pub reference_node_id: Option<String>,
 }
 
 #[derive(Clone)]
@@ -619,10 +621,28 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
             let element_id = signal.get("element_id").and_then(Value::as_str).unwrap_or("");
             let quantity = signal.get("quantity").and_then(Value::as_str).unwrap_or("");
             let unit = signal.get("unit").and_then(Value::as_str).unwrap_or("");
+            let node_id = signal
+                .get("node_id")
+                .and_then(Value::as_str)
+                .filter(|node| !node.is_empty())
+                .map(str::to_string);
+            let reference_node_id = signal
+                .get("reference_node_id")
+                .and_then(Value::as_str)
+                .filter(|node| !node.is_empty())
+                .map(str::to_string);
+            let expected_unit = match quantity {
+                "current" => "A",
+                "power" => "W",
+                "voltage" | "node_voltage" | "differential_voltage" => "V",
+                _ => return fail(id, "bad_request", "invalid measurement signal"),
+            };
+            let node_quantity = matches!(quantity, "node_voltage" | "differential_voltage");
             if signal_id.is_empty()
-                || !self.circuit.elements.iter().any(|e| e.id == element_id)
-                || !matches!(quantity, "voltage" | "current")
-                || !matches!(unit, "V" | "A")
+                || unit != expected_unit
+                || (node_quantity && node_id.is_none())
+                || (quantity == "differential_voltage" && reference_node_id.is_none())
+                || (!node_quantity && !self.circuit.elements.iter().any(|e| e.id == element_id))
             {
                 return fail(id, "bad_request", "invalid measurement signal");
             }
@@ -631,6 +651,8 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
                 element_id: element_id.to_string(),
                 quantity: quantity.to_string(),
                 unit: unit.to_string(),
+                node_id,
+                reference_node_id,
             });
         }
         self.subscriptions.retain(|s| s.stream_id != stream_id);
@@ -666,17 +688,49 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
         let mut measurements = Vec::new();
         for subscription in &self.subscriptions {
             for signal in &subscription.signals {
-                let value = self
-                    .circuit
-                    .measurement(&signal.element_id, &signal.quantity)
-                    .unwrap_or(0.0);
-                measurements.push(obj(&[
+                let (value, available) = match signal.quantity.as_str() {
+                    "node_voltage" => match signal
+                        .node_id
+                        .as_deref()
+                        .and_then(|node| self.circuit.node_voltage(node))
+                    {
+                        Some(value) => (value, true),
+                        None => (0.0, false),
+                    },
+                    "differential_voltage" => match (
+                        signal.node_id.as_deref(),
+                        signal.reference_node_id.as_deref(),
+                    ) {
+                        (Some(a), Some(b)) => match self.circuit.differential_voltage(a, b) {
+                            Some(value) => (value, true),
+                            None => (0.0, false),
+                        },
+                        _ => (0.0, false),
+                    },
+                    "power" => match self.circuit.element_power(&signal.element_id) {
+                        Some(value) => (value, true),
+                        None => (0.0, false),
+                    },
+                    _ => match self.circuit.measurement(&signal.element_id, &signal.quantity) {
+                        Some(value) => (value, true),
+                        None => (0.0, false),
+                    },
+                };
+                let mut fields = vec![
                     ("id", text(signal.id.clone())),
                     ("element_id", text(signal.element_id.clone())),
                     ("quantity", text(signal.quantity.clone())),
                     ("value", num(value)),
                     ("unit", text(signal.unit.clone())),
-                ]));
+                    ("available", Value::Bool(available)),
+                ];
+                if let Some(node) = &signal.node_id {
+                    fields.push(("node_id", text(node.clone())));
+                }
+                if let Some(reference) = &signal.reference_node_id {
+                    fields.push(("reference_node_id", text(reference.clone())));
+                }
+                measurements.push(obj(&fields));
             }
         }
         obj(&[
@@ -906,6 +960,160 @@ mod tests {
         let measurements = snapshot.get("measurements").and_then(Value::as_array).unwrap();
         assert_eq!(measurements.len(), 1);
         assert_eq!(measurements[0].get("id"), Some(&text("vout")));
+    }
+
+    #[test]
+    fn node_differential_and_power_signals_report_availability() {
+        let mut engine = Engine::new();
+        engine.handle(&request("c1", "create", &[]));
+        let initial = Value::Array(vec![
+            obj(&[
+                ("op", text("add")),
+                ("element_id", text("g")),
+                ("kind", text("ground")),
+                ("node_ids", Value::Array(vec![text("gnd")])),
+            ]),
+            obj(&[
+                ("op", text("add")),
+                ("element_id", text("v")),
+                ("kind", text("voltage_source")),
+                ("node_ids", Value::Array(vec![text("gnd"), text("n1")])),
+            ]),
+            obj(&[
+                ("op", text("add")),
+                ("element_id", text("r")),
+                ("kind", text("resistor")),
+                ("node_ids", Value::Array(vec![text("n1"), text("gnd")])),
+            ]),
+        ]);
+        engine.handle(&request(
+            "c2",
+            "topology_edit",
+            &[("base_revision", num(1.0)), ("ops", initial)],
+        ));
+        engine.handle(&request(
+            "c3",
+            "parameter_edit",
+            &[
+                ("base_revision", num(2.0)),
+                ("element_id", text("v")),
+                ("params", obj(&[("voltage_v", num(10.0))])),
+            ],
+        ));
+        engine.handle(&request(
+            "c4",
+            "parameter_edit",
+            &[
+                ("base_revision", num(3.0)),
+                ("element_id", text("r")),
+                ("params", obj(&[("resistance_ohm", num(1000.0))])),
+            ],
+        ));
+        engine.handle(&request(
+            "c5",
+            "step",
+            &[("dt_s", num(5e-6)), ("steps", num(1.0))],
+        ));
+
+        let signals = Value::Array(vec![
+            obj(&[
+                ("id", text("node")),
+                ("element_id", text("")),
+                ("quantity", text("node_voltage")),
+                ("unit", text("V")),
+                ("node_id", text("n1")),
+            ]),
+            obj(&[
+                ("id", text("diff")),
+                ("element_id", text("")),
+                ("quantity", text("differential_voltage")),
+                ("unit", text("V")),
+                ("node_id", text("n1")),
+                ("reference_node_id", text("gnd")),
+            ]),
+            obj(&[
+                ("id", text("power")),
+                ("element_id", text("r")),
+                ("quantity", text("power")),
+                ("unit", text("W")),
+            ]),
+            obj(&[
+                ("id", text("current")),
+                ("element_id", text("r")),
+                ("quantity", text("current")),
+                ("unit", text("A")),
+            ]),
+            obj(&[
+                ("id", text("missing")),
+                ("element_id", text("")),
+                ("quantity", text("node_voltage")),
+                ("unit", text("V")),
+                ("node_id", text("missing-node")),
+            ]),
+        ]);
+        let subscribed = engine.handle(&request(
+            "c6",
+            "subscribe",
+            &[("stream_id", text("scope-1")), ("signals", signals)],
+        ));
+        assert!(is_ok(&subscribed), "subscribe failed: {:?}", subscribed);
+        let bad_node = obj(&[
+            ("id", text("bad")),
+            ("element_id", text("")),
+            ("quantity", text("node_voltage")),
+            ("unit", text("V")),
+            ("node_id", text("")),
+        ]);
+        assert!(!is_ok(&engine.handle(&request(
+            "c7",
+            "subscribe",
+            &[
+                ("stream_id", text("scope-2")),
+                ("signals", Value::Array(vec![bad_node])),
+            ],
+        ))));
+        let bad_unit = obj(&[
+            ("id", text("bad")),
+            ("element_id", text("r")),
+            ("quantity", text("power")),
+            ("unit", text("V")),
+        ]);
+        assert!(!is_ok(&engine.handle(&request(
+            "c8",
+            "subscribe",
+            &[
+                ("stream_id", text("scope-2")),
+                ("signals", Value::Array(vec![bad_unit])),
+            ],
+        ))));
+
+        let snapshot = engine
+            .handle(&request("c9", "snapshot", &[]))
+            .get("result")
+            .unwrap()
+            .clone();
+        let measurements = snapshot.get("measurements").and_then(Value::as_array).unwrap();
+        assert_eq!(measurements.len(), 5);
+        let find = |id: &str| {
+            measurements
+                .iter()
+                .find(|measurement| measurement.get("id") == Some(&text(id)))
+                .unwrap()
+        };
+        let node = find("node");
+        assert!((node.get("value").and_then(Value::as_f64).unwrap() + 10.0).abs() < 1e-9);
+        assert_eq!(node.get("available"), Some(&Value::Bool(true)));
+        let diff = find("diff");
+        assert!((diff.get("value").and_then(Value::as_f64).unwrap() + 10.0).abs() < 1e-9);
+        assert_eq!(diff.get("available"), Some(&Value::Bool(true)));
+        let power = find("power");
+        assert!((power.get("value").and_then(Value::as_f64).unwrap() - 0.1).abs() < 1e-9);
+        assert_eq!(power.get("unit"), Some(&text("W")));
+        let current = find("current");
+        assert!((current.get("value").and_then(Value::as_f64).unwrap() + 0.01).abs() < 1e-9);
+        let missing = find("missing");
+        assert_eq!(missing.get("available"), Some(&Value::Bool(false)));
+        assert_eq!(missing.get("value"), Some(&num(0.0)));
     }
 
     #[test]

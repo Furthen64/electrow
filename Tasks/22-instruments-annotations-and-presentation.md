@@ -4,6 +4,8 @@
 
 The schematic already animates element current and the browser has measurement, node and diagnostics panels. The engine's wire current reading is a constant zero. The model registry has no probes, meters, labels or stop triggers.
 
+Task 14.3 provides snapshot subscriptions for `node_voltage` and `differential_voltage` using `node_id` and optional `reference_node_id`, plus signed element `power`; unavailable node readings carry `available: false`. Probe and node readout UI can subscribe to these quantities directly.
+
 ## Work
 
 - [ ] Add voltage probes, test points and a node readout with a direct way to send a reading to the scope. Define passive display probes separately from instruments that stamp the circuit. Add voltmeter, ammeter and wattmeter behavior with documented loading and sign. Follow with an ohmmeter that has explicit excitation behavior.

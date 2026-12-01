@@ -43,14 +43,14 @@ Extend what can be subscribed to and make missing readings explicit.
 
 Work:
 
-- [ ] Expose node-to-ground and differential voltage, then add signed power and terminal-specific readings where the engine can define them.
-- [ ] Use stable channel identities across edits and replace snapshot's `unwrap_or(0.0)` fallback with an explicit unavailable value.
-- [ ] Extend `Docs/interface-schema.json` and the protocol version as needed for new quantities, units and result fields; add API tests for each new reading.
-- [ ] Coordinate with Task 22 so probes and node readouts can target these channels directly.
+- [x] Expose node-to-ground and differential voltage, then add signed power and terminal-specific readings where the engine can define them.
+- [x] Use stable channel identities across edits and replace snapshot's `unwrap_or(0.0)` fallback with an explicit unavailable value.
+- [x] Extend `Docs/interface-schema.json` and the protocol version as needed for new quantities, units and result fields; add API tests for each new reading.
+- [x] Coordinate with Task 22 so probes and node readouts can target these channels directly.
 
 Acceptance checks:
 
-- [ ] Subscribe to a node-to-ground voltage, a differential voltage and signed power; verify the values against the circuit and confirm an unavailable reading is reported explicitly rather than as zero.
+- [x] Subscribe to a node-to-ground voltage, a differential voltage and signed power; verify the values against the circuit and confirm an unavailable reading is reported explicitly rather than as zero.
 
 ### 14.4 Bounded acquisition stream
 

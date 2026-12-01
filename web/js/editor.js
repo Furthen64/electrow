@@ -521,6 +521,7 @@ export class Editor {
     this.view.setSnapshot(snapshot);
     const values = {};
     for (const measurement of snapshot.measurements || []) {
+      if (measurement.available === false) continue;
       values[measurement.id] = measurement.value;
     }
     this.scope.addSample(snapshot.simulation_time_s, values);

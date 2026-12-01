@@ -111,10 +111,12 @@ Full schema, including per-command argument validation and examples, is in [inte
 | `reset` | optional `base_revision` | `ack` |
 | `run` / `pause` | optional `base_revision` | `ack` |
 | `step` | `dt_s` in (0, 1], optional `steps` in [1, 10000] | `ack` |
-| `subscribe` | `stream_id`, `signals[]` (`id`, `element_id`, `quantity`, `unit`) | `ack` |
+| `subscribe` | `stream_id`, `signals[]` (`id`, `element_id`, `quantity`, `unit`, optional `node_id`/`reference_node_id`) | `ack` |
 | `unsubscribe` | `stream_id` | `ack` |
 | `snapshot` | — | `snapshot` object |
 | `shutdown` | — | `ack`, then worker exits |
+
+Measurement quantities are `voltage` and `current` for an element, `node_voltage` for `node_id` relative to the ground reference, `differential_voltage` for `node_id - reference_node_id`, and signed `power` for element voltage × current. Two-terminal voltage and current follow the element's first-to-second node order; transistor voltage and current use collector-to-emitter or drain-to-source conventions. Positive power is absorbed and negative power is delivered. Snapshot measurements include an `available` boolean; unavailable readings keep `value: 0` so clients do not mistake them for a measured zero.
 
 Error codes: `unsupported_version`, `bad_request`, `unknown_command`, `stale_revision`, `unknown_element`, `unknown_stream`, `bad_document`, `invalid_document`, `no_document`, `session_lost`, `host_not_allowed`, `not_found`, `invalid_request_size`, `bad_file`, `file_error`, `engine_unavailable`, `internal_error`.
 
@@ -155,7 +157,7 @@ Example request/response:
 ```
 
 ```json
-{"v":1,"id":"cmd-5","ok":true,"result":{"type":"snapshot","circuit_id":"circ-smoke","revision":3,"sequence":8,"simulation_time_s":0.0005,"time_step_s":0.000005,"running":false,"status":"ready","nodes":[{"id":"n0","voltage_v":0.0},{"id":"n1","voltage_v":0.0}],"measurements":[{"id":"vout","element_id":"r1","quantity":"voltage","value":0.0,"unit":"V"}],"diagnostics":[]}}
+{"v":1,"id":"cmd-5","ok":true,"result":{"type":"snapshot","circuit_id":"circ-smoke","revision":3,"sequence":8,"simulation_time_s":0.0005,"time_step_s":0.000005,"running":false,"status":"ready","nodes":[{"id":"n0","voltage_v":0.0},{"id":"n1","voltage_v":0.0}],"measurements":[{"id":"vout","element_id":"r1","quantity":"voltage","value":0.0,"unit":"V","available":true}],"diagnostics":[]}}
 ```
 
 Stale edit example:

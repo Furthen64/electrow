@@ -494,6 +494,21 @@ impl Circuit {
         }
     }
 
+    pub fn node_voltage(&self, node_id: &str) -> Option<f64> {
+        if !self.node_index.contains_key(node_id) {
+            return None;
+        }
+        Some(*self.state.node_voltages.get(node_id).unwrap_or(&0.0))
+    }
+
+    pub fn differential_voltage(&self, node_a: &str, node_b: &str) -> Option<f64> {
+        Some(self.node_voltage(node_a)? - self.node_voltage(node_b)?)
+    }
+
+    pub fn element_power(&self, element_id: &str) -> Option<f64> {
+        Some(self.measurement(element_id, "voltage")? * self.measurement(element_id, "current")?)
+    }
+
     pub fn apply_operations(&mut self, ops: Vec<Operation>) -> Result<(), Diagnostic> {
         for op in ops {
             match op {
