@@ -223,6 +223,19 @@ async function main() {
     console.log(`FRAME_LATENCY snapshots=${deltas.length} p50=${p50.toFixed(1)}ms p95=${p95.toFixed(1)}ms`);
   }
   await evaluate("window.__frameObserver.disconnect()");
+  const pausedA = await evaluate("document.getElementById('stat-time').textContent");
+  await wait(600);
+  const pausedB = await evaluate("document.getElementById('stat-time').textContent");
+  results.push(report("pause stops the simulation", pausedA === pausedB, `${pausedA} -> ${pausedB}`));
+  const runState = await evaluate(
+    "({status: window.__electrow.view.snapshot?.status, running: window.__electrow.view.snapshot?.running})"
+  );
+  results.push(report(
+    "pause marks the simulation not-running",
+    runState.status === "ready" && runState.running === false,
+    JSON.stringify(runState)
+  ));
+
   const afterRun = await evaluate(`({
     time: document.getElementById('stat-time').textContent,
     scopePixels: (() => {

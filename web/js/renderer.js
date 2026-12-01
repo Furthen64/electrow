@@ -334,11 +334,11 @@ export class SchematicView {
 
     const voltages = new Map((this.snapshot?.nodes || []).map((node) => [node.id, node.voltage_v]));
     const currents =
-      this.snapshot?.status === "failed"
-        ? new Map()
-        : new Map(
+      this.snapshot?.status === "running"
+        ? new Map(
             (this.snapshot?.measurements || []).map((measurement) => [measurement.id, measurement.value])
-          );
+          )
+        : new Map();
 
     for (const element of this.document.elements) {
       const preview = this.preview?.ids?.includes(element.id) ? this.preview : null;

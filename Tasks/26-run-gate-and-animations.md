@@ -21,6 +21,9 @@ pulled apart.
 - [x] Auto-pause the driver and drop in-flight animations when a snapshot
   reports a disconnected circuit while polling is active, and keep the
   schematic clean (no stale current flow) until the user repairs or resets.
+  (Animation rendering is now gated on `snapshot.status === "running"`, so
+  paused and failed snapshots stop the current dots even if a stale value
+  would otherwise keep them visible.)
 - [x] Keep the open-loop diagnostics panel as the source of truth; do not add
   a second connectivity checker — reuse the engine's diagnostics and status.
 
@@ -30,7 +33,8 @@ pulled apart.
   animations are drawn and the Run button is disabled with an explanation.
 - [x] Repair the circuit (or Reset) and Run works again. (UI re-enables Run on the first healthy snapshot after repair.)
 - [x] Browser checks exercise the same path (status panel flags the open loop;
-  Run is disabled; Run after repair still works).
+  Run is disabled; pause stops the simulation and marks it not-running; stale
+  animations do not draw while paused or failed).
 
 Electrow entry points are [app.js](../web/app.js) (Run handler,
 `updateSolverStatus`, snapshot renderer),
