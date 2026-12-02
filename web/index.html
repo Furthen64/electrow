@@ -336,8 +336,24 @@
           <button id="btn-scope-freeze">Freeze</button>
           <button id="btn-scope-csv">Export CSV</button>
         </div>
+        <div class="form-row">
+          <label>Trigger
+            <select id="trigger-channel"><option value="">auto</option></select>
+            <select id="trigger-edge">
+              <option value="off">off</option>
+              <option value="rising">rising</option>
+              <option value="falling">falling</option>
+            </select>
+            <input id="trigger-level" type="number" step="any" placeholder="auto" title="Trigger level in channel units (empty = mid-level)">
+          </label>
+        </div>
+        <table class="stats-table">
+          <thead><tr><th>Channel</th><th>p2p</th><th>mean</th><th>RMS</th><th>freq</th><th>duty</th></tr></thead>
+          <tbody id="scope-stats"><tr><td colspan="6" class="muted">No channels.</td></tr></tbody>
+        </table>
         <canvas id="scope" class="scope-canvas" tabindex="0"></canvas>
         <p id="scope-readout" class="hint">Move the cursor over the scope to read values.</p>
+        <p id="scope-trigger-info" class="hint"></p>
         <pre id="scope-csv" class="output" hidden></pre>
       </section>
 

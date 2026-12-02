@@ -19,6 +19,8 @@ export class Scope {
     this.cursorX = null;
     this.onCursor = null;
     this.dpr = 1;
+    this.trigger = null;
+    this.onDraw = null;
     this.resize();
     new ResizeObserver(() => this.resize()).observe(canvas);
     canvas.addEventListener("pointermove", (event) => {
@@ -74,6 +76,11 @@ export class Scope {
     }
   }
 
+  samplesFor(id) {
+    const signal = this.signals.get(id);
+    return signal ? this.samples(signal) : [];
+  }
+
   channelList() {
     return [...this.signals.values()].map((signal) => ({
       id: signal.id,
@@ -102,6 +109,11 @@ export class Scope {
 
   setFrozen(frozen) {
     this.frozen = Boolean(frozen);
+    this.draw();
+  }
+
+  setTrigger(trigger) {
+    this.trigger = trigger;
     this.draw();
   }
 
@@ -178,7 +190,8 @@ export class Scope {
   toCSV() {
     const lines = ["time_s,id,value,unit"];
     for (const signal of this.signals.values()) {
-      for (const [time, value] of this.samples(signal)) {
+      for (const [time, value, breakBefore] of this.samples(signal)) {
+        if (breakBefore) lines.push(`${time},${signal.id},GAP,${signal.unit}`);
         if (!Number.isFinite(value)) continue;
         lines.push(`${time},${signal.id},${value},${signal.unit}`);
       }
@@ -348,6 +361,20 @@ export class Scope {
       ctx.stroke();
       ctx.setLineDash([]);
     }
+    if (this.trigger && this.trigger.time >= start && this.trigger.time <= latest) {
+      ctx.strokeStyle = "#ff9ecb";
+      ctx.setLineDash([6, 4]);
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(x(this.trigger.time), top);
+      ctx.lineTo(x(this.trigger.time), bottom);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = "#ff9ecb";
+      ctx.textAlign = "center";
+      ctx.fillText(this.trigger.edge === "falling" ? "falling" : "rising", x(this.trigger.time), top - 1);
+    }
     if (this.onCursor) this.onCursor(this.cursorReadout(start, latest, rect));
+    if (this.onDraw) this.onDraw();
   }
 }

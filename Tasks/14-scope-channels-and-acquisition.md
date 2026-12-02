@@ -73,9 +73,9 @@ Use the acquired samples for measurements and plots that need a known time base 
 
 Work:
 
-- [ ] Add rising/falling edge trigger, peak-to-peak, mean, RMS, frequency and duty cycle on acquired channels.
+- [x] Add rising/falling edge trigger, peak-to-peak, mean, RMS, frequency and duty cycle on acquired channels.
 - [ ] Add X-Y plots and FFT only after simultaneous channels, uniform sampling or explicit resampling, and gap reporting are verified.
-- [ ] Share the cursor and CSV output with Task 14.2 so exported units and readout positions agree.
+- [x] Share the cursor and CSV output with Task 14.2 so exported units and readout positions agree.
 
 Acceptance checks:
 

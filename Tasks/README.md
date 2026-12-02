@@ -31,7 +31,7 @@ Current list of tasks:
 | --- | --- | --- |
 | [12. Component palette and properties](12-component-palette-and-properties.md) | Complete — model metadata, palette, properties editor and switch toggle | Done |
 | [13. Schematic editing and geometry](13-schematic-editing-and-geometry.md) | Complete — geometry preservation, selection/clipboard, post operations, wires/junctions, view and keyboard path | Done |
-| [14. Scope channels and acquisition](14-scope-channels-and-acquisition.md) | 14.1 channel management and 14.2 controls are complete; 14.3 quantities, 14.4 acquisition and 14.5 analysis remain. Polling still misses intermediate samples | Continue with 14.3/14.4 as one protocol change |
+| [14. Scope channels and acquisition](14-scope-channels-and-acquisition.md) | 14.1–14.4 complete. 14.5 stats, trigger and CSV gap rows are in place; X-Y/FFT deferred pending verified resampling; acceptance checks still blocked on Task 17 | Next: Task 17 waveforms, then 14.4/14.5 acceptance |
 | [15. Circuit files, sharing and import feedback](15-circuit-files-sharing-and-import-feedback.md) | Basic server saves and text/XML import exist. Local file workflows, clear import reports and export formats are incomplete | Start import feedback independently. Use 13 for layout round trips |
 | [16. Simulation controls and DC operating point](16-simulation-controls-and-dc-operating-point.md) | Complete — engine min/max dt + adaptive policy, DC solve command, auto-DC-on-reset opt-in, settings persistence and snapshot exposure, Python run-speed control, UI panel | Done |
 | [17. Sources and waveforms](17-sources-and-waveforms.md) | Independent sources are DC-only. Common AC, pulse, clock and rail circuits cannot be reproduced | Use 12 and 16 for the browser workflow |

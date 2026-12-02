@@ -853,6 +853,40 @@ async function main() {
     JSON.stringify({ ...scopeControls, csv: `${scopeControls.csv.split("\n").length} lines` })
   ));
 
+  const analysis = await evaluate(`(async () => {
+    const s = window.__electrow.scope;
+    s.clear();
+    const id = [...s.signals.keys()][0];
+    if (!id) return { ok: false, reason: "no channel" };
+    s.addAcquisition({
+      samples: [
+        { time_s: 0, values: { [id]: 1 }, gap_before: false },
+        { time_s: 0.001, values: { [id]: 5 }, gap_before: false },
+        { time_s: 0.002, values: { [id]: 1 }, gap_before: false },
+        { time_s: 0.003, values: { [id]: 5 }, gap_before: false },
+      ],
+    });
+    const channelSelect = document.getElementById('trigger-channel');
+    channelSelect.value = id;
+    const edgeSelect = document.getElementById('trigger-edge');
+    edgeSelect.value = 'rising';
+    edgeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const info = document.getElementById('scope-trigger-info').textContent;
+    const rows = [...document.querySelectorAll('#scope-stats tr')].map((tr) => tr.textContent);
+    const canvas = document.getElementById('scope');
+    const csv = s.toCSV();
+    return { ok: true, info, rows, csv, count: s.samplesFor(id).length };
+  })()`);
+  results.push(report(
+    "scope analysis: stats table, edge trigger and CSV",
+    analysis.ok && analysis.info.includes("rising") && analysis.info.includes("t=") &&
+      analysis.rows.length >= 1 && /Hz/.test(analysis.rows.join(" ")) &&
+      analysis.rows.join(" ").includes("%") &&
+      analysis.csv.startsWith("time_s,id,value,unit") && analysis.count === 4,
+    JSON.stringify({ info: analysis.info, rows: analysis.rows, count: analysis.count })
+  ));
+
   const spaceSelect = await evaluate(`(() => {
     document.getElementById('tool-wire').click();
     const before = document.getElementById('tool-wire').classList.contains('active');

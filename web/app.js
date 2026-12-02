@@ -3,6 +3,7 @@ import { CircuitDocument, snap, parseEngineering, formatEngineering } from "./js
 import { SchematicView } from "./js/renderer.js";
 import { Scope } from "./js/scope.js";
 import { Editor } from "./js/editor.js";
+import { analyzeChannel, findTrigger } from "./js/analysis.js";
 import { initTheme, bindThemeSelector } from "./js/theme.js";
 
 initTheme();
@@ -14,6 +15,7 @@ const scope = new Scope(document.getElementById("scope"));
 scope.onCursor = (text) => {
   document.getElementById("scope-readout").textContent = text;
 };
+scope.onDraw = () => renderScopeStats();
 const view = new SchematicView(document.getElementById("schematic"));
 const editor = new Editor({
   transport,
@@ -81,6 +83,11 @@ const els = {
   scopeChannels: document.getElementById("scope-channels"),
   scopeReadout: document.getElementById("scope-readout"),
   scopeCsv: document.getElementById("scope-csv"),
+  scopeStats: document.getElementById("scope-stats"),
+  triggerChannel: document.getElementById("trigger-channel"),
+  triggerEdge: document.getElementById("trigger-edge"),
+  triggerLevel: document.getElementById("trigger-level"),
+  triggerInfo: document.getElementById("scope-trigger-info"),
 };
 
 function setBadge(element, text, kind) {
@@ -316,8 +323,73 @@ async function showResult(promiseOrResult) {
   return result.result;
 }
 
+function refreshTriggerChannelOptions() {
+  const channels = scope.channelList();
+  const previous = els.triggerChannel.value;
+  els.triggerChannel.replaceChildren(new Option("auto", ""));
+  for (const channel of channels) els.triggerChannel.add(new Option(`${channel.label} (${channel.unit})`, channel.id));
+  if (channels.some((channel) => channel.id === previous)) els.triggerChannel.value = previous;
+}
+
+function renderScopeStats() {
+  const channels = scope.channelList();
+  els.scopeStats.replaceChildren();
+  if (!channels.length) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 6;
+    td.className = "muted";
+    td.textContent = "No channels.";
+    tr.append(td);
+    els.scopeStats.append(tr);
+    return;
+  }
+  for (const channel of channels) {
+    const stats = analyzeChannel(scope.samplesFor(channel.id));
+    const tr = document.createElement("tr");
+    const cells = [
+      `${channel.label}`,
+      stats.p2p === null ? "—" : stats.p2p.toPrecision(4),
+      stats.mean === null ? "—" : stats.mean.toPrecision(4),
+      stats.rms === null ? "—" : stats.rms.toPrecision(4),
+      stats.frequency === null ? "—" : `${stats.frequency.toPrecision(3)} Hz`,
+      stats.dutyCycle === null ? "—" : `${(stats.dutyCycle * 100).toFixed(1)}%`,
+    ];
+    for (const cell of cells) {
+      const td = document.createElement("td");
+      td.textContent = cell;
+      tr.append(td);
+    }
+    tr.title = `${channel.unit} · ${stats.valid} samples`;
+    els.scopeStats.append(tr);
+  }
+}
+
+function updateTrigger() {
+  const edge = els.triggerEdge.value;
+  const channels = scope.channelList();
+  const channelId = els.triggerChannel.value || (channels[0] && channels[0].id);
+  if (edge === "off" || !channelId) {
+    scope.setTrigger(null);
+    els.triggerInfo.textContent = "";
+    return;
+  }
+  const raw = els.triggerLevel.value.trim();
+  const threshold = raw === "" ? null : Number(raw);
+  const hit = findTrigger(scope.samplesFor(channelId), edge, threshold);
+  if (!hit) {
+    scope.setTrigger(null);
+    els.triggerInfo.textContent = `No ${edge} edge in buffer.`;
+    return;
+  }
+  scope.setTrigger({ time: hit.time, edge });
+  els.triggerInfo.textContent = `Trigger: ${edge} · t=${(hit.time * 1000).toFixed(3)} ms · level ${hit.level.toPrecision(4)}`;
+}
+
 function renderScopeChannels() {
   const channels = scope.channelList();
+  refreshTriggerChannelOptions();
+  updateTrigger();
   els.scopeChannels.replaceChildren();
   if (!channels.length) {
     const li = document.createElement("li");
@@ -364,6 +436,9 @@ els.scopeChannels.addEventListener("change", (event) => {
   const input = event.target?.closest?.("input[data-scale]");
   if (input) scope.setChannelScale(input.dataset.scale, Number(input.value));
 });
+els.triggerEdge.addEventListener("change", updateTrigger);
+els.triggerChannel.addEventListener("change", updateTrigger);
+els.triggerLevel.addEventListener("input", updateTrigger);
 
 function bind(id, handler) {
   document.getElementById(id)?.addEventListener("click", handler);
