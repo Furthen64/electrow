@@ -904,6 +904,153 @@ async function main() {
     JSON.stringify(acSource)
   ));
 
+  const bounded = await evaluate(`(async () => {
+    try {
+    await window.__electrow.editor.newCircuit();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const e = window.__electrow.editor;
+    const d = e.document;
+    const ground = d.add('ground', 220, 300, 220, 300);
+    const pulse = d.add('pulse_source', 220, 100, 220, 300);
+    const resistor = d.add('resistor', 220, 100, 420, 100);
+    d.add('wire', 420, 100, 420, 300);
+    d.add('wire', 420, 300, 220, 300);
+    d.setParam(pulse, 'amplitude_v', 5);
+    d.setParam(pulse, 'frequency_hz', 1000);
+    d.setParam(pulse, 'pulse_width_s', 0.0001);
+    d.setParam(resistor, 'resistance_ohm', 1000);
+    await e.sync();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const t = window.__electrow.transport;
+    await t.send('step', { dt_s: 0.000005, steps: 10000 });
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    const s = window.__electrow.scope;
+    const id = 'v:' + resistor;
+    const samples = s.samplesFor(id);
+    const finite = samples.filter(([, value]) => Number.isFinite(value));
+    const maxValue = samples.reduce((m, [, value]) => Math.max(m, value), -Infinity);
+    const beforeReset = {
+      channels: s.signals.size,
+      samples: finite.length,
+      gapCount: s.gapCount,
+      maxValue,
+      csvGapRows: s.toCSV().split('\\n').filter((line) => /,GAP,/.test(line)).length
+    };
+    document.getElementById('btn-reset').click();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const afterReset = {
+      channels: s.signals.size,
+      counts: [...s.signals.values()].map((channel) => channel.count),
+      gapCount: s.gapCount,
+      times: [...s.signals.values()].flatMap((channel) => s.samples(channel).map(([time]) => time))
+    };
+    return { ok: true, beforeReset, afterReset, id };
+    } catch (error) {
+      return { ok: false, error: String(error && error.stack || error) };
+    }
+  })()`);
+  results.push(report(
+    "bounded acquisition: pulse shorter than polling interval captures, overflow is bounded, reset clears traces",
+    bounded.ok && bounded.beforeReset.channels >= 1 &&
+      bounded.beforeReset.samples > 100 &&
+      bounded.beforeReset.samples <= 4096 &&
+      bounded.beforeReset.gapCount >= 1 &&
+      bounded.beforeReset.csvGapRows >= 1 &&
+      bounded.beforeReset.maxValue > 4.5 && bounded.beforeReset.maxValue <= 5.001 &&
+      bounded.afterReset.counts.every((count) => count === 0) &&
+      bounded.afterReset.gapCount === 0 &&
+      bounded.afterReset.times.length === 0,
+    JSON.stringify(bounded)
+  ));
+
+  const sineScope = await evaluate(`(async () => {
+    await window.__electrow.editor.newCircuit();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const e = window.__electrow.editor;
+    const d = e.document;
+    const ground = d.add('ground', 220, 300, 220, 300);
+    const sine = d.add('sine_source', 220, 100, 220, 300);
+    const resistor = d.add('resistor', 220, 100, 420, 100);
+    d.add('wire', 420, 100, 420, 300);
+    d.add('wire', 420, 300, 220, 300);
+    d.setParam(sine, 'amplitude_v', 2);
+    d.setParam(sine, 'frequency_hz', 1000);
+    d.setParam(resistor, 'resistance_ohm', 1000);
+    await e.sync();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const t = window.__electrow.transport;
+    await t.send('step', { dt_s: 0.000005, steps: 3000 });
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    const s = window.__electrow.scope;
+    const id = 'v:' + resistor;
+    const samples = s.samplesFor(id);
+    const finite = samples.filter(([, value]) => Number.isFinite(value));
+    const analyze = await import('./js/analysis.js');
+    const summary = analyze.analyzeChannel(samples);
+    const channelSelect = document.getElementById('trigger-channel');
+    channelSelect.value = id;
+    const edge = document.getElementById('trigger-edge');
+    edge.value = 'rising';
+    const level = document.getElementById('trigger-level');
+    level.value = '1.0';
+    edge.dispatchEvent(new Event('change', { bubbles: true }));
+    level.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const info = document.getElementById('scope-trigger-info').textContent;
+    const trigger = window.__electrow.scope.trigger;
+    const csv = s.toCSV();
+    const statsText = [...document.querySelectorAll('#scope-stats tr')].map((tr) => tr.textContent).join('|');
+    // find the rising crossing near trigger.time from samples
+    let crossing = null;
+    for (let i = 1; i < finite.length; i += 1) {
+      const [t0, v0] = finite[i - 1];
+      const [t1, v1] = finite[i];
+      if (v0 < 1.0 && v1 >= 1.0 && Math.abs(t1 - trigger.time) < 0.001) {
+        crossing = { t: t1, v: v1 };
+        break;
+      }
+    }
+    return {
+      ok: true,
+      id,
+      samples: finite.length,
+      p2p: summary.p2p,
+      rms: summary.rms,
+      frequency: summary.frequency,
+      duty: summary.dutyCycle,
+      mean: summary.mean,
+      span: summary.span,
+      gapCount: s.gapCount,
+      info,
+      trigger,
+      crossing,
+      csv,
+      statsText,
+      csvGapRows: csv.split('\\n').filter((line) => line.includes(',' + id + ',GAP,')).length
+    };
+  })()`);
+  results.push(report(
+    "sine capture: stats, time axis, trigger position and CSV units",
+    sineScope.ok && sineScope.samples > 100 && sineScope.span > 0.01 &&
+      Math.abs(sineScope.p2p - 4) < 0.5 &&
+      Math.abs(sineScope.rms - Math.SQRT2) < 0.15 &&
+      Math.abs(sineScope.frequency - 1000) < 120 &&
+      sineScope.duty > 0.35 && sineScope.duty < 0.65 &&
+      sineScope.info.includes('rising') && sineScope.info.includes('t=') &&
+      sineScope.trigger !== null &&
+      sineScope.crossing !== null &&
+      Math.abs(sineScope.trigger.time - sineScope.crossing.t) < 0.0015 &&
+      sineScope.csv.startsWith('time_s,id,value,unit') && sineScope.csv.includes(',V') &&
+      sineScope.csvGapRows === 0 && sineScope.gapCount === 0 && sineScope.statsText.includes('Hz'),
+    JSON.stringify({
+  ok: sineScope.ok, samples: sineScope.samples, span: sineScope.span, p2p: sineScope.p2p, rms: sineScope.rms,
+  frequency: sineScope.frequency, duty: sineScope.duty, info: sineScope.info,
+  trigger: sineScope.trigger, crossing: sineScope.crossing,
+  csvHead: sineScope.csv.slice(0, 80), csvHasV: sineScope.csv.includes(',V'), csvGapRows: sineScope.csvGapRows,
+  gapCount: sineScope.gapCount, statsHead: sineScope.statsText.slice(0, 120),
+})
+  ));
+
   const spaceSelect = await evaluate(`(() => {
     document.getElementById('tool-wire').click();
     const before = document.getElementById('tool-wire').classList.contains('active');

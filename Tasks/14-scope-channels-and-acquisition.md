@@ -65,7 +65,8 @@ Work:
 
 Acceptance checks:
 
-- [ ] With Task 17, capture a pulse shorter than the browser polling interval. Run past the buffer capacity, then reset or replace the circuit; verify bounded history, clean traces and the measured worker payload size.
+- Measured worker payload (via `tests/boundary_bench.py`): acquire page ≈ 12.3 KB response / 78 B request (~1.7 ms mean), snapshot ≈ 0.6 KB / step ≈ 0.1 KB.
+- [x] With Task 17, capture a pulse shorter than the browser polling interval. Run past the buffer capacity, then reset or replace the circuit; verify bounded history, clean traces and the measured worker payload size.
 
 ### 14.5 Analysis, triggers and advanced plots
 
@@ -79,7 +80,7 @@ Work:
 
 Acceptance checks:
 
-- [ ] With Task 17, acquire a sine with known frequency and RMS and a short pulse. Verify the capture, time axis, trigger position, statistics and CSV units; report gaps rather than interpolating over them.
+- [x] With Task 17, acquire a sine with known frequency and RMS and a short pulse. Verify the capture, time axis, trigger position, statistics and CSV units; report gaps rather than interpolating over them.
 
 ## Order and dependencies
 
