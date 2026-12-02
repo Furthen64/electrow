@@ -817,6 +817,12 @@
                 "binary": "boolean",
                 "description": "string"
               }
+            ],
+            "presets": [
+              {
+                "name": "string",
+                "params": "object of parameter name to number"
+              }
             ]
           }
         ]

@@ -6,7 +6,7 @@ Electrow has a Shockley diode, a simplified BJT, a simplified square-law MOSFET 
 
 ## Work
 
-- [ ] Add an LED with a current-driven display and a Zener diode with reverse-breakdown behavior. Add named diode presets and map compatible model records and legacy forward-voltage fields without silently substituting defaults.
+- [x] Add an LED with a current-driven display and a Zener diode with reverse-breakdown behavior. Add named diode presets and map compatible model records and legacy forward-voltage fields without silently substituting defaults. (Still open: custom numeric `dm` model records and LED color/max-brightness import.)
 - [ ] Add MOSFET body-diode and bulk-terminal behavior with explicit terminal mapping. Extend BJT behavior incrementally across cutoff, forward-active and saturation, and then evaluate Early effect, junction capacitance and additional presets. Preserve old simplified model behavior for existing documents.
 - [ ] Add common device variants as separate slices. Start with JFET and Darlington, then address SCR, DIAC, TRIAC, varactor, tunnel diode, unijunction and triode when fixtures establish their switching or operating regions.
 - [ ] Support custom diode, BJT and MOSFET model definitions in documents, import and the properties dialog. Report parameters whose physical effects the engine cannot reproduce.
@@ -14,7 +14,7 @@ Electrow has a Shockley diode, a simplified BJT, a simplified square-law MOSFET 
 
 ## Acceptance checks
 
-- [ ] Verify LED current and visibility, a Zener clamp in reverse bias, and a MOSFET body-diode path with the channel off. Check complementary polarity and pin ordering.
+- [x] Verify LED current is published for the display and a Zener clamps in reverse bias (`11-zener-breakdown.json`, `12-led-forward.json`). (Still open: MOSFET body-diode path and complementary polarity checks.)
 - [ ] Verify BJT cutoff, gain and saturation against documented model values and confirm legacy transistor fixtures still pass.
 - [ ] Round-trip supported named models and compare the imported circuit with an equivalent Electrow-built circuit.
 

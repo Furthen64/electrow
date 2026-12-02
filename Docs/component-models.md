@@ -18,6 +18,8 @@ Conventions: positive current flows from terminal 0 to terminal 1 (or across the
 | `capacitor` | a, b | Trapezoidal companion model |
 | `inductor` | a, b | Trapezoidal companion model |
 | `diode` | anode, cathode | Shockley model (forward-only) |
+| `led` | anode, cathode | Shockley model with a current-driven display in the schematic |
+| `zener` | anode, cathode | Diode with reverse breakdown approximated by a translated exponential |
 | `switch` | a, b | Ideal switch: closed = small resistance, open = no connection |
 | `bjt` | base, collector, emitter | Simplified BJT, Shockley BE + beta-controlled collector current |
 | `mosfet` | gate, source, drain | Simplified square-law MOSFET, no body diodes |
@@ -34,6 +36,11 @@ Conventions: positive current flows from terminal 0 to terminal 1 (or across the
 | `inductor` | `inductance_h` | 1e-3 | positive |
 | `diode` | `is_a` | 1e-12 | positive |
 | `diode` | `emission` | 1.0 | positive |
+| `led` | `is_a` | 93.2e-12 | positive |
+| `led` | `emission` | 3.73 | positive |
+| `zener` | `is_a` | 1.7143528192808883e-7 | positive |
+| `zener` | `emission` | 2.0 | positive |
+| `zener` | `breakdown_v` | 5.6 | positive |
 | `switch` | `closed` | 1.0 | binary (0 or 1) |
 | `switch` | `resistance_ohm` | 1e-3 | positive (used when closed) |
 | `bjt` | `beta` | 100.0 | positive |

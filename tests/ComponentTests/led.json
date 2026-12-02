@@ -1,0 +1,21 @@
+{
+  "name": "led",
+  "ops": [
+    {"op": "add", "element_id": "g", "kind": "ground", "node_ids": ["gnd"]},
+    {"op": "add", "element_id": "v1", "kind": "voltage_source", "node_ids": ["n1", "gnd"]},
+    {"op": "add", "element_id": "r1", "kind": "resistor", "node_ids": ["n1", "n2"]},
+    {"op": "add", "element_id": "l1", "kind": "led", "node_ids": ["n2", "gnd"]}
+  ],
+  "params": [
+    {"element_id": "v1", "params": {"voltage_v": 5.0}},
+    {"element_id": "r1", "params": {"resistance_ohm": 1000.0}}
+  ],
+  "step": {"dt_s": 5e-06, "steps": 200},
+  "expect": {
+    "diagnostics": "empty",
+    "nodes": {"n2": {"expected": 1.8, "tolerance": 0.3}},
+    "measurements": [
+      {"element_id": "l1", "quantity": "current", "expected": 0.0032, "tolerance": 0.001}
+    ]
+  }
+}

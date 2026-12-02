@@ -34,7 +34,7 @@ Let `a`, `b` be node indices, with index 0 omitted from the matrix (ground fixed
 | Inductor (trapezoidal) | `g = dt/(2L)`, `Ieq = i_prev + g*v_prev`; conductance stamp + current source `Ieq` from `a` to `b` |
 | Diode (Newton linearization) | `i = Is*(exp(v/(n*Vt))-1)`, `gd = Is/(n*Vt)*exp(v/(n*Vt))`; `Ieq = i - gd*v_op`; conductance `gd` + current source `Ieq` |
 
-`Vt = 0.025865` V at 27 °C, matching `Diode.java:63`. The exponential argument is clamped to 50 to avoid overflow; this is a numerical guard, not a model change. Diode breakdown is not implemented.
+`Vt = 0.025865` V at 27 °C, matching `Diode.java:63`. The exponential argument is clamped to 50 to avoid overflow; this is a numerical guard, not a model change. A `zener` element uses the same forward branch and, for reverse bias, `i = Is*(exp(v/(n*Vt)) - exp((-v-zoffset)/Vt) - 1)` with the matching derivative; `zoffset` places the curve at `breakdown_v` for 5 mA (following `Diode.java:45-51,165-190`). `led` uses the forward Shockley stamp and its current is also published for the schematic display. Avalanche and noise are not implemented.
 
 ## 4. Linear solve
 

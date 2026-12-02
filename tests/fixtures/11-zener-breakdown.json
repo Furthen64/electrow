@@ -1,0 +1,22 @@
+{
+  "id": "zener-breakdown",
+  "version": 1,
+  "source": "analytic",
+  "description": "10 V through 1 kohm into a reverse-biased 5.6 V Zener: the cathode clamps near breakdown and conducts about 4.4 mA.",
+  "circuit": {
+    "format": "electrow-circuit",
+    "version": 1,
+    "circuit_id": "fixture-zener",
+    "elements": [
+      {"id": "gnd", "kind": "ground", "nodes": ["gnd"]},
+      {"id": "v1", "kind": "voltage_source", "nodes": ["n1", "gnd"], "params": {"voltage_v": 10}},
+      {"id": "r1", "kind": "resistor", "nodes": ["n1", "n2"], "params": {"resistance_ohm": 1000}},
+      {"id": "z1", "kind": "zener", "nodes": ["gnd", "n2"], "params": {"breakdown_v": 5.6}}
+    ]
+  },
+  "settings": {"dt_s": 5e-6, "steps": 400},
+  "checks": [
+    {"type": "node", "id": "n2", "expected": 5.6, "atol": 0.4},
+    {"type": "range", "id": "z1", "min": -0.006, "max": -0.003}
+  ]
+}

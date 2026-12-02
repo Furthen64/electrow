@@ -171,7 +171,7 @@ async function main() {
     JSON.stringify(firstLoad)));
 
   const paletteLabels = await evaluate("[...document.querySelectorAll('#palette button')].map(b => b.textContent.trim())");
-  const expectedPalette = ["NPN", "PNP", "NMOS", "PMOS", "Vactrol", "Resistor", "Diode", "Switch", "Ground"];
+  const expectedPalette = ["NPN", "PNP", "NMOS", "PMOS", "Vactrol", "Resistor", "Diode", "LED", "Zener", "Switch", "Ground"];
   const palette = paletteLabels.length;
   results.push(report("palette renders NPN/PNP/NMOS/PMOS/Vactrol and existing components",
     expectedPalette.every((label) => paletteLabels.includes(label)), paletteLabels.join("|")));
@@ -201,6 +201,48 @@ async function main() {
       backendPanel.solver !== "—" && backendPanel.logs > 0,
     JSON.stringify(backendPanel)
   ));
+
+  const diodeFamily = await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    await e.newCircuit();
+    const d = e.document;
+    d.add("ground", 220, 300, 220, 300);
+    const source = d.add("voltage_source", 220, 100, 220, 300);
+    d.add("resistor", 220, 100, 420, 100);
+    const led = d.add("led", 420, 100, 420, 300);
+    d.add("wire", 420, 300, 220, 300);
+    d.setParam(source, "voltage_v", 5);
+    await e.sync();
+    await window.__electrow.transport.send("step", { dt_s: 5e-6, steps: 1 });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const measurement = window.__electrow.view.snapshot?.measurements?.find((m) => m.id === "i:" + led);
+    e.selected = led;
+    e.selection = [led];
+    e.view.selection = new Set([led]);
+    e.refreshPropertiesPanel();
+    return {
+      led,
+      current: measurement?.value ?? 0,
+      available: measurement?.available,
+      presets: [...document.querySelectorAll("#prop-preset option")].map((o) => o.value),
+      breakdown: d.elements.find((x) => x.kind === "zener")?.params?.breakdown_v,
+    };
+  })()`);
+  results.push(report("LED solves with a current available for the display",
+    diodeFamily.current > 0.001 && diodeFamily.available === true, JSON.stringify(diodeFamily)));
+  results.push(report("model presets reach the properties panel",
+    diodeFamily.presets.includes("default-led"), JSON.stringify(diodeFamily.presets)));
+
+  const zenerPlacement = await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    await e.newCircuit();
+    e.view.callbacks.onPlace("zener", 200, 100, 200, 200, {}, null);
+    await e.sync();
+    const zener = e.document.elements.find((x) => x.kind === "zener");
+    return { id: zener?.id, breakdown: zener?.params?.breakdown_v };
+  })()`);
+  results.push(report("Zener places with a breakdown voltage through the palette path",
+    Boolean(zenerPlacement.id) && zenerPlacement.breakdown === 5.6, JSON.stringify(zenerPlacement)));
 
   await evaluate("document.querySelector('#menu-circuits [data-menu-action=demo]').click()");
   await wait(700);

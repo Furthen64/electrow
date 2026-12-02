@@ -346,9 +346,10 @@ export class SchematicView {
         ? { ...element, x: element.x + preview.dx, y: element.y + preview.dy,
             x2: element.x2 + preview.dx, y2: element.y2 + preview.dy }
         : element;
-      drawSymbol(ctx, shifted, { selected: this.selection.has(element.id) });
+      const current = currents.get(`i:${element.id}`) || 0;
+      drawSymbol(ctx, shifted, { selected: this.selection.has(element.id), current });
       this.drawTerminals(ctx, shifted, voltages);
-      this.drawCurrent(ctx, shifted, currents.get(`i:${element.id}`) || 0);
+      this.drawCurrent(ctx, shifted, current);
     }
 
     if (this.pointer?.mode === "post" && this.postPreview) {

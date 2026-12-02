@@ -488,13 +488,39 @@ fn process_element(tag: &str, index: usize, node: &XmlNode) -> ElementOutcome {
                 }
                 Ok(make_element("l", "inductor", geometry, params))
             }
-            "d" => {
-                if let Some(name) = node.attr("mo") {
-                    if name != "default" {
-                        return unsupported(index, tag, format!("custom diode model {name:?} is not supported"));
+            "d" | "LED" | "Zener" => {
+                let kind = match tag {
+                    "LED" => "led",
+                    "Zener" => "zener",
+                    _ => "diode",
+                };
+                let name = match node.attr("mo") {
+                    Some("default") | None => match kind {
+                        "led" => "default-led",
+                        "zener" => "default-zener",
+                        _ => "default",
+                    },
+                    Some(name) => name,
+                };
+                let preset = match crate::models::preset_by_name(kind, name) {
+                    Some(preset) => preset,
+                    None => return unsupported(index, tag, format!("diode model {name:?} is not supported")),
+                };
+                for (key, value) in preset.params {
+                    params.insert(key.to_string(), *value);
+                }
+                if kind == "zener" {
+                    if let Some(voltage) = node.attr_f64("zvoltage") {
+                        params.insert("breakdown_v".to_string(), voltage);
+                    }
+                    if node.attr_f64("fwdrop").is_some() {
+                        warnings.push(format!("element {index}: forward drop is not imported"));
                     }
                 }
-                Ok(make_element("d", "diode", geometry, params))
+                if kind == "led" {
+                    warnings.push(format!("element {index}: LED color and maximum-brightness current are not imported"));
+                }
+                Ok(make_element(tag, kind, geometry, params))
             }
             "s" => {
                 let position = node.attr_i64("p").unwrap_or(0);

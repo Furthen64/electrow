@@ -15,6 +15,8 @@ pub(crate) fn map_kind(raw: &RawElement) -> Option<&'static str> {
         "c" => Some("capacitor"),
         "l" => Some("inductor"),
         "d" => Some("diode"),
+        "162" => Some("led"),
+        "z" => Some("zener"),
         "t" => Some("bjt"),
         "f" => Some("mosfet"),
         "s" => Some("switch"),
@@ -45,6 +47,93 @@ fn parse_f64_token(
     token
         .parse::<f64>()
         .map_err(|_| make_unsupported(raw, format!("bad value for {field}: {token:?}")))
+}
+
+fn apply_diode_preset(kind: &str, name: &str, params: &mut HashMap<String, f64>) -> bool {
+    let preset = match crate::models::preset_by_name(kind, name) {
+        Some(preset) => preset,
+        None => return false,
+    };
+    for (key, value) in preset.params {
+        params.insert(key.to_string(), *value);
+    }
+    true
+}
+
+fn apply_forward_drop(
+    raw: &RawElement,
+    forward_drop: f64,
+    emission: f64,
+    params: &mut HashMap<String, f64>,
+    warnings: &mut Vec<String>,
+) {
+    if !forward_drop.is_finite() || forward_drop <= 0.0 {
+        warnings.push(format!(
+            "line {}: forward drop {:?} could not be mapped; using the model default",
+            raw.line, forward_drop
+        ));
+        return;
+    }
+    let thermal = emission * 0.025865;
+    let exponent = (forward_drop / thermal).clamp(-100.0, 50.0);
+    let saturation = 1.0 / (exponent.exp() - 1.0);
+    if saturation.is_finite() && saturation > 0.0 {
+        params.insert("is_a".to_string(), saturation);
+        params.insert("emission".to_string(), emission);
+        warnings.push(format!(
+            "line {}: forward drop {} V mapped to is_a={} A at emission {}",
+            raw.line, forward_drop, saturation, emission
+        ));
+    } else {
+        warnings.push(format!(
+            "line {}: forward drop {} V could not be mapped; using the model default",
+            raw.line, forward_drop
+        ));
+    }
+}
+
+fn parse_diode_like(
+    raw: &RawElement,
+    kind: &str,
+    params: &mut HashMap<String, f64>,
+    warnings: &mut Vec<String>,
+) -> Result<(), UnsupportedRecord> {
+    let model_flag = (raw.flags & 2) != 0;
+    let forward_drop_flag = (raw.flags & 1) != 0;
+    let mut index = 0usize;
+    if model_flag {
+        let name = raw.tokens.first().cloned().unwrap_or_else(|| "default".to_string());
+        let name = name.replace("%20", " ");
+        if !apply_diode_preset(kind, &name, params) {
+            return Err(make_unsupported(
+                raw,
+                format!("diode model {name:?} is not supported"),
+            ));
+        }
+        index += 1;
+    }
+    let forward_drop = if forward_drop_flag {
+        let value = parse_f64_token(raw, &raw.tokens, index, "forward drop")?;
+        index += 1;
+        Some(value)
+    } else {
+        None
+    };
+    if kind == "zener" && !model_flag {
+        let voltage = parse_f64_token(raw, &raw.tokens, index, "zener voltage")?;
+        params.insert("breakdown_v".to_string(), voltage);
+    }
+    if let Some(forward_drop) = forward_drop {
+        let emission = params.get("emission").copied().unwrap_or(2.0);
+        apply_forward_drop(raw, forward_drop, emission, params, warnings);
+    }
+    if kind == "led" {
+        warnings.push(format!(
+            "line {}: LED color and maximum-brightness current are not imported",
+            raw.line
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn parse_element(
@@ -127,22 +216,7 @@ pub(crate) fn parse_element(
                 raw.line
             ));
         }
-        "diode" => {
-            let model_flag = (raw.flags & 2) != 0;
-            let fwdrop_flag = (raw.flags & 1) != 0;
-            if model_flag {
-                let model_name = raw.tokens.first().cloned().unwrap_or_else(|| "default".to_string());
-                let model_name = model_name.replace("%20", " ");
-                if model_name != "default" {
-                    return Err(make_unsupported(
-                        raw,
-                        format!("custom diode model {model_name:?} is not supported"),
-                    ));
-                }
-            } else if fwdrop_flag {
-                warnings.push(format!("line {}: diode FW-drop is not imported", raw.line));
-            }
-        }
+        "diode" | "led" | "zener" => parse_diode_like(raw, kind, &mut params, warnings)?,
         "bjt" => {
             // Canonical dump: [pnp, lastvbe, lastvbc, beta, modelName?]
             // Legacy/short dumps: [pnp, beta] or [pnp].

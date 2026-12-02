@@ -207,6 +207,16 @@ fn vactrol_fixture() {
 }
 
 #[test]
+fn zener_breakdown_fixture() {
+    run_fixture("11-zener-breakdown.json");
+}
+
+#[test]
+fn led_forward_fixture() {
+    run_fixture("12-led-forward.json");
+}
+
+#[test]
 fn falstad_import_fixtures() {
     for name in ["08-falstad-divider.json", "09-unsupported-import.json"] {
         let fixture = fixture(name);
@@ -252,6 +262,38 @@ fn falstad_import_fixtures() {
 }
 
 #[test]
+fn diode_family_imports_named_models_and_legacy_forward_drop() {
+    let dump = concat!(
+        "$ 1 5.0E-6 10 63 10.0 62\n",
+        "d 100 100 200 100 2 1N5711\n",
+        "d 100 200 200 200 1 0.7\n",
+        "162 100 300 200 300 2 default-led 1 0 0 0.01\n",
+        "z 100 400 200 400 1 0.805904783 5.6\n",
+    );
+    let import = falstad::parse_falstad_text(dump).unwrap();
+    assert!(import.unsupported.is_empty(), "unexpected unsupported: {:?}", import.unsupported);
+    let kinds: Vec<&str> = import.document.elements.iter().map(|element| element.kind.as_str()).collect();
+    assert_eq!(kinds, ["diode", "diode", "led", "zener"]);
+
+    let named = &import.document.elements[0];
+    assert!((named.params["is_a"] - 315e-9).abs() < 1e-15);
+    assert!((named.params["emission"] - 2.03).abs() < 1e-9);
+
+    let legacy = &import.document.elements[1];
+    assert!(legacy.params["is_a"] > 1e-12, "forward drop should map to a saturation current");
+
+    let led = &import.document.elements[2];
+    assert!((led.params["is_a"] - 93.2e-12).abs() < 1e-16);
+    assert!((led.params["emission"] - 3.73).abs() < 1e-9);
+
+    let zener = &import.document.elements[3];
+    assert!((zener.params["breakdown_v"] - 5.6).abs() < 1e-9);
+    assert!(zener.params["is_a"] > 1e-12);
+    assert!(import.warnings.iter().any(|warning| warning.contains("forward drop")));
+    assert!(import.warnings.iter().any(|warning| warning.contains("LED color")));
+}
+
+#[test]
 fn document_round_trip_fixtures() {
     for name in [
         "01-divider-dc.json",
@@ -259,6 +301,8 @@ fn document_round_trip_fixtures() {
         "04-rlc-settling.json",
         "07-mosfet-linear.json",
         "10-vactrol.json",
+        "11-zener-breakdown.json",
+        "12-led-forward.json",
     ] {
         let fixture = fixture(name);
         let document = circuit_doc::parse_document(&fixture.get("circuit").unwrap().to_json()).unwrap();

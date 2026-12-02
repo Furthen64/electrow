@@ -44,7 +44,7 @@ Additional integration checks in `engine/tests/validation.rs`: document round tr
 
 ## Deliberate deviations from the references
 
-Documented in [solver-algorithms.md](solver-algorithms.md): trapezoidal integration only, no `gmin` ramp, 0.1 V Newton step limit, no hidden `1e8` Ω floating-node resistor, dense-only LU with a relative pivot threshold, diode breakdown not implemented. None of these change the analytic fixtures above; donor-trace comparison remains open. AC waveforms, controlled sources, op-amps and digital gates are not part of the MVP, so a true diode rectifier fixture is deferred rather than fabricated.
+Documented in [solver-algorithms.md](solver-algorithms.md): trapezoidal integration only, no `gmin` ramp, 0.1 V Newton step limit, no hidden `1e8` Ω floating-node resistor, dense-only LU with a relative pivot threshold, Zener breakdown as a translated exponential rather than a physical avalanche model. None of these change the analytic fixtures above; donor-trace comparison remains open. AC waveforms, controlled sources, op-amps and digital gates are not part of the MVP, so a true diode rectifier fixture is deferred rather than fabricated.
 
 ## Not yet validated
 

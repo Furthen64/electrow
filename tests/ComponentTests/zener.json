@@ -1,0 +1,22 @@
+{
+  "name": "zener",
+  "ops": [
+    {"op": "add", "element_id": "g", "kind": "ground", "node_ids": ["gnd"]},
+    {"op": "add", "element_id": "v1", "kind": "voltage_source", "node_ids": ["n1", "gnd"]},
+    {"op": "add", "element_id": "r1", "kind": "resistor", "node_ids": ["n1", "n2"]},
+    {"op": "add", "element_id": "z1", "kind": "zener", "node_ids": ["gnd", "n2"]}
+  ],
+  "params": [
+    {"element_id": "v1", "params": {"voltage_v": 10.0}},
+    {"element_id": "r1", "params": {"resistance_ohm": 1000.0}},
+    {"element_id": "z1", "params": {"breakdown_v": 5.6}}
+  ],
+  "step": {"dt_s": 5e-06, "steps": 400},
+  "expect": {
+    "diagnostics": "empty",
+    "nodes": {"n2": {"expected": 5.6, "tolerance": 0.4}},
+    "measurements": [
+      {"element_id": "z1", "quantity": "current", "expected": -0.0044, "tolerance": 0.001}
+    ]
+  }
+}

@@ -12,6 +12,8 @@ export const PALETTE = [
   { label: "Capacitor", kind: "capacitor", defaults: {} },
   { label: "Inductor", kind: "inductor", defaults: {} },
   { label: "Diode", kind: "diode", defaults: {} },
+  { label: "LED", kind: "led", defaults: {} },
+  { label: "Zener", kind: "zener", defaults: {} },
   { label: "Switch", kind: "switch", defaults: {} },
   { label: "Ground", kind: "ground", defaults: {} },
 ];
@@ -131,6 +133,15 @@ export class Editor {
 
   registryFor(kind) {
     return this.registry?.get(kind) || null;
+  }
+
+  presetsFor(kind) {
+    const presets = {};
+    if (kind === "bjt") Object.assign(presets, BJT_PRESETS);
+    for (const preset of this.registryFor(kind)?.presets || []) {
+      presets[preset.name] = preset.params;
+    }
+    return presets;
   }
 
   setTool(tool) {
@@ -639,10 +650,10 @@ export class Editor {
       this.status("Another edit is in progress");
       return false;
     }
-    const values = BJT_PRESETS[name];
     const element = this.document.find(id);
-    if (!values || !element || element.kind !== "bjt") {
-      this.status("Select a bjt element and choose a preset");
+    const values = element ? this.presetsFor(element.kind)[name] : null;
+    if (!values || !element) {
+      this.status("Select a component and choose a compatible preset");
       return false;
     }
     const token = this.document.setParams(id, { ...values });
@@ -741,7 +752,27 @@ export class Editor {
     const toggle = document.getElementById("btn-toggle-switch");
     if (toggle) toggle.hidden = element.kind !== "switch";
     const presetRow = panel.querySelector("[data-preset]");
-    if (presetRow) presetRow.hidden = element.kind !== "bjt";
+    const presets = this.presetsFor(element.kind);
+    const names = Object.keys(presets);
+    if (presetRow) {
+      presetRow.hidden = names.length === 0;
+      const presetLabel = panel.querySelector("[data-preset-label]");
+      if (presetLabel) presetLabel.textContent = `${registry?.label || element.kind} preset`;
+      const select = document.getElementById("prop-preset");
+      if (select) {
+        select.replaceChildren();
+        const blank = document.createElement("option");
+        blank.value = "";
+        blank.textContent = "choose…";
+        select.append(blank);
+        for (const name of names) {
+          const option = document.createElement("option");
+          option.value = name;
+          option.textContent = name;
+          select.append(option);
+        }
+      }
+    }
   }
 
   async applyPropertyField(element, param, input, error) {

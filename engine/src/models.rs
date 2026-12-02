@@ -518,6 +518,93 @@ static DIODE_PARAMS: &[ParamSpec] = &[
     },
 ];
 
+static LED_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "is_a",
+        default: 93.2e-12,
+        positive: true,
+        binary: false,
+        description: "Saturation current (A)",
+        label: "Saturation current",
+        unit: "A",
+    },
+    ParamSpec {
+        key: "emission",
+        default: 3.73,
+        positive: true,
+        binary: false,
+        description: "Emission coefficient (dimensionless)",
+        label: "Emission coefficient",
+        unit: "1",
+    },
+];
+
+static ZENER_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "is_a",
+        default: 1.7143528192808883e-7,
+        positive: true,
+        binary: false,
+        description: "Saturation current (A)",
+        label: "Saturation current",
+        unit: "A",
+    },
+    ParamSpec {
+        key: "emission",
+        default: 2.0,
+        positive: true,
+        binary: false,
+        description: "Emission coefficient (dimensionless)",
+        label: "Emission coefficient",
+        unit: "1",
+    },
+    ParamSpec {
+        key: "breakdown_v",
+        default: 5.6,
+        positive: true,
+        binary: false,
+        description: "Reverse breakdown voltage (V)",
+        label: "Breakdown voltage",
+        unit: "V",
+    },
+];
+
+#[derive(Clone, Copy)]
+pub struct PresetSpec {
+    pub name: &'static str,
+    pub params: &'static [(&'static str, f64)],
+}
+
+pub static DIODE_PRESETS: &[PresetSpec] = &[
+    PresetSpec { name: "default", params: &[("is_a", 1.7143528192808883e-7), ("emission", 2.0)] },
+    PresetSpec { name: "spice-default", params: &[("is_a", 1e-14), ("emission", 1.0)] },
+    PresetSpec { name: "1N5711", params: &[("is_a", 315e-9), ("emission", 2.03)] },
+    PresetSpec { name: "1N4004", params: &[("is_a", 18.8e-9), ("emission", 2.0)] },
+];
+
+pub static LED_PRESETS: &[PresetSpec] = &[
+    PresetSpec { name: "default-led", params: &[("is_a", 93.2e-12), ("emission", 3.73)] },
+    PresetSpec { name: "old-default-led", params: &[("is_a", 2.2349907006671927e-18), ("emission", 2.0)] },
+    PresetSpec { name: "default-optocoupler-led", params: &[("is_a", 1.714e-7), ("emission", 4.077)] },
+];
+
+pub static ZENER_PRESETS: &[PresetSpec] = &[
+    PresetSpec { name: "default-zener", params: &[("is_a", 1.7143528192808883e-7), ("emission", 2.0), ("breakdown_v", 5.6)] },
+];
+
+pub fn presets_for(kind: &str) -> &'static [PresetSpec] {
+    match kind {
+        "diode" => DIODE_PRESETS,
+        "led" => LED_PRESETS,
+        "zener" => ZENER_PRESETS,
+        _ => &[],
+    }
+}
+
+pub fn preset_by_name(kind: &str, name: &str) -> Option<&'static PresetSpec> {
+    presets_for(kind).iter().find(|preset| preset.name == name)
+}
+
 pub static MODELS: &[ModelSpec] = &[
     ModelSpec {
         kind: "wire",
@@ -624,6 +711,22 @@ pub static MODELS: &[ModelSpec] = &[
         params: DIODE_PARAMS,
     },
     ModelSpec {
+        kind: "led",
+        label: "LED",
+        terminals: &["anode", "cathode"],
+        nonlinear: true,
+        description: "Light-emitting diode (Shockley) with current-driven display",
+        params: LED_PARAMS,
+    },
+    ModelSpec {
+        kind: "zener",
+        label: "Zener diode",
+        terminals: &["anode", "cathode"],
+        nonlinear: true,
+        description: "Diode with reverse breakdown based on breakdown voltage",
+        params: ZENER_PARAMS,
+    },
+    ModelSpec {
         kind: "vactrol",
         label: "Vactrol",
         terminals: &["led_anode", "led_cathode", "cell_a", "cell_b"],
@@ -702,7 +805,7 @@ mod tests {
     fn registry_covers_supported_kinds() {
         for kind in [
             "wire", "ground", "resistor", "voltage_source", "current_source", "capacitor",
-            "inductor", "diode", "switch", "bjt", "mosfet", "vactrol",
+            "inductor", "diode", "led", "zener", "switch", "bjt", "mosfet", "vactrol",
         ] {
             assert!(model_spec(kind).is_some(), "missing {kind}");
         }
@@ -760,6 +863,17 @@ pub fn metadata_json() -> crate::json::Value {
                     ])
                 })
                 .collect();
+            let presets: Vec<Value> = presets_for(spec.kind)
+                .iter()
+                .map(|preset| {
+                    Value::Object(vec![
+                        ("name".to_string(), Value::String(preset.name.to_string())),
+                        ("params".to_string(), Value::Object(
+                            preset.params.iter().map(|(key, value)| (key.to_string(), Value::Number(*value))).collect()
+                        )),
+                    ])
+                })
+                .collect();
             Value::Object(vec![
                 ("kind".to_string(), Value::String(spec.kind.to_string())),
                 ("label".to_string(), Value::String(spec.label.to_string())),
@@ -767,6 +881,7 @@ pub fn metadata_json() -> crate::json::Value {
                 ("nonlinear".to_string(), Value::Bool(spec.nonlinear)),
                 ("description".to_string(), Value::String(spec.description.to_string())),
                 ("params".to_string(), Value::Array(params)),
+                ("presets".to_string(), Value::Array(presets)),
             ])
         })
         .collect();

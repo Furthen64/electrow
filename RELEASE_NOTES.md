@@ -15,7 +15,7 @@ MVP source release. Rust worker + Python local HTTP server + vanilla-JS browser 
 
 ### Known limitations
 
-- Idealized device models are not SPICE-equivalent. No saturation/Early effects, body diodes, controlled sources, op-amps, digital gates, diode breakdown or avalanche/noise.
+- Idealized device models are not SPICE-equivalent. No saturation/Early effects, body diodes, controlled sources, op-amps, digital gates or avalanche/noise. Zener breakdown uses a translated-exponential approximation.
 - AC waveform sources and true rectifier fixtures are not supported; Falstad dumps with unsupported records report them instead of substituting models.
 - Browser geometry is display-only in the circuit document; imported documents without geometry are auto-laid-out.
 - LAN mode disables Host/Origin checks and is for trusted development networks only.

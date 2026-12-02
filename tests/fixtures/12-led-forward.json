@@ -1,0 +1,22 @@
+{
+  "id": "led-forward",
+  "version": 1,
+  "source": "analytic",
+  "description": "5 V through 1 kohm into a default-model LED: forward conduction with a current available for the current-driven display.",
+  "circuit": {
+    "format": "electrow-circuit",
+    "version": 1,
+    "circuit_id": "fixture-led",
+    "elements": [
+      {"id": "gnd", "kind": "ground", "nodes": ["gnd"]},
+      {"id": "v1", "kind": "voltage_source", "nodes": ["n1", "gnd"], "params": {"voltage_v": 5}},
+      {"id": "r1", "kind": "resistor", "nodes": ["n1", "n2"], "params": {"resistance_ohm": 1000}},
+      {"id": "l1", "kind": "led", "nodes": ["n2", "gnd"]}
+    ]
+  },
+  "settings": {"dt_s": 5e-6, "steps": 200},
+  "checks": [
+    {"type": "node", "id": "n2", "expected": 1.8, "atol": 0.3},
+    {"type": "range", "id": "l1", "min": 0.001, "max": 0.006}
+  ]
+}

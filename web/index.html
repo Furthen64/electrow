@@ -168,11 +168,8 @@
           <div class="terminal-chips" data-terminals></div>
           <div class="prop-fields" data-fields></div>
           <div class="form-row" data-preset hidden>
-            <label>BJT preset<select id="prop-preset">
+            <label><span data-preset-label>Preset</span><select id="prop-preset">
               <option value="">choose…</option>
-              <option value="2N2222">2N2222</option>
-              <option value="2N2222A">2N2222A</option>
-              <option value="2N3904">2N3904</option>
             </select></label>
             <button id="btn-apply-preset-props" type="button">Apply preset</button>
           </div>
@@ -253,6 +250,8 @@
             <option value="capacitor">capacitor</option>
             <option value="inductor">inductor</option>
             <option value="diode">diode</option>
+            <option value="led">led</option>
+            <option value="zener">zener</option>
             <option value="switch">switch</option>
             <option value="bjt">bjt</option>
             <option value="mosfet">mosfet</option>
@@ -278,6 +277,7 @@
             <option value="vt">Threshold voltage (V)</option>
             <option value="is_a">Saturation current (A)</option>
             <option value="emission">Emission coefficient</option>
+            <option value="breakdown_v">Breakdown voltage (V)</option>
             <option value="pnp">PNP variant (0/1)</option>
             <option value="dark_resistance_ohm">Dark resistance (Ω)</option>
             <option value="resistance_at_1ma_ohm">Resistance at 1 mA (Ω)</option>

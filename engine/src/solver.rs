@@ -1004,6 +1004,24 @@ impl Circuit {
         (current, conductance)
     }
 
+    fn zener_current(element: &Element, voltage: f64) -> (f64, f64) {
+        const VT: f64 = 0.025865;
+        let (is, thermal) = Self::diode_parameters(element);
+        let breakdown = element.params.get("breakdown_v").copied().unwrap_or(5.6);
+        let forward_exp = (voltage / thermal).clamp(-100.0, 50.0);
+        let forward = forward_exp.exp();
+        if voltage >= 0.0 || breakdown <= 0.0 {
+            return (is * (forward - 1.0), is * forward / thermal);
+        }
+        let ratio = (0.005 / is - 1.0).max(f64::MIN_POSITIVE);
+        let zoffset = breakdown - VT * ratio.ln();
+        let reverse_exp = ((-voltage - zoffset) / VT).clamp(-100.0, 50.0);
+        let reverse = reverse_exp.exp();
+        let current = is * (forward - reverse - 1.0);
+        let conductance = is * (forward / thermal + reverse / VT);
+        (current, conductance)
+    }
+
     fn vactrol_led_current(voltage: f64) -> (f64, f64) {
         const IS: f64 = 3.203535273232067e-9;
         const EMISSION: f64 = 4.077;
@@ -1164,9 +1182,13 @@ impl Circuit {
                     matrix.stamp_current(a, b, ieq);
                     meta.insert(element.id.clone(), ElementMeta::Passive { g, ieq });
                 }
-                "diode" => {
+                "diode" | "led" | "zener" => {
                     let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
-                    let (current, g) = Self::diode_current(element, previous.v);
+                    let (current, g) = if element.kind == "zener" {
+                        Self::zener_current(element, previous.v)
+                    } else {
+                        Self::diode_current(element, previous.v)
+                    };
                     let ieq = current - g * previous.v;
                     matrix.stamp_conductance(a, b, g);
                     matrix.stamp_current(a, b, ieq);
@@ -1437,7 +1459,7 @@ impl Circuit {
         let id = element.id.clone();
         let mut change = 0.0;
         match element.kind.as_str() {
-            "diode" => {
+            "diode" | "led" | "zener" => {
                 let a = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
                 let b = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
                 let new_voltage = voltages.get(a).copied().unwrap_or(0.0)
@@ -1544,7 +1566,7 @@ impl Circuit {
             .elements
             .iter()
             .enumerate()
-            .filter(|(_, e)| matches!(e.kind.as_str(), "diode" | "bjt" | "mosfet" | "vactrol"))
+            .filter(|(_, e)| matches!(e.kind.as_str(), "diode" | "led" | "zener" | "bjt" | "mosfet" | "vactrol"))
             .map(|(index, _)| index)
             .collect();
         let mut iterations = 0;
@@ -1592,7 +1614,7 @@ impl Circuit {
             .elements
             .iter()
             .enumerate()
-            .filter(|(_, e)| matches!(e.kind.as_str(), "diode" | "bjt" | "mosfet" | "vactrol"))
+            .filter(|(_, e)| matches!(e.kind.as_str(), "diode" | "led" | "zener" | "bjt" | "mosfet" | "vactrol"))
             .map(|(index, _)| index)
             .collect();
         let mut matrix = std::mem::take(&mut self.scratch);
@@ -1952,6 +1974,66 @@ mod tests {
         let current = circuit.measurement("d1", "current").unwrap();
         assert!((diode_voltage - 0.576).abs() < 0.02);
         assert!((current - 0.00442).abs() < 0.0002);
+    }
+
+    #[test]
+    fn led_uses_the_diode_model_and_reports_forward_current() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("v1", "voltage_source", &["n1", "gnd"]),
+                op_add("r1", "resistor", &["n1", "n2"]),
+                op_add("l1", "led", &["n2", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "v1", VOLT, 5.0);
+        param(&mut circuit, "r1", OHM, 1000.0);
+        let outcome = circuit.step(5e-6, 200);
+        assert!(!outcome.failed, "LED step must converge: {:?}", outcome.diagnostics);
+        let led_voltage = voltage(&circuit, "n2");
+        let current = circuit.measurement("l1", "current").unwrap();
+        assert!((led_voltage - 1.8).abs() < 0.3, "led voltage {led_voltage}");
+        assert!(current > 0.001 && current < 0.006, "led current {current}");
+    }
+
+    #[test]
+    fn zener_clamps_reverse_voltage_and_reports_breakdown_current() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("v1", "voltage_source", &["n1", "gnd"]),
+                op_add("r1", "resistor", &["n1", "n2"]),
+                op_add("z1", "zener", &["gnd", "n2"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "v1", VOLT, 10.0);
+        param(&mut circuit, "r1", OHM, 1000.0);
+        let outcome = circuit.step(5e-6, 400);
+        assert!(!outcome.failed, "Zener step must converge: {:?}", outcome.diagnostics);
+        let clamped = voltage(&circuit, "n2");
+        let current = circuit.measurement("z1", "current").unwrap();
+        assert!((clamped - 5.6).abs() < 0.4, "clamped voltage {clamped}");
+        assert!(current < -0.003 && current > -0.006, "breakdown current {current}");
+    }
+
+    #[test]
+    fn zener_conducts_forward_like_a_diode() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("v1", "voltage_source", &["n1", "gnd"]),
+                op_add("r1", "resistor", &["n1", "n2"]),
+                op_add("z1", "zener", &["n2", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "v1", VOLT, 5.0);
+        param(&mut circuit, "r1", OHM, 1000.0);
+        let outcome = circuit.step(5e-6, 200);
+        assert!(!outcome.failed, "Zener forward step must converge: {:?}", outcome.diagnostics);
+        assert!(circuit.measurement("z1", "current").unwrap() > 0.001);
     }
 
     #[test]
