@@ -43,7 +43,7 @@ export class Transport {
   send(cmd, args = {}, options = {}) {
     const request = this.requestQueue.then(async () => {
       const response = await this.sendNow(cmd, args, options);
-      if (response.ok && cmd !== "snapshot" && cmd !== "acquire") await this.refreshNow();
+      if (response.ok && cmd !== "snapshot" && cmd !== "acquire" && cmd !== "model_list") await this.refreshNow();
       return response;
     });
     this.requestQueue = request.catch(() => {});

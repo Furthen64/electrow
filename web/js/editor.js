@@ -24,6 +24,8 @@ export const BJT_PRESETS = {
 
 export class Editor {
   constructor({ transport, view, document, scope, onStatus, onDirty, onSave, onOpen, onNew, onScopeChange, onCircuitReset }) {
+    this._syncTail = Promise.resolve();
+    this._syncDepth = 0;
     this.transport = transport;
     this.view = view;
     this.document = document;
@@ -464,8 +466,17 @@ export class Editor {
     this.view.selected = this.selected;
   }
 
-  async sync() {
-    if (this.busy) return null;
+  sync() {
+    if (this._syncDepth > 0) {
+      return this._doSync();
+    }
+    const run = this._syncTail.then(() => this._doSync());
+    this._syncTail = run.catch(() => {});
+    return run;
+  }
+
+  async _doSync() {
+    this._syncDepth += 1;
     this.busy = true;
     let result = null;
     try {
@@ -481,7 +492,10 @@ export class Editor {
         this.refreshPropertiesPanel();
       }
       await this.subscribeSignals();
+    } catch (error) {
+      result = { ok: false, error: { code: "sync_failed", message: String(error) } };
     } finally {
+      this._syncDepth -= 1;
       this.busy = false;
     }
     return result;

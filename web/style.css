@@ -468,3 +468,29 @@ button.tool.active { background: var(--accent-dark); border-color: var(--accent)
 .import-report ul { margin: 0 0 0.5rem; padding-left: 1.25rem; max-height: 8rem; overflow: auto; }
 .import-report li { margin: 0.15rem 0; }
 .import-report .warn { color: var(--warn); }
+
+.schematic-row {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 1rem;
+  align-items: stretch;
+}
+.schematic-panel { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.schematic-panel .schematic-canvas { flex: 1 1 auto; height: auto; min-height: 420px; }
+.transport-panel {
+  flex: 0 0 128px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  align-items: stretch;
+  justify-content: flex-start;
+}
+.transport-panel h2 { font-size: 0.85rem; }
+.t-btn { width: 100%; text-align: center; padding: 0.6rem 0.4rem; }
+.t-btn.running { background: var(--good); border-color: var(--good); color: #082015; }
+@media (max-width: 900px) {
+  .schematic-row { flex-direction: column; }
+  .transport-panel { flex-direction: row; flex-wrap: wrap; }
+  .transport-panel h2 { width: 100%; }
+  .t-btn { width: auto; flex: 1 1 30%; }
+}

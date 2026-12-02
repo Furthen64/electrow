@@ -29,8 +29,10 @@ const editor = new Editor({
   onNew: () => newCircuit(),
   onScopeChange: () => renderScopeChannels(),
   onCircuitReset: () => {
+    if (manualSignal) {
+      void transport.send("unsubscribe", { stream_id: "scope-1" }, { silent: true });
+    }
     manualSignal = null;
-    void transport.send("unsubscribe", { stream_id: "scope-1" }, { silent: true });
     renderScopeChannels();
   },
 });
@@ -293,8 +295,13 @@ transport.onSessionLost = async () => {
 };
 
 transport.onStateChange = ({ polling }) => {
-  document.getElementById("btn-run").classList.toggle("running", polling);
+  for (const id of ["btn-run", "t-run"]) {
+    document.getElementById(id)?.classList.toggle("running", polling);
+  }
 };
+for (const [t, target] of [["t-run","btn-run"],["t-pause","btn-pause"],["t-step","btn-step"],["t-reset","btn-reset"]]) {
+  document.getElementById(t)?.addEventListener("click", () => document.getElementById(target)?.click());
+}
 
 async function showResult(promiseOrResult) {
   const result = await promiseOrResult;
@@ -371,6 +378,7 @@ function focusField(id) {
 
 function bindMenus() {
   const menubar = document.getElementById("menubar");
+  if (!menubar) return;
   const triggers = [...menubar.querySelectorAll(".menu-trigger")];
   const popover = (trigger) => document.getElementById(trigger.getAttribute("aria-controls"));
 

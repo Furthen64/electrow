@@ -647,7 +647,12 @@ export class CircuitDocument {
     this.commit((current) => {
       current.length = 0;
       for (const element of elements) current.push(clone([element])[0]);
-      this.nextId = Math.max(this.nextId, elements.length + 1);
+      let maxId = 0;
+      for (const element of elements) {
+        const match = /^d(\d+)$/.exec(element.id || "");
+        if (match) maxId = Math.max(maxId, Number(match[1]));
+      }
+      this.nextId = Math.max(this.nextId, maxId + 1, elements.length + 1);
     });
   }
 
