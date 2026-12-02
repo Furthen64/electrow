@@ -268,10 +268,10 @@ export class Editor {
 
   applyDrag(ids, dx, dy) {
     const mode = this.dragMode || "element";
-    if (mode === "all") return this.document.moveAll(dx, dy);
-    if (mode === "row") return this.document.moveRow(ids, dx, dy);
-    if (mode === "column") return this.document.moveColumn(ids, dx, dy);
-    return this.document.moveSelection(ids, dx, dy);
+    if (mode === "all") return this.document.moveAll(dx, dy, true);
+    if (mode === "row") return this.document.moveRow(ids, dx, dy, true);
+    if (mode === "column") return this.document.moveColumn(ids, dx, dy, true);
+    return this.document.moveSelection(ids, dx, dy, true);
   }
 
   // ---- clipboard ----

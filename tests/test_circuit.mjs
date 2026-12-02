@@ -146,5 +146,31 @@ check("insertCopies originals intact", doc.find(r).x === 100 && doc.find(r).y ==
   check("acceptance original pin order stable", JSON.stringify(orig[0].nodes) === JSON.stringify(["nC","nD","nE"]));
 }
 
+{
+  const d3 = new CircuitDocument();
+  d3.add("ground", 220, 300, 220, 300);
+  d3.add("voltage_source", 220, 100, 220, 300);
+  d3.add("resistor", 220, 100, 420, 100);
+  const lower = d3.add("resistor", 420, 100, 420, 300);
+  d3.add("wire", 420, 300, 220, 300);
+  const original = JSON.stringify(d3.find(lower).nodes);
+
+  d3.moveSelection([lower], 200, 0, true);
+  const detached = d3.find(lower).nodes;
+  check("drag out detaches terminals", detached.every((n) => !["n420_100", "n420_300"].includes(n)), detached.join(","));
+  check("drag out leaves host nodes intact", d3.find(d3.elements[2].id).nodes.join(",") === "n220_100,n420_100");
+
+  d3.moveSelection([lower], -200, 0, true);
+  check("drag back reconnects", JSON.stringify(d3.find(lower).nodes) === original, d3.find(lower).nodes.join(","));
+
+  d3.undo();
+  check("drag is one undo", d3.find(lower).nodes.join(",") === detached.join(","));
+
+  const d4 = new CircuitDocument();
+  const r4 = d4.add("resistor", 100, 100, 200, 100, null, null, ["nA", "nB"]);
+  d4.moveSelection([r4], 60, 40);
+  check("plain move keeps logical nodes", JSON.stringify(d4.find(r4).nodes) === JSON.stringify(["nA", "nB"]));
+}
+
 console.log(failures ? `${failures} FAILURES` : "ALL OK");
 process.exit(failures ? 1 : 0);

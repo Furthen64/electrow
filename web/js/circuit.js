@@ -347,7 +347,37 @@ export class CircuitDocument {
     });
   }
 
-  moveSelection(ids, dx, dy) {
+  reflowNodes(elements, ids) {
+    const terminalsAt = new Map();
+    for (const element of elements) {
+      const points = terminalPoints(element);
+      element.nodes.forEach((node, index) => {
+        const point = points[index];
+        if (!point) return;
+        const key = `${snap(point.x)},${snap(point.y)}`;
+        if (!terminalsAt.has(key)) terminalsAt.set(key, []);
+        terminalsAt.get(key).push({ id: element.id, node });
+      });
+    }
+    const moved = new Set(ids.filter((id) => this.find(id)));
+    for (const id of moved) {
+      const element = elements.find((candidate) => candidate.id === id);
+      if (!element) continue;
+      const points = terminalPoints(element);
+      const local = new Map();
+      element.nodes = element.nodes.map((node, index) => {
+        const point = points[index];
+        if (!point) return node;
+        const key = `${snap(point.x)},${snap(point.y)}`;
+        const peer = (terminalsAt.get(key) || []).find((entry) => entry.id !== id);
+        if (peer) return peer.node;
+        if (!local.has(key)) local.set(key, this.freshNode());
+        return local.get(key);
+      });
+    }
+  }
+
+  moveSelection(ids, dx, dy, reflow = false) {
     const idSet = new Set(ids);
     if (!this.elements.some((element) => idSet.has(element.id))) return;
     this.commit((elements) => {
@@ -358,6 +388,7 @@ export class CircuitDocument {
         element.x2 = snap(element.x2 + dx);
         element.y2 = snap(element.y2 + dy);
       }
+      if (reflow) this.reflowNodes(elements, ids);
     });
   }
 
@@ -560,11 +591,11 @@ export class CircuitDocument {
   }
 
   // Row/column/whole-circuit drag variants of moveSelection (one undo).
-  moveRow(ids, dx, dy = 0) { return this.moveMode(ids, dx, dy, "row"); }
-  moveColumn(ids, dx, dy = 0) { return this.moveMode(ids, dx, dy, "column"); }
-  moveAll(dx, dy) { return this.moveMode(null, dx, dy, "all"); }
+  moveRow(ids, dx, dy = 0, reflow = false) { return this.moveMode(ids, dx, dy, "row", reflow); }
+  moveColumn(ids, dx, dy = 0, reflow = false) { return this.moveMode(ids, dx, dy, "column", reflow); }
+  moveAll(dx, dy, reflow = false) { return this.moveMode(null, dx, dy, "all", reflow); }
 
-  moveMode(ids, dx, dy, mode) {
+  moveMode(ids, dx, dy, mode, reflow = false) {
     let targets;
     if (mode === "all") {
       targets = new Set(this.elements.map((element) => element.id));
@@ -595,6 +626,7 @@ export class CircuitDocument {
         element.x2 = snap(element.x2 + dx);
         element.y2 = snap(element.y2 + dy);
       }
+      if (reflow) this.reflowNodes(elements, [...targets]);
     });
   }
 

@@ -253,20 +253,19 @@ async function main() {
   results.push(report("run advances simulated time", parsedTime > 0.0001, afterRun.time));
   results.push(report("scope draws traces", afterRun.scopePixels > 10, `${afterRun.scopePixels} lit samples`));
 
-  // Break the circuit while running: move the lower resistor off its node.
+  // Break the circuit while running with the same drag path a user takes.
   await click("btn-run");
   await wait(600);
   const broken = await evaluate(`(async () => {
     const e = window.__electrow.editor;
     const resistors = e.document.elements.filter(x => x.kind === "resistor");
     const lower = resistors[resistors.length - 1];
-    lower.x2 += 200;
-    lower.nodes = [lower.nodes[0], "n620_300"];
-    await e.sync();
-    await new Promise(resolve => setTimeout(resolve, 400));
+    e.view.callbacks.onMove([lower.id], 200, 0);
+    await new Promise(resolve => setTimeout(resolve, 500));
     const snapshot = window.__electrow.view.snapshot;
     return {
       id: lower.id,
+      nodes: lower.nodes,
       status: snapshot?.status,
       closedLoop: snapshot?.closed_loop,
       running: snapshot?.running,
@@ -276,7 +275,7 @@ async function main() {
       solver: document.getElementById("backend-solver").textContent
     };
   })()`);
-  results.push(report("moving a component away blocks Run and stops current animation",
+  results.push(report("dragging a component out of the circuit blocks Run and stops current animation",
     broken.status === "failed" && broken.closedLoop === false &&
     broken.runDisabled === true && broken.diagnostics.includes("open_path") &&
     Math.abs(broken.current) < 1e-9,
@@ -284,10 +283,8 @@ async function main() {
   const repaired = await evaluate(`(async () => {
     const e = window.__electrow.editor;
     const lower = e.document.elements.find(x => x.id === "${broken.id}");
-    lower.x2 -= 200;
-    lower.nodes = [lower.nodes[0], "n420_300"];
-    await e.sync();
-    await new Promise(resolve => setTimeout(resolve, 400));
+    e.view.callbacks.onMove([lower.id], -200, 0);
+    await new Promise(resolve => setTimeout(resolve, 500));
     const snapshot = window.__electrow.view.snapshot;
     return {
       status: snapshot?.status,
