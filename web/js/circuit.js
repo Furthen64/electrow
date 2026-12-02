@@ -702,6 +702,8 @@ export class CircuitDocument {
         ops,
       });
       if (!result.ok) {
+        // Engine did not accept this gesture; keep the document optimistic and
+        // claim nothing about it. Callers with a gesture token revert via revertCommit.
         this.synced = baseline;
         return result;
       }
@@ -716,6 +718,7 @@ export class CircuitDocument {
       });
     }
     const baselineMap = new Map(baseline.map((element) => [element.id, element]));
+    const succeededParams = new Map();
     for (const element of this.elements) {
       const previous = baselineMap.get(element.id);
       const changed = {};
@@ -730,9 +733,15 @@ export class CircuitDocument {
         params: changed,
       });
       if (!result.ok) {
-        this.synced = baseline;
+        // Only report the parameter edits that actually landed in the engine.
+        this.synced = baseline.map((element) => {
+          const succeeded = succeededParams.get(element.id);
+          if (!succeeded) return element;
+          return { ...element, params: { ...element.params, ...succeeded } };
+        });
         return result;
       }
+      succeededParams.set(element.id, changed);
     }
     this.synced = clone(this.elements);
     return { ok: true };
