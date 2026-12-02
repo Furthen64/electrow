@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://electrow.local/schema/interface-v1.json",
   "title": "Electrow engine interface v1",
-  "description": "Versioned command/response contract between Python backend and Rust engine. Transport: one JSON object per line over worker stdin/stdout; one request in flight per worker. Additive v1 extensions: node_voltage, differential_voltage and power quantities, optional node selectors, measurement availability and bounded cursor-based acquisition.",
+  "description": "Versioned command/response contract between Python backend and Rust engine. Transport: one JSON object per line over worker stdin/stdout; one request in flight per worker. Additive v1 extensions: node_voltage, differential_voltage and power quantities, optional node selectors, measurement availability, bounded cursor-based acquisition and Falstad text export.",
   "x-transport": {
     "framing": "newline-delimited JSON, UTF-8, one object per line",
     "max_request_bytes": 1048576,
@@ -180,6 +180,24 @@
           "properties": {
             "cmd": {
               "const": "export_circuit"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    },
+    "exportText": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/envelope"
+        },
+        {
+          "properties": {
+            "cmd": {
+              "const": "export_text"
             },
             "args": {
               "type": "object",
@@ -917,6 +935,12 @@
       "v": 1,
       "id": "cmd-7",
       "cmd": "export_circuit",
+      "args": {}
+    },
+    {
+      "v": 1,
+      "id": "cmd-8",
+      "cmd": "export_text",
       "args": {}
     }
   ]

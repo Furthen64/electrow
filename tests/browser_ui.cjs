@@ -92,7 +92,8 @@ async function main() {
       awaitPromise: true,
     });
     if (reply.result?.exceptionDetails) {
-      throw new Error(reply.result.exceptionDetails.text);
+      const d = reply.result.exceptionDetails;
+      throw new Error(`${d.text} ${d.exception?.description || d.text}`);
     }
     return reply.result?.result?.value;
   };
@@ -135,6 +136,13 @@ async function main() {
     await click("btn-export");
     const raw = await text("export-output");
     return JSON.parse(raw).elements.length;
+  };
+  const dismissDiscardBanner = async () => {
+    const hidden = await evaluate("document.getElementById('discard-warning').hidden");
+    if (hidden) return false;
+    await click("btn-discard-confirm");
+    await wait(300);
+    return true;
   };
   const screenshot = async (name) => {
     const reply = await send("Page.captureScreenshot", { format: "png" });
@@ -403,6 +411,7 @@ async function main() {
     "w 240 48 112 368 0\n";
   await evaluate(`document.getElementById('dump-input').value = ${JSON.stringify(dump)}`);
   await click("btn-load-dump");
+  await dismissDiscardBanner();
   const importResponse = await text("response");
   const imported = await exportCount();
   results.push(report("Falstad dump imports", imported === 3 && !importResponse.includes("invalid"), `${imported} elements`));
@@ -473,6 +482,61 @@ async function main() {
   const reloaded = (await exportElements()).find((e) => e.kind === "bjt");
   results.push(report("valid edit survives save/reload", reloaded?.params?.emission === 2.5,
     String(reloaded?.params?.emission)));
+
+  // Task 15: Falstad text export for the current circuit
+  await evaluate(`document.getElementById('export-format').value = 'falstad-text'`);
+  await click("btn-export");
+  await wait(300);
+  const falstadOut = await text("export-output");
+  results.push(report("Falstad text export renders dump", falstadOut.startsWith("$ ") && falstadOut.includes("\n"), `${falstadOut.length} chars`));
+  const exportWarningsHidden = await evaluate(`document.getElementById('export-warnings').hidden`);
+  results.push(report("Falstad export hides notes when nothing skipped", exportWarningsHidden === true, String(exportWarningsHidden)));
+  await evaluate(`document.getElementById('export-format').value = 'electrow-json'`);
+
+  // Task 15: Save As refuses the current file name and creates a new one
+  const nameInput = "task12-properties";
+  await evaluate(`document.getElementById('file-name').value = '${nameInput}'`);
+  await click("btn-save-as");
+  await wait(300);
+  const saveAsSame = await text("response");
+  results.push(report("Save As refuses the current name", saveAsSame.includes("Save As needs a different name"), saveAsSame.slice(0, 120)));
+  const asName = `task15-as-${Date.now()}`;
+  await evaluate(`document.getElementById('file-name').value = '${asName}'`);
+  await click("btn-save-as");
+  await wait(600);
+  await dismissDiscardBanner();
+  const saveAsOk = await text("response");
+  results.push(report("Save As creates distinct file", saveAsOk.includes(asName), saveAsOk.slice(0, 120)));
+
+  // Task 15: unsaved changes autosave a draft; Save clears it
+  await placeOnCanvas("Resistor");
+  await wait(250);
+  const draftVisible = await evaluate(`!document.getElementById('draft-badge').hidden`);
+  results.push(report("unsaved changes autosave a local draft", draftVisible === true, String(draftVisible)));
+  await evaluate(`document.getElementById('file-name').value = '${asName}'`);
+  await click("btn-save-file");
+  await wait(400);
+  const draftAfterSave = await evaluate(`document.getElementById('draft-badge').hidden`);
+  results.push(report("Save clears the local draft", draftAfterSave === true, String(draftAfterSave)));
+
+  // Task 15: drag/drop onto the import panel accepts a dump
+  await evaluate("window.__electrow.editor.newCircuit()"); await wait(500);
+  const droppedDump =
+    "$ 1 5.0E-6 10 63 10.0 62\n" +
+    "r 112 48 240 48 0 1000\n" +
+    "g 112 400 112 400 0\n";
+  const dropped = await evaluate(`(() => {
+    const dump = ${JSON.stringify(droppedDump)};
+    const panel = document.getElementById('import-panel');
+    const evt = new Event('drop', { bubbles: true, cancelable: true });
+    evt.dataTransfer = { files: [new File([dump], "dropped.txt", { type: "text/plain" })], getData: () => "" };
+    panel.dispatchEvent(evt);
+    return document.getElementById('dump-input').value.length;
+  })()`);
+  await wait(700);
+  await dismissDiscardBanner();
+  const droppedElements = await exportCount();
+  results.push(report("drag/drop onto import panel loads the dump", dropped > 0 && droppedElements === 2, `${droppedElements} elements`));
 
   // Task 12: preset applies as one undo action
   await evaluate("window.__electrow.editor.newCircuit()"); await wait(500);

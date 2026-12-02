@@ -229,6 +229,7 @@ impl Engine {
             "create" => self.create(&id, args),
             "load_circuit" => self.load_circuit(&id, args),
             "export_circuit" => self.export_circuit(&id, args),
+            "export_text" => self.export_text(&id, args),
             "topology_edit" => self.topology_edit(&id, args),
             "parameter_edit" => self.parameter_edit(&id, args),
             "model_list" => ok(&id, models::metadata_json()),
@@ -669,6 +670,22 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
             );
         }
         ok(id, value)
+    }
+
+    fn export_text(&self, id: &str, _args: &Value) -> Value {
+        let export = falstad::export_falstad_text(&self.export_document());
+        let skipped: Vec<_> = export
+            .skipped
+            .iter()
+            .map(|entry| obj(&[("element_id", text(entry.id.clone())), ("reason", text(entry.reason.clone()))]))
+            .collect();
+        let warnings: Vec<_> = export.warnings.iter().map(|w| text(w.clone())).collect();
+        ok(id, obj(&[
+            ("type", text("text")),
+            ("text", text(export.text)),
+            ("skipped", Value::Array(skipped)),
+            ("warnings", Value::Array(warnings)),
+        ]))
     }
 
     fn topology_edit(&mut self, id: &str, args: &Value) -> Value {
@@ -1751,6 +1768,35 @@ mod tests {
         assert!(!is_ok(&response));
         let code = response.get("error").and_then(|e| e.get("code")).and_then(|c| c.as_str());
         assert!(code == Some("dc_singular") || code == Some("dc_failed") || code == Some("dc_nonconvergent"));
+    }
+
+    #[test]
+    fn export_text_emits_text_and_skips_unsupported() {
+        let mut engine = Engine::new();
+        engine.handle(&request("c1", "create", &[]));
+        let ops = Value::Array(vec![
+            obj(&[("op", text("add")), ("element_id", text("ground")), ("kind", text("ground")), ("node_ids", Value::Array(vec![text("gnd")])), ("geometry", obj(&[("x1", num(0.0)), ("y1", num(0.0)), ("x2", num(0.0)), ("y2", num(0.0))]))]),
+            obj(&[("op", text("add")), ("element_id", text("v1")), ("kind", text("voltage_source")), ("node_ids", Value::Array(vec![text("n1"), text("gnd")])), ("geometry", obj(&[("x1", num(0.0)), ("y1", num(0.0)), ("x2", num(0.0)), ("y2", num(100.0))]))]),
+            obj(&[("op", text("add")), ("element_id", text("r1")), ("kind", text("resistor")), ("node_ids", Value::Array(vec![text("n1"), text("gnd")])), ("geometry", obj(&[("x1", num(0.0)), ("y1", num(100.0)), ("x2", num(0.0)), ("y2", num(200.0))]))]),
+            obj(&[("op", text("add")), ("element_id", text("v2")), ("kind", text("voltage_source")), ("node_ids", Value::Array(vec![text("n1"), text("gnd")]))]),
+        ]);
+        engine.handle(&request("c2", "topology_edit", &[("base_revision", num(1.0)), ("ops", ops)]));
+        parameter_edit(&mut engine, "c3", "v1", "voltage_v", 10.0);
+        parameter_edit(&mut engine, "c4", "r1", "resistance_ohm", 1000.0);
+        let response = engine.handle(&request("c5", "export_text", &[]));
+        assert!(is_ok(&response));
+        let result = response.get("result").unwrap();
+        assert_eq!(result.get("type").and_then(|t| t.as_str()), Some("text"));
+        let text = result.get("text").and_then(|t| t.as_str()).unwrap();
+        assert!(text.starts_with("$ "));
+        assert!(text.contains("v 0 0 0 100 0 0 1 10 0"));
+        assert!(text.contains("r 0 100 0 200 0 1000"));
+        assert!(text.contains("g 0 0 0 0 0"));
+        // v2 has no geometry: it is reported, not silently dropped.
+        let skipped = result.get("skipped").and_then(|s| s.as_array()).unwrap();
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].get("element_id").and_then(|id| id.as_str()), Some("v2"));
+        assert_eq!(skipped[0].get("reason").and_then(|r| r.as_str()), Some("missing geometry"));
     }
 
     #[test]

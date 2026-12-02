@@ -833,13 +833,240 @@ async function applyImport(dump, format) {
 }
 
 bind("btn-load-dump", async () => {
+  await runImportPreview();
+});
+
+bind("btn-import-confirm", async () => {
+  if (!pendingImport) return;
+  const { dump, format } = pendingImport;
+  const ok = await confirmUnsaved(async () => {
+    await applyImport(dump, format);
+    return true;
+  }, "Discard unsaved changes? Importing replaces the current circuit.");
+  if (!ok && pendingImport) document.getElementById("import-report").hidden = false;
+});
+
+bind("btn-import-cancel", async () => {
+  pendingImport = null;
+  document.getElementById("import-report").hidden = true;
+  await showResult({ ok: false, error: { code: "cancelled", message: "Import cancelled — current circuit kept" } });
+});
+const DRAFT_KEY = "electrow:draft:v1";
+let currentFile = null;
+let draftTimer = null;
+let lastExport = null;
+let pendingDiscard = null;
+
+function isDirty() {
+  return !document.getElementById("dirty").hidden;
+}
+
+function fileExt(format) {
+  return format === "falstad-text" ? ".txt" : ".json";
+}
+
+async function generateExport() {
+  const format = document.getElementById("export-format").value || "electrow-json";
+  if (format === "falstad-text") {
+    const response = await transport.send("export_text", {});
+    if (!response.ok) {
+      await showResult(response);
+      return null;
+    }
+    return { format, text: response.result.text, skipped: response.result.skipped || [], warnings: response.result.warnings || [] };
+  }
+  const response = await transport.send("export_circuit", {});
+  if (!response.ok) {
+    await showResult(response);
+    return null;
+  }
+  return { format, text: JSON.stringify(response.result, null, 2), skipped: [], warnings: [] };
+}
+
+function renderExport(result) {
+  els.exportOutput.hidden = false;
+  els.exportOutput.textContent = result.text;
+  const list = document.getElementById("export-warnings-list");
+  list.replaceChildren();
+  for (const entry of result.skipped || []) {
+    const li = document.createElement("li");
+    li.className = "warn";
+    li.textContent = `Skipped ${entry.element_id}: ${entry.reason}`;
+    list.append(li);
+  }
+  for (const note of result.warnings || []) {
+    const li = document.createElement("li");
+    li.className = "warn";
+    li.textContent = note;
+    list.append(li);
+  }
+  document.getElementById("export-warnings").hidden = list.childElementCount === 0;
+}
+
+function readDraft() {
+  try {
+    const raw = localStorage.getItem(DRAFT_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function clearDraft() {
+  clearTimeout(draftTimer);
+  try { localStorage.removeItem(DRAFT_KEY); } catch {}
+  document.getElementById("draft-badge").hidden = true;
+}
+
+async function saveDraftNow() {
+  if (!isDirty()) return;
+  const response = await transport.send("export_circuit", {}, { silent: true });
+  if (!response.ok) return;
+  try {
+    localStorage.setItem(DRAFT_KEY, JSON.stringify({ savedAt: new Date().toISOString(), document: response.result }));
+    document.getElementById("draft-badge").hidden = false;
+  } catch {}
+}
+
+function scheduleDraftSave() {
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => void saveDraftNow(), 500);
+}
+
+function showDiscardWarning(text) {
+  return new Promise((resolve) => {
+    pendingDiscard = resolve;
+    const banner = document.getElementById("discard-warning");
+    document.getElementById("discard-warning-text").textContent = text;
+    banner.hidden = false;
+  });
+}
+
+function dismissDiscardWarning(proceed) {
+  const banner = document.getElementById("discard-warning");
+  banner.hidden = true;
+  const resolve = pendingDiscard;
+  pendingDiscard = null;
+  if (resolve) resolve(proceed);
+}
+
+async function confirmUnsaved(action, reasonText) {
+  if (!isDirty()) return action();
+  const proceed = await showDiscardWarning(reasonText);
+  if (!proceed) return false;
+  return action();
+}
+
+bind("btn-discard-confirm", () => dismissDiscardWarning(true));
+bind("btn-discard-cancel", () => dismissDiscardWarning(false));
+
+async function showRestoreBanner() {
+  const draft = readDraft();
+  if (!draft?.document?.elements?.length) return;
+  const badge = document.getElementById("draft-badge");
+  badge.hidden = false;
+  const banner = document.getElementById("restore-banner");
+  document.getElementById("restore-banner-text").textContent =
+    `Draft saved ${draft.savedAt || "earlier"} — not saved to the server. Restore it or discard it?`;
+  banner.hidden = false;
+}
+
+bind("btn-restore-draft", async () => {
+  const draft = readDraft();
+  if (!draft?.document) return;
+  document.getElementById("restore-banner").hidden = true;
+  transport.setPolling(false);
+  const dump = JSON.stringify(draft.document);
+  const result = await transport.send("load_circuit", { dump, format: "electrow-json", base_revision: transport.revision });
+  if (!result.ok) {
+    await showResult(result);
+    return;
+  }
+  await editor.pullFromBackend();
+  setDirty(true);
+});
+
+bind("btn-discard-draft", () => {
+  document.getElementById("restore-banner").hidden = true;
+  clearDraft();
+});
+
+bind("btn-export", async () => {
+  const result = await generateExport();
+  if (!result) return;
+  lastExport = result;
+  renderExport(result);
+});
+
+bind("btn-export-download", async () => {
+  const result = lastExport || await generateExport();
+  if (!result) return;
+  lastExport = result;
+  const blob = new Blob([result.text], { type: result.format === "falstad-text" ? "text/plain" : "application/json" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `electrow${fileExt(result.format)}`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 500);
+});
+
+bind("btn-open-file", async () => {
+  document.getElementById("file-picker").click();
+});
+
+document.getElementById("file-picker")?.addEventListener("change", async (event) => {
+  const file = event.target.files?.[0];
+  event.target.value = "";
+  if (!file) return;
+  const text = await file.text();
+  const dumpInput = document.getElementById("dump-input");
+  dumpInput.value = text;
+  document.getElementById("dump-format").value = "auto";
+  await runImportPreview();
+});
+
+(function bindDragDrop() {
+  const panel = document.getElementById("import-panel");
+  if (!panel) return;
+  for (const eventName of ["dragover", "dragenter"]) {
+    panel.addEventListener(eventName, (event) => {
+      event.preventDefault();
+      panel.classList.add("dragover");
+    });
+  }
+  for (const eventName of ["dragleave", "drop"]) {
+    panel.addEventListener(eventName, (event) => {
+      event.preventDefault();
+      panel.classList.remove("dragover");
+    });
+  }
+  panel.addEventListener("drop", async (event) => {
+    const file = event.dataTransfer?.files?.[0];
+    if (!file) {
+      // Paste-style drop: capture clipboard text as the dump input
+      const clip = event.dataTransfer?.getData("text/plain") || "";
+      if (clip) {
+        document.getElementById("dump-input").value = clip;
+        await runImportPreview();
+      }
+      return;
+    }
+    const text = await file.text();
+    document.getElementById("dump-input").value = text;
+    document.getElementById("dump-format").value = "auto";
+    await runImportPreview();
+  });
+})();
+
+async function runImportPreview() {
   const dump = document.getElementById("dump-input").value;
   const selected = document.getElementById("dump-format").value;
   const format = selected !== "auto" ? selected : detectImportFormat(dump);
   document.getElementById("import-report").hidden = true;
   pendingImport = null;
   if (!dump.trim()) {
-    await showResult({ ok: false, error: { code: "bad_request", message: "Paste a circuit dump first" } });
+    await showResult({ ok: false, error: { code: "bad_request", message: "Paste or drop a circuit dump first" } });
     return;
   }
   const preview = await transport.send("import_preview", { dump, format });
@@ -850,35 +1077,22 @@ bind("btn-load-dump", async () => {
   const unsupported = preview.result.unsupported || [];
   const warnings = preview.result.warnings || [];
   if (unsupported.length === 0 && warnings.length === 0) {
-    await applyImport(dump, format);
+    await confirmUnsaved(async () => {
+      await applyImport(dump, format);
+      return true;
+    }, "Discard unsaved changes? Importing replaces the current circuit.");
     return;
   }
   pendingImport = { dump, format };
   renderImportReport(preview.result);
   document.getElementById("import-report").hidden = false;
-});
-
-bind("btn-import-confirm", async () => {
-  if (!pendingImport) return;
-  await applyImport(pendingImport.dump, pendingImport.format);
-});
-
-bind("btn-import-cancel", async () => {
-  pendingImport = null;
-  document.getElementById("import-report").hidden = true;
-  await showResult({ ok: false, error: { code: "cancelled", message: "Import cancelled — current circuit kept" } });
-});
-bind("btn-export", async () => {
-  const result = await showResult(transport.send("export_circuit", {}));
-  if (!result) return;
-  els.exportOutput.hidden = false;
-  els.exportOutput.textContent = JSON.stringify(result, null, 2);
-});
+}
 
 function setDirty(dirty = true) {
   const badge = document.getElementById("dirty");
   badge.hidden = !dirty;
   badge.className = dirty ? "badge badge-warn" : "badge badge-muted";
+  if (dirty) scheduleDraftSave();
 }
 
 async function saveFile() {
@@ -888,7 +1102,35 @@ async function saveFile() {
     return false;
   }
   const result = await showResult(transport.fileCommand("/api/circuit/save", name));
-  if (result) setDirty(false);
+  if (result) {
+    currentFile = name;
+    setDirty(false);
+    clearDraft();
+  }
+  return Boolean(result);
+}
+
+async function saveAs() {
+  const name = document.getElementById("file-name").value.trim();
+  if (!name) {
+    await showResult({ ok: false, error: { code: "bad_request", message: "Enter a name first" } });
+    return false;
+  }
+  if (name === currentFile) {
+    await showResult({ ok: false, error: { code: "bad_request", message: "Save As needs a different name — use Save to overwrite the current file" } });
+    return false;
+  }
+  const files = await transport.listFiles();
+  if (files.includes(name)) {
+    const proceed = await showDiscardWarning(`Overwrite existing file “${name}”?`);
+    if (!proceed) return false;
+  }
+  const result = await showResult(transport.fileCommand("/api/circuit/save", name));
+  if (result) {
+    currentFile = name;
+    setDirty(false);
+    clearDraft();
+  }
   return Boolean(result);
 }
 
@@ -898,20 +1140,32 @@ async function loadFile() {
     await showResult({ ok: false, error: { code: "bad_request", message: "Enter a name first" } });
     return false;
   }
-  transport.setPolling(false);
-  const result = await showResult(transport.fileCommand("/api/circuit/load", name));
-  if (!result) return false;
-  await editor.pullFromBackend();
-  setDirty(false);
+  const ok = await confirmUnsaved(async () => {
+    transport.setPolling(false);
+    const result = await showResult(transport.fileCommand("/api/circuit/load", name));
+    if (!result) return false;
+    currentFile = name;
+    await editor.pullFromBackend();
+    setDirty(false);
+    return true;
+  }, "Discard unsaved changes? Loading a file replaces the current circuit.");
+  if (!ok) return false;
   return true;
 }
 
 async function newCircuit() {
-  await editor.newCircuit();
-  setDirty(false);
+  const ok = await confirmUnsaved(async () => {
+    await editor.newCircuit();
+    currentFile = null;
+    setDirty(false);
+    clearDraft();
+    return true;
+  }, "Discard unsaved changes? This resets the circuit.");
+  return Boolean(ok);
 }
 
 bind("btn-save-file", () => saveFile());
+bind("btn-save-as", () => saveAs());
 bind("btn-load-file", () => loadFile());
 bind("btn-apply-preset", async () => {
   const id = document.getElementById("param-id").value.trim();
@@ -936,7 +1190,9 @@ bind("btn-refresh-status", () => refreshBackendStatus());
 renderScopeChannels();
 document.getElementById("btn-refresh-files").click();
 bindMenus();
-newCircuit().then(() => refreshBackendStatus());
+await showRestoreBanner();
+await newCircuit();
+refreshBackendStatus();
 setInterval(refreshBackendStatus, 2000);
 window.__electrow = { editor, documentModel, transport, view, scope };
 

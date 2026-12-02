@@ -16,11 +16,13 @@
 //! stored endpoints plus the element flags (see `import_common`).
 
 mod elements;
+mod export;
 mod parser;
 
 use crate::import_common::{assign_nodes, PendingRecord};
 use parser::{split_tokens, RawElement, MAX_ELEMENTS, MAX_LINE_LEN, MAX_TEXT_BYTES};
 pub use crate::circuit_doc::UnsupportedRecord;
+pub use export::{export_falstad_text, FalstadExport, SkippedElement};
 
 use crate::circuit_doc::{CircuitDocument, CircuitOptions, DocDiagnostic};
 

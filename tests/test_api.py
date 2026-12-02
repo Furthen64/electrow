@@ -441,6 +441,32 @@ class RegistryAndAtomicEditTests(unittest.TestCase):
         element = next(e for e in export["elements"] if e["id"] == "vact")
         self.assertEqual(element["nodes"], ["led_a", "led_k", "cell_a", "cell_b"])
 
+    def test_export_text_round_trip_and_skip_note(self):
+        self.client.command("create", {"circuit_id": "export-text"})
+        dump = (
+            "$ 1 5.0E-6 10 63 10.0 62\n"
+            "v 112 368 112 48 0 0 0 40.0 10.0 0.0\n"
+            "r 112 48 240 48 0 1000\n"
+            "g 112 368 112 368 0\n"
+        )
+        self.client.command("load_circuit", {"dump": dump, "format": "text"})
+        result = self.client.command("export_text")
+        self.assertEqual(result["type"], "text")
+        self.assertTrue(result["text"].startswith("$ "))
+        self.assertIn("r ", result["text"])
+        self.assertEqual(result["skipped"], [])
+        self.assertEqual(result["warnings"], [])
+
+        # An element added without any geometry is reported as skipped
+        self.client.command("topology_edit", {
+            "base_revision": 2,
+            "ops": [{"op": "add", "element_id": "d1", "kind": "diode",
+                     "node_ids": ["n2", "n3"]}],
+        })
+        result = self.client.command("export_text")
+        self.assertEqual([entry["element_id"] for entry in result["skipped"]], ["d1"])
+        self.assertEqual(result["skipped"][0]["reason"], "missing geometry")
+
 
 class HttpApiTests(unittest.TestCase):
     @classmethod

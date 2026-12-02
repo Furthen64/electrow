@@ -25,6 +25,7 @@
           </select></label>
         <span id="status" class="badge badge-muted">connecting</span>
         <span id="dirty" class="badge badge-muted" hidden>unsaved changes</span>
+        <span id="draft-badge" class="badge badge-muted" hidden>draft</span>
         <span id="engine-info" class="muted">engine: unknown</span>
       </div>
     </header>
@@ -131,6 +132,17 @@
         </div>
       </div>
     </nav>
+
+    <div id="restore-banner" class="banner" hidden>
+      <span id="restore-banner-text"></span>
+      <button id="btn-restore-draft" type="button">Restore draft</button>
+      <button id="btn-discard-draft" type="button">Discard</button>
+    </div>
+    <div id="discard-warning" class="banner banner-warn" hidden>
+      <span id="discard-warning-text"></span>
+      <button id="btn-discard-confirm" type="button">Discard changes &amp; continue</button>
+      <button id="btn-discard-cancel" type="button">Keep current circuit</button>
+    </div>
 
     <main class="grid">
       <div class="schematic-row">
@@ -373,10 +385,10 @@
         <div class="button-row"><button id="btn-snapshot">Refresh snapshot</button></div>
       </section>
 
-      <section class="panel">
+      <section class="panel" id="import-panel">
         <h2>Import / Export</h2>
-        <p class="hint">Paste a Falstad text or XML dump, or export the current circuit as Electrow JSON.</p>
-        <textarea id="dump-input" rows="5" placeholder="Paste a circuit dump here…"></textarea>
+        <p class="hint">Paste or drop a circuit file, or export the current circuit. Saved locally; no upload.</p>
+        <textarea id="dump-input" rows="5" placeholder="Paste a circuit dump here, or drop a file onto this panel…"></textarea>
         <div class="form-row">
           <label>Format<select id="dump-format">
             <option value="auto">auto-detect</option>
@@ -384,10 +396,17 @@
             <option value="xml">reference XML</option>
             <option value="electrow-json">Electrow JSON</option>
           </select></label>
+          <label>Export as<select id="export-format">
+            <option value="electrow-json">Electrow JSON</option>
+            <option value="falstad-text">Falstad text</option>
+          </select></label>
         </div>
         <div class="button-row">
           <button id="btn-load-dump">Load dump</button>
-          <button id="btn-export">Export JSON</button>
+          <button id="btn-open-file">Open file…</button>
+          <input id="file-picker" type="file" accept=".txt,.xml,.json,.dump" hidden>
+          <button id="btn-export">Export</button>
+          <button id="btn-export-download">Download</button>
         </div>
         <div id="import-report" class="import-report" hidden>
           <h3>Import report</h3>
@@ -397,18 +416,23 @@
             <button id="btn-import-cancel" type="button">Cancel</button>
           </div>
         </div>
+        <div id="export-warnings" class="import-report" hidden>
+          <h3>Export notes</h3>
+          <ul id="export-warnings-list"></ul>
+        </div>
         <pre id="export-output" class="output" hidden></pre>
       </section>
 
       <section class="panel">
         <h2>Circuit files</h2>
-        <p class="hint">Saved locally in <code>circuits/</code>. Names allow letters, digits, underscore and hyphen.</p>
+        <p class="hint">Saved locally in <code>circuits/</code>. Names allow letters, digits, underscore and hyphen. Drafts are kept in this browser when you have unsaved changes.</p>
         <div class="form-row">
           <label>Name<input id="file-name" placeholder="e.g. divider-demo"></label>
           <label>Saved<select id="file-list"><option value="">choose…</option></select></label>
         </div>
         <div class="button-row">
           <button id="btn-save-file">Save</button>
+          <button id="btn-save-as">Save As…</button>
           <button id="btn-load-file">Load</button>
           <button id="btn-refresh-files">Refresh list</button>
         </div>

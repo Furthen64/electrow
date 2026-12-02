@@ -65,6 +65,7 @@ Supported single-character ids in this slice and the parameter mapping:
 
 - `load_circuit`: `{format: "electrow-json" | "falstad-text" | "text" | "xml", dump: string}`. For all formats this parses, validates, replaces the active circuit and reports unsupported records/warnings in `result`. The two file formats are interchangeable aliases: `"text"` behaves exactly like `"falstad-text"` and `"xml"` parses the reference-format XML document.
 - `export_circuit`: returns the loaded document as JSON (`circuit_id`, `title`, `options`, `elements` with sorted params). Fails with `no_document` if nothing has been loaded.
+- `export_text`: returns `{type: "text", text, skipped, warnings}` — the loaded circuit written as a Falstad text dump for the supported subset. `skipped` is a list of `{element_id, reason}` entries for elements without geometry, unknown kinds, out-of-range coordinates or diode/LED/zener parameters outside the supported subset — the dump is never silently substituted with different defaults.
 
 ## Limitations / follow-ups
 

@@ -498,3 +498,22 @@ button.tool.active { background: var(--accent-dark); border-color: var(--accent)
   .transport-panel h2 { width: 100%; }
   .t-btn { width: auto; flex: 1 1 30%; }
 }
+
+.banner {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
+  background: var(--panel-2);
+  margin: 0.5rem 0 0;
+}
+.banner[hidden] { display: none; }
+.banner-warn { border-color: var(--warn); }
+.banner button { border-radius: 4px; padding: 0.3rem 0.7rem; }
+.banner button#btn-discard-confirm { background: var(--warn); color: #201605; border-color: var(--warn); }
+.banner span { flex: 1; }
+.draft-badge { border-color: var(--good); }
+.file-picker-pill { display: inline-block; cursor: pointer; }
+#import-panel.dragover { border-color: var(--good); outline: 2px dashed var(--good); outline-offset: -4px; }
