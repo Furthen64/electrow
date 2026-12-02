@@ -887,6 +887,23 @@ async function main() {
     JSON.stringify({ info: analysis.info, rows: analysis.rows, count: analysis.count })
   ));
 
+  const acSource = await evaluate(`(async () => {
+    const model = window.__electrow.documentModel;
+    const id = model.add('sine_source', 100, 100, 100, 200);
+    model.setParam(id, 'amplitude_v', 5);
+    model.setParam(id, 'frequency_hz', 100);
+    const result = await window.__electrow.editor.sync();
+    const elements = model.elements.filter((element) => element.kind === 'sine_source');
+    model.remove(id);
+    await window.__electrow.editor.sync();
+    return { id, ok: Boolean(result && result.ok !== false), count: elements.length };
+  })()`);
+  results.push(report(
+    "sine source places and syncs through the engine",
+    Boolean(acSource.id) && acSource.count === 1 && acSource.ok,
+    JSON.stringify(acSource)
+  ));
+
   const spaceSelect = await evaluate(`(() => {
     document.getElementById('tool-wire').click();
     const before = document.getElementById('tool-wire').classList.contains('active');

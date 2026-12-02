@@ -400,6 +400,60 @@ fn ac_rc_filter_attenuates_as_expected() {
 }
 
 #[test]
+fn ac_rc_filter_phase_matches_analytical_shift() {
+    let mut circuit = Circuit::new();
+    circuit
+        .apply_operations(vec![
+            Operation::Add { id: "ground".into(), kind: "ground".into(), nodes: vec!["gnd".into()] },
+            Operation::Add { id: "s1".into(), kind: "sine_source".into(), nodes: vec!["n1".into(), "gnd".into()] },
+            Operation::Add { id: "r1".into(), kind: "resistor".into(), nodes: vec!["n1".into(), "n2".into()] },
+            Operation::Add { id: "c1".into(), kind: "capacitor".into(), nodes: vec!["n2".into(), "gnd".into()] },
+        ])
+        .unwrap();
+    circuit.set_parameter("s1", "amplitude_v", 1.0).unwrap();
+    circuit.set_parameter("s1", "frequency_hz", 1000.0).unwrap();
+    circuit.set_parameter("r1", "resistance_ohm", 1000.0).unwrap();
+    circuit.set_parameter("c1", "capacitance_f", 1e-6).unwrap();
+    circuit.settings.adaptive = false;
+    circuit.settings.min_dt_s = 1e-5;
+    circuit.settings.max_dt_s = 1e-5;
+    // Warm up to steady state, then take one late-window peak.
+    for _ in 0..2000 {
+        let outcome = circuit.step(1e-5, 1);
+        assert!(!outcome.failed);
+    }
+    let mut peak_time = f64::NAN;
+    let mut peak_value = f64::NEG_INFINITY;
+    for _ in 0..500 {
+        let outcome = circuit.step(1e-5, 1);
+        assert!(!outcome.failed);
+        let value = node_voltage(&circuit, "n2");
+        if value > peak_value {
+            peak_value = value;
+            peak_time = circuit.time_s();
+        }
+    }
+    let w = 2.0 * std::f64::consts::PI * 1000.0;
+    let omega_rc = w * 1000.0 * 1e-6;
+    let expected_peak = 1.0 / (1.0 + omega_rc.powi(2)).sqrt();
+    let expected_phase = omega_rc.atan();
+    // Source peak (sin(w*t) = 1) at t = 0.25 ms in each period; the RC output
+    // lags by phase/w after that peak.
+    let expected_peak_time = 0.00025 + expected_phase / w;
+    let period = 1.0 / 1000.0;
+    let cycles = ((peak_time - expected_peak_time) / period).round();
+    let residual = peak_time - (expected_peak_time + cycles * period);
+    assert!(
+        (peak_value - expected_peak).abs() < 0.01,
+        "peak {peak_value}, expected {expected_peak}"
+    );
+    assert!(
+        residual.abs() < 1.5e-5,
+        "late-window peak at t={peak_time:.6}, expected t={expected_peak_time:.6} after cycle {cycles} (residual {residual:.9})"
+    );
+}
+
+#[test]
 fn square_source_drives_circuit_waveform() {
     let mut circuit = Circuit::new();
     circuit

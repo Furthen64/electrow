@@ -51,6 +51,45 @@ function label(ctx, text, x, y, color = null) {
   ctx.fillText(text, x, y);
 }
 
+const WAVE_GLYPHS = {
+  sine_source(x) { return Math.sin(x); },
+  triangle_source(x) { return 2 * Math.abs(2 * ((x * 0.5 + 1.5) % 2 - 1)) - 1; },
+  sawtooth_source(x) { return ((x * 0.25 + 0.5) % 1) * 2 - 1; },
+  square_source(x) { return Math.sin(x) >= 0 ? 1 : -1; },
+  pulse_source(x) { return ((x * 0.25 + 0.5) % 1) < 0.2 ? 1 : -0.4; },
+};
+
+function drawWaveGlyph(ctx, cx, cy, kind, color) {
+  const w = 18, h = 10;
+  const fn = WAVE_GLYPHS[kind];
+  if (!fn) return;
+  ctx.beginPath();
+  let first = true;
+  for (let i = 0; i <= 48; i += 1) {
+    const t = (i / 48) * Math.PI * 2;
+    const x = cx - w / 2 + (i / 48) * w;
+    const y = cy - fn(t) * (h / 2);
+    if (first) { ctx.moveTo(x, y); first = false; } else ctx.lineTo(x, y);
+  }
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = color;
+  ctx.stroke();
+}
+
+function waveformSource(kind, color) {
+  return (ctx, element) => {
+    const [x1, y1, x2, y2] = endpoints(element);
+    const cx = (x1 + x2) / 2;
+    const cy = (y1 + y2) / 2;
+    line(ctx, x1, y1, cx, cy, 2, color);
+    circle(ctx, cx, cy, 16, color);
+    drawWaveGlyph(ctx, cx, cy, kind, color);
+    line(ctx, cx, cy, x2, y2, 2, color);
+    const summary = `${formatValue(element.params.amplitude_v ?? element.params.voltage_v ?? 0)}V @ ${formatValue(element.params.frequency_hz ?? 0)}Hz`;
+    label(ctx, summary, cx + 30, cy - 18, color);
+  };
+}
+
 const symbols = {
   wire(ctx, element) {
     const [x1, y1, x2, y2] = endpoints(element);
@@ -82,6 +121,11 @@ const symbols = {
     const value = element.params.resistance_ohm;
     label(ctx, `${formatValue(value)}Ω`, (x1 + x2) / 2 + px * 22, (y1 + y2) / 2 + py * 22, COLORS.resistor);
   },
+  sine_source: waveformSource("sine_source", "#7ad7ff"),
+  square_source: waveformSource("square_source", "#7ad7ff"),
+  triangle_source: waveformSource("triangle_source", "#7ad7ff"),
+  sawtooth_source: waveformSource("sawtooth_source", "#7ad7ff"),
+  pulse_source: waveformSource("pulse_source", "#7ad7ff"),
   voltage_source(ctx, element) {
     const [x1, y1, x2, y2] = endpoints(element);
     const cx = (x1 + x2) / 2;

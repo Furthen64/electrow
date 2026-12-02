@@ -411,9 +411,6 @@ fn process_element(tag: &str, index: usize, node: &XmlNode) -> ElementOutcome {
             }
             "v" => {
                 let waveform = node.attr_i64("wf").unwrap_or(0);
-                if waveform != 0 {
-                    return unsupported(index, tag, format!("non-DC waveform ({waveform}) is not supported"));
-                }
                 let max_voltage = node
                     .attr_f64("maxv")
                     .ok_or_else(|| UnsupportedRecord {
@@ -422,16 +419,48 @@ fn process_element(tag: &str, index: usize, node: &XmlNode) -> ElementOutcome {
                         reason: "missing maxv attribute".to_string(),
                     })?;
                 let bias = node.attr_f64("bias").unwrap_or(0.0);
-                params.insert("voltage_v".to_string(), max_voltage + bias);
                 if let Some(ir) = node.attr_f64("ir") {
                     if ir > 0.0 {
                         warnings.push(format!("element {index}: internal resistance is not imported"));
                     }
                 }
-                if node.attr_f64("fr").is_some() {
-                    warnings.push(format!("element {index}: frequency is not imported"));
+                if node.attr_f64("riseTime").is_some() {
+                    warnings.push(format!("element {index}: rise time is not imported"));
                 }
-                Ok(make_element("v", "voltage_source", geometry, params))
+                if waveform == 0 {
+                    params.insert("voltage_v".to_string(), max_voltage + bias);
+                    return Ok(make_element("v", "voltage_source", geometry, params));
+                }
+                let frequency = node.attr_f64("fr").unwrap_or(1.0).max(1e-12);
+                let phase = node.attr_f64("phaseShift").unwrap_or(0.0);
+                let duty_attr = node.attr_f64("dutyCycle");
+                let (ac_kind, mut ac_params) = match waveform {
+                    1 => ("sine_source", HashMap::new()),
+                    2 => ("square_source", HashMap::new()),
+                    3 => ("triangle_source", HashMap::new()),
+                    4 => ("sawtooth_source", HashMap::new()),
+                    5 => ("pulse_source", HashMap::new()),
+                    _ => {
+                        return unsupported(index, tag, format!("unsupported voltage source waveform ({waveform})"));
+                    }
+                };
+                ac_params.insert("amplitude_v".to_string(), max_voltage);
+                ac_params.insert("frequency_hz".to_string(), frequency);
+                ac_params.insert("bias_v".to_string(), bias);
+                if phase != 0.0 {
+                    ac_params.insert("phase_rad".to_string(), phase);
+                }
+                if waveform == 2 {
+                    ac_params.insert(
+                        "duty_cycle".to_string(),
+                        duty_attr.unwrap_or(0.5).clamp(0.0, 1.0),
+                    );
+                } else if waveform == 5 {
+                    let default_duty = 1.0 / (2.0 * std::f64::consts::PI);
+                    let duty = duty_attr.unwrap_or(default_duty).clamp(0.0, 1.0);
+                    ac_params.insert("pulse_width_s".to_string(), duty / frequency);
+                }
+                return Ok(make_element("v", ac_kind, geometry, ac_params));
             }
             "i" => {
                 let Some(current) = node.attr_f64("cu") else {
@@ -856,6 +885,41 @@ w 112 368 240 368 0
         let import = parse_xml_import(xml).unwrap();
         assert_eq!(import.document.elements.len(), 0);
         assert_eq!(import.unsupported.len(), 1);
+    }
+
+    #[test]
+    fn xml_imports_ac_voltage_source_records() {
+        let xml = "<circuit f=\"0\" ts=\"5.0E-6\" vr=\"10\">\n  <v x=\"0 0 0 100\" f=\"0\" wf=\"1\" fr=\"100\" maxv=\"5.0\" bias=\"1.0\" phaseShift=\"1.5708\"/>\n</circuit>";
+        let import = parse_xml_import(xml).unwrap();
+        let source = &import.document.elements[0];
+        assert_eq!(source.kind, "sine_source");
+        assert_eq!(source.params.get("amplitude_v"), Some(&5.0));
+        assert_eq!(source.params.get("frequency_hz"), Some(&100.0));
+        assert_eq!(source.params.get("bias_v"), Some(&1.0));
+        assert_eq!(source.params.get("phase_rad"), Some(&1.5708));
+
+        let xml = "<circuit f=\"0\" ts=\"5.0E-6\" vr=\"10\">\n  <v x=\"0 0 0 100\" f=\"0\" wf=\"2\" fr=\"10\" maxv=\"3.0\" bias=\"2.0\" dutyCycle=\"0.25\"/>\n</circuit>";
+        let import = parse_xml_import(xml).unwrap();
+        let source = &import.document.elements[0];
+        assert_eq!(source.kind, "square_source");
+        assert_eq!(source.params.get("duty_cycle"), Some(&0.25));
+        assert_eq!(source.params.get("bias_v"), Some(&2.0));
+
+        // Pulse: no dutyCycle attribute -> reference default 1/(2*pi).
+        let xml = "<circuit f=\"0\" ts=\"5.0E-6\" vr=\"10\">\n  <v x=\"0 0 0 100\" f=\"0\" wf=\"5\" fr=\"1000\" maxv=\"2.0\"/>\n</circuit>";
+        let import = parse_xml_import(xml).unwrap();
+        let source = &import.document.elements[0];
+        assert_eq!(source.kind, "pulse_source");
+        let default_duty = 1.0 / (2.0 * std::f64::consts::PI);
+        let width = source.params.get("pulse_width_s").copied().unwrap();
+        assert!((width * 1000.0 - default_duty).abs() < 1e-12);
+
+        // DC ignores frequency-like attributes.
+        let xml = "<circuit f=\"0\" ts=\"5.0E-6\" vr=\"10\">\n  <v x=\"0 0 0 100\" f=\"0\" wf=\"0\" fr=\"40\" maxv=\"4.0\" bias=\"6.0\"/>\n</circuit>";
+        let import = parse_xml_import(xml).unwrap();
+        let source = &import.document.elements[0];
+        assert_eq!(source.kind, "voltage_source");
+        assert_eq!(source.params.get("voltage_v"), Some(&10.0));
     }
 
     #[test]

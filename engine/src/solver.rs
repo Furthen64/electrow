@@ -1128,8 +1128,12 @@ impl Circuit {
                 }
                 "sine_source" | "square_source" | "triangle_source" | "sawtooth_source"
                 | "pulse_source" => {
-                    let voltage =
-                        waveform_voltage(element.kind.as_str(), &element.params, self.time_s);
+                    // DC analysis models a periodic source by its DC bias offset only.
+                    let voltage = if dc {
+                        element.params.get("bias_v").copied().unwrap_or(0.0)
+                    } else {
+                        waveform_voltage(element.kind.as_str(), &element.params, self.time_s)
+                    };
                     let index = self
                         .voltage_sources
                         .iter()
@@ -2173,6 +2177,160 @@ mod tests {
             .any(|d| matches!(d, Diagnostic::NonConvergence { .. })));
         assert_eq!(circuit.node_voltages(), before);
         assert_eq!(circuit.time_s(), 0.0);
+    }
+
+    fn square_source_circuit() -> Circuit {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("v1", "square_source", &["n1", "gnd"]),
+                op_add("r1", "resistor", &["n1", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "v1", "amplitude_v", 2.0);
+        param(&mut circuit, "v1", "frequency_hz", 100.0);
+        param(&mut circuit, "v1", "bias_v", 1.0);
+        param(&mut circuit, "v1", "duty_cycle", 0.5);
+        param(&mut circuit, "r1", OHM, 1000.0);
+        circuit.settings.adaptive = false;
+        circuit.settings.min_dt_s = 1e-3;
+        circuit.settings.max_dt_s = 1e-3;
+        circuit
+    }
+
+    #[test]
+    fn reset_produces_repeatable_waveform_sequence() {
+        let mut circuit = square_source_circuit();
+        let mut first = Vec::new();
+        for _ in 0..20 {
+            let outcome = circuit.step(1e-3, 1);
+            assert!(!outcome.failed);
+            first.push(voltage(&circuit, "n1"));
+        }
+        circuit.reset();
+        let mut second = Vec::new();
+        for _ in 0..20 {
+            let outcome = circuit.step(1e-3, 1);
+            assert!(!outcome.failed);
+            second.push(voltage(&circuit, "n1"));
+        }
+        assert_eq!(first, second, "reset must reproduce the waveform exactly");
+    }
+
+    #[test]
+    fn rejected_step_leaves_time_and_waveform_unchanged() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("v1", "square_source", &["n1", "gnd"]),
+                op_add("r1", "resistor", &["n1", "n2"]),
+                op_add("d1", "diode", &["n2", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "v1", "amplitude_v", 2.0);
+        param(&mut circuit, "v1", "frequency_hz", 100.0);
+        param(&mut circuit, "v1", "bias_v", 1.0);
+        param(&mut circuit, "v1", "duty_cycle", 0.5);
+        param(&mut circuit, "r1", OHM, 1000.0);
+        circuit.settings.adaptive = false;
+        circuit.settings.min_dt_s = 1e-4;
+        circuit.settings.max_dt_s = 1e-4;
+        circuit.settings.max_iterations = 1;
+        circuit.settings.max_halvings = 0;
+        let before = circuit.node_voltages();
+        let outcome = circuit.step(1e-4, 1);
+        assert!(outcome.failed, "step must fail with max_iterations=1: {:?}", outcome.diagnostics);
+        assert_eq!(circuit.time_s(), 0.0);
+        assert_eq!(circuit.node_voltages(), before);
+    }
+
+    #[test]
+    fn half_wave_rectifier_blocks_reverse_halves() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("v1", "sine_source", &["n1", "gnd"]),
+                op_add("d1", "diode", &["n1", "n2"]),
+                op_add("r1", "resistor", &["n2", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "v1", "amplitude_v", 5.0);
+        param(&mut circuit, "v1", "frequency_hz", 1000.0);
+        param(&mut circuit, "r1", OHM, 1000.0);
+        circuit.settings.adaptive = false;
+        circuit.settings.min_dt_s = 1e-5;
+        circuit.settings.max_dt_s = 1e-5;
+        let mut max_out = f64::NEG_INFINITY;
+        let mut min_out = f64::INFINITY;
+        for _ in 0..200 {
+            let outcome = circuit.step(1e-5, 1);
+            assert!(!outcome.failed, "rectifier step failed: {:?}", outcome.diagnostics);
+            let value = voltage(&circuit, "n2");
+            max_out = max_out.max(value);
+            min_out = min_out.min(value);
+        }
+        assert!(max_out > 3.0, "rectified peak too low: {max_out}");
+        assert!(max_out <= 5.0 + 1e-3, "rectified peak exceeds amplitude: {max_out}");
+        assert!(min_out >= -0.1, "rectified output went negative: {min_out}");
+    }
+
+    #[test]
+    fn dc_solve_models_waveform_source_as_bias_only() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("v1", "sine_source", &["n1", "gnd"]),
+                op_add("r1", "resistor", &["n1", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "v1", "amplitude_v", 2.0);
+        param(&mut circuit, "v1", "bias_v", 1.0);
+        param(&mut circuit, "v1", "frequency_hz", 100.0);
+        // t = 0 with phase = pi/2: instantaneous voltage would be bias + amplitude.
+        param(&mut circuit, "v1", "phase_rad", std::f64::consts::FRAC_PI_2);
+        param(&mut circuit, "r1", OHM, 1000.0);
+        circuit.solve_dc().unwrap();
+        assert!(
+            (voltage(&circuit, "n1") - 1.0).abs() < 1e-9,
+            "DC solve must model a sine source as its bias offset, got {}",
+            voltage(&circuit, "n1")
+        );
+    }
+
+    #[test]
+    fn transient_step_evaluates_waveform_at_start_of_step() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("v1", "square_source", &["n1", "gnd"]),
+                op_add("r1", "resistor", &["n1", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "v1", "amplitude_v", 2.0);
+        param(&mut circuit, "v1", "frequency_hz", 100.0);
+        param(&mut circuit, "v1", "bias_v", 1.0);
+        param(&mut circuit, "v1", "duty_cycle", 0.5);
+        param(&mut circuit, "r1", OHM, 1000.0);
+        circuit.settings.adaptive = false;
+        circuit.settings.min_dt_s = 1e-3;
+        circuit.settings.max_dt_s = 1e-3;
+        let outcome = circuit.step(1e-3, 1);
+        assert!(!outcome.failed);
+        // t=0, frac=0 -> high half: bias + amplitude.
+        assert!((voltage(&circuit, "n1") - 3.0).abs() < 1e-6);
+        let outcome = circuit.step(1e-3, 1);
+        assert!(!outcome.failed);
+        // t=0.001, frac=0.1 -> high half as well (duty 0.5).
+        assert!((voltage(&circuit, "n1") - 3.0).abs() < 1e-6);
+        let outcome = circuit.step(1e-3, 5);
+        assert!(!outcome.failed);
+        // t=0.006, frac=0.6 -> low half.
+        assert!((voltage(&circuit, "n1") - (-1.0)).abs() < 1e-6);
     }
 
     #[test]

@@ -175,8 +175,8 @@ w 112 368 240 368 0
     #[test]
     fn ground_post_merges_with_component_endpoints() {
         for lines in [
-            "g 112 368 112 368 0\nv 112 368 112 48 0 0 40.0 10.0 0.0\nw 112 368 240 368 0\n",
-            "v 112 368 112 48 0 0 40.0 10.0 0.0\nw 112 368 240 368 0\ng 112 368 112 368 0\n",
+            "g 112 368 112 368 0\nv 112 368 112 48 0 0 0 40.0 10.0 0.0\nw 112 368 240 368 0\n",
+            "v 112 368 112 48 0 0 0 40.0 10.0 0.0\nw 112 368 240 368 0\ng 112 368 112 368 0\n",
         ] {
             let text = format!("$ 1 5.0E-6 10 63 10.0 62\n{lines}");
             let import = parse_falstad_text(&text).expect("ground dump must import");
@@ -190,6 +190,47 @@ w 112 368 240 368 0
             assert_eq!(source.nodes[0], "gnd");
             assert_eq!(wire.nodes[0], "gnd");
         }
+    }
+
+    #[test]
+    fn imports_ac_voltage_source_records() {
+        let text = "$ 1 5.0E-6 10 63 10.0 62\n".to_string() + &"\n".repeat(0);
+        let text = format!("{text}v 112 368 112 48 0 1 100 5.0 1.0 1.5708 0.5\n");
+        let import = parse_falstad_text(&text).unwrap();
+        let source = &import.document.elements[0];
+        assert_eq!(source.kind, "sine_source");
+        assert_eq!(source.params.get("amplitude_v"), Some(&5.0));
+        assert_eq!(source.params.get("frequency_hz"), Some(&100.0));
+        assert_eq!(source.params.get("bias_v"), Some(&1.0));
+        assert_eq!(source.params.get("phase_rad"), Some(&1.5708));
+
+        let text = format!("{text}v 112 368 112 48 0 2 10 3.0 2.0 0.0 0.25\n");
+        let import = parse_falstad_text(&text).unwrap();
+        let source = &import.document.elements[1];
+        assert_eq!(source.kind, "square_source");
+        assert_eq!(source.params.get("duty_cycle"), Some(&0.25));
+        assert_eq!(source.params.get("bias_v"), Some(&2.0));
+
+        // Old pulse dump without dutyCycle: default duty is 1/(2*pi).
+        let text = format!("{text}v 112 368 112 48 0 5 1000 2.0 0.0 0.0\n");
+        let import = parse_falstad_text(&text).unwrap();
+        let source = &import.document.elements[2];
+        assert_eq!(source.kind, "pulse_source");
+        let default_duty = 1.0 / (2.0 * std::f64::consts::PI);
+        let width = source.params.get("pulse_width_s").copied().unwrap();
+        assert!((width * 1000.0 - default_duty).abs() < 1e-12);
+
+        // DC behavior stays back-compatible.
+        let text = format!("{text}v 112 368 112 48 0 0 0 40.0 10.0 0.0\n");
+        let import = parse_falstad_text(&text).unwrap();
+        let source = &import.document.elements[3];
+        assert_eq!(source.kind, "voltage_source");
+        assert_eq!(source.params.get("voltage_v"), Some(&50.0));
+
+        // Unsupported waveform 6 is reported, not imported.
+        let text = format!("{text}v 112 368 112 48 0 6 100 5.0 1.0 0.0\n");
+        let import = parse_falstad_text(&text).unwrap();
+        assert!(import.unsupported.iter().any(|record| record.reason.contains("waveform")));
     }
 
     #[test]

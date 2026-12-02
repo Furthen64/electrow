@@ -166,25 +166,108 @@ pub(crate) fn parse_element(
             params.insert("resistance_ohm".to_string(), resistance);
         }
         "voltage_source" => {
-            // Legacy files may store only waveform/frequency/maxVoltage/bias.
-            if raw.tokens.len() < 4 {
+            // Dump layout: [waveform, frequency, maxVoltage, bias, phaseShift?, dutyCycle?].
+            if raw.tokens.len() < 3 {
                 return Err(make_unsupported(
                     raw,
-                    "voltage source dump is missing waveform/frequency/maxVoltage/bias",
+                    "voltage source dump is missing waveform/frequency/maxVoltage",
                 ));
             }
             let waveform: i64 = raw.tokens[0].parse().map_err(|_| {
                 make_unsupported(raw, format!("bad waveform token {:?}", raw.tokens[0]))
             })?;
-            if waveform != 0 {
-                return Err(make_unsupported(
-                    raw,
-                    format!("non-DC waveform ({waveform}) is not supported"),
-                ));
-            }
+            let frequency = raw
+                .tokens
+                .get(1)
+                .map(|token| {
+                    token.parse::<f64>().map_err(|_| {
+                        make_unsupported(raw, format!("bad frequency token {token:?}"))
+                    })
+                })
+                .transpose()?
+                .unwrap_or(1.0)
+                .max(1e-12);
             let max_voltage = parse_f64_token(raw, &raw.tokens, 2, "maxVoltage")?;
-            let bias = parse_f64_token(raw, &raw.tokens, 3, "bias")?;
-            params.insert("voltage_v".to_string(), max_voltage + bias);
+            let bias = raw
+                .tokens
+                .get(3)
+                .map(|token| {
+                    token.parse::<f64>().map_err(|_| {
+                        make_unsupported(raw, format!("bad bias token {token:?}"))
+                    })
+                })
+                .transpose()?
+                .unwrap_or(0.0);
+            if waveform == 0 {
+                // Legacy DC record: maxVoltage and bias are stored separately
+                // but voltage_v is a single total.
+                params.insert("voltage_v".to_string(), max_voltage + bias);
+                return Ok(CircuitElement {
+                    id: String::new(), // assigned by caller
+                    kind: kind.to_string(),
+                    nodes: Vec::new(),
+                    params,
+                    geometry: Some(geometry),
+                });
+            }
+            let phase = raw
+                .tokens
+                .get(4)
+                .map(|token| {
+                    token.parse::<f64>().map_err(|_| {
+                        make_unsupported(raw, format!("bad phaseShift token {token:?}"))
+                    })
+                })
+                .transpose()?
+                .unwrap_or(0.0);
+            let duty_cycle = raw
+                .tokens
+                .get(5)
+                .map(|token| {
+                    token.parse::<f64>().map_err(|_| {
+                        make_unsupported(raw, format!("bad dutyCycle token {token:?}"))
+                    })
+                })
+                .transpose()?;
+            let (ac_kind, mut ac_params) = match waveform {
+                1 => ("sine_source", HashMap::new()),
+                2 => ("square_source", HashMap::new()),
+                3 => ("triangle_source", HashMap::new()),
+                4 => ("sawtooth_source", HashMap::new()),
+                5 => ("pulse_source", HashMap::new()),
+                _ => {
+                    return Err(make_unsupported(
+                        raw,
+                        format!("unsupported voltage source waveform ({waveform})"),
+                    ));
+                }
+            };
+            ac_params.insert("amplitude_v".to_string(), max_voltage);
+            ac_params.insert("frequency_hz".to_string(), frequency);
+            ac_params.insert("bias_v".to_string(), bias);
+            if phase != 0.0 {
+                ac_params.insert("phase_rad".to_string(), phase);
+            }
+            if waveform == 2 {
+                // Square: default duty 0.5.
+                ac_params.insert(
+                    "duty_cycle".to_string(),
+                    duty_cycle.unwrap_or(0.5).clamp(0.0, 1.0),
+                );
+            } else if waveform == 5 {
+                // Pulse: default duty per the reference (1/(2*pi)); width is
+                // stored as seconds.
+                let default_duty = 1.0 / (2.0 * std::f64::consts::PI);
+                let duty = duty_cycle.unwrap_or(default_duty).clamp(0.0, 1.0);
+                ac_params.insert("pulse_width_s".to_string(), duty / frequency);
+            }
+            return Ok(CircuitElement {
+                id: String::new(), // assigned by caller
+                kind: ac_kind.to_string(),
+                nodes: Vec::new(),
+                params: ac_params,
+                geometry: Some(geometry),
+            });
         }
         "current_source" => {
             let current = parse_f64_token(raw, &raw.tokens, 0, "current")?;
