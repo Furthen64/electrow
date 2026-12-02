@@ -2,9 +2,9 @@
 
 Electrow is a planned open-source circuit simulator with a web-based interface, built in Rust and Python and inspired by Falstad/CircuitJS. Its goal is to deliver a faster, more capable and maintainable circuit simulation application for local use.
 
-## Project status
+## Open work
 
-All implementation tasks are complete. See [RELEASE_NOTES.md](RELEASE_NOTES.md) and [Docs/release.md](Docs/release.md) for targets, packaging and known limitations.
+The implementation backlog is tracked in [Tasks/](Tasks/). See [RELEASE_NOTES.md](RELEASE_NOTES.md) and [Docs/release.md](Docs/release.md) for targets, packaging and known limitations.
 
 ## Run locally
 
