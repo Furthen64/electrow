@@ -144,6 +144,9 @@ async function main() {
   const results = [];
   await send("Runtime.enable");
   await send("Page.enable");
+  await send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `window.__loadErrors = [];\nwindow.addEventListener("error", (event) => window.__loadErrors.push(event.message));`,
+  });
   await send("Emulation.setDeviceMetricsOverride", {
     width: 1440,
     height: 1100,
@@ -152,6 +155,20 @@ async function main() {
   });
   await send("Page.reload", { ignoreCache: true });
   await wait(1200);
+
+  const firstLoad = await evaluate(`(() => {
+    const canvas = document.getElementById('schematic');
+    const rect = canvas.getBoundingClientRect();
+    return {
+      errors: window.__loadErrors || [],
+      bitmapHeight: canvas.height,
+      cssHeight: Math.round(rect.height),
+      dpr: window.devicePixelRatio || 1,
+    };
+  })()`);
+  results.push(report("initial load keeps the schematic canvas sized without resize loops",
+    firstLoad.errors.length === 0 && firstLoad.bitmapHeight === Math.round(firstLoad.cssHeight * firstLoad.dpr),
+    JSON.stringify(firstLoad)));
 
   const paletteLabels = await evaluate("[...document.querySelectorAll('#palette button')].map(b => b.textContent.trim())");
   const expectedPalette = ["NPN", "PNP", "NMOS", "PMOS", "Vactrol", "Resistor", "Diode", "Switch", "Ground"];

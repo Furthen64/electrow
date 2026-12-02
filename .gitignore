@@ -54,3 +54,6 @@ venv/
 .coverage
 .coverage.*
 htmlcov/
+
+visual_inspiration/
+AGENTS.md
