@@ -5,6 +5,18 @@ export const PALETTE = [
   { label: "PNP", kind: "bjt", defaults: { pnp: 1 } },
   { label: "NMOS", kind: "mosfet", defaults: { pnp: 0 } },
   { label: "PMOS", kind: "mosfet", defaults: { pnp: 1 } },
+  {
+    label: "NMOS small (50V/200mA)",
+    kind: "mosfet",
+    defaults: { pnp: 0, vt: 2, beta: 0.025, body_diode: 1, max_vds_v: 50, max_id_a: 0.2 },
+  },
+  {
+    label: "NMOS power (50V/5A)",
+    kind: "mosfet",
+    defaults: { pnp: 0, vt: 2, beta: 2.5, body_diode: 1, max_vds_v: 50, max_id_a: 5 },
+  },
+  { label: "NMOS (bulk)", kind: "mosfet_body", defaults: { pnp: 0, body_diode: 1 } },
+  { label: "PMOS (bulk)", kind: "mosfet_body", defaults: { pnp: 1, body_diode: 1 } },
   { label: "Vactrol", kind: "vactrol", defaults: {} },
   { label: "Resistor", kind: "resistor", defaults: {} },
   { label: "Voltage source", kind: "voltage_source", defaults: {} },

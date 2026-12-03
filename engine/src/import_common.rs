@@ -58,6 +58,13 @@ fn interp_point2(a: (i64, i64), b: (i64, i64), f: f64, g: f64) -> [(i64, i64); 2
     [c, d]
 }
 
+fn interp_point(a: (i64, i64), b: (i64, i64), f: f64) -> (i64, i64) {
+    (
+        (a.0 as f64 * (1.0 - f) + b.0 as f64 * f + 0.48).floor() as i64,
+        (a.1 as f64 * (1.0 - f) + b.1 as f64 * f + 0.48).floor() as i64,
+    )
+}
+
 /// BJT posts: base, collector, emitter. Ports TransistorElm::setPoints (FLAG_FLIP = 1).
 fn bjt_posts(x1: i64, y1: i64, x2: i64, y2: i64, flags: u32, pnp: i64) -> Vec<(i64, i64)> {
     let dx = x2 - x1;
@@ -93,6 +100,15 @@ fn mosfet_posts(x1: i64, y1: i64, x2: i64, y2: i64, flags: u32) -> Vec<(i64, i64
     vec![(x1, y1), source, drain]
 }
 
+fn mosfet_body_posts(x1: i64, y1: i64, x2: i64, y2: i64, flags: u32) -> Vec<(i64, i64)> {
+    let posts = mosfet_posts(x1, y1, x2, y2, flags);
+    if posts.is_empty() {
+        return posts;
+    }
+    let body = interp_point(posts[1], posts[2], 0.5);
+    vec![posts[0], posts[1], posts[2], body]
+}
+
 fn post_points(element: &CircuitElement) -> Result<Vec<(i64, i64)>, String> {
     let geometry = element
         .geometry
@@ -115,14 +131,24 @@ fn post_points(element: &CircuitElement) -> Result<Vec<(i64, i64)>, String> {
             }
             Ok(posts)
         }
-        "mosfet" => {
-            let posts = mosfet_posts(
-                geometry.x1,
-                geometry.y1,
-                geometry.x2,
-                geometry.y2,
-                geometry.flags,
-            );
+        "mosfet" | "mosfet_body" => {
+            let posts = if element.kind == "mosfet_body" {
+                mosfet_body_posts(
+                    geometry.x1,
+                    geometry.y1,
+                    geometry.x2,
+                    geometry.y2,
+                    geometry.flags,
+                )
+            } else {
+                mosfet_posts(
+                    geometry.x1,
+                    geometry.y1,
+                    geometry.x2,
+                    geometry.y2,
+                    geometry.flags,
+                )
+            };
             if posts.is_empty() {
                 return Err("zero-length MOSFET".to_string());
             }

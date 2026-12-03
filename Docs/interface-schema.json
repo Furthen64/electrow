@@ -789,10 +789,12 @@
         ],
         "diagnostics": [
           {
-            "kind": "no_ground|floating_node|no_source|open_path|open_loop|singular_matrix|invalid_value|non_convergence",
+            "kind": "no_ground|floating_node|no_source|open_path|open_loop|singular_matrix|invalid_value|rating_exceeded|non_convergence",
             "node_id": "string?",
             "element_id": "string?",
             "parameter": "string?",
+            "value": "number?",
+            "limit": "number?",
             "iterations": "integer?",
             "change_v": "number?"
           }

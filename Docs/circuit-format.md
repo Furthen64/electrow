@@ -33,7 +33,7 @@ Round-trip: `load_circuit` → engine → `export_circuit` yields the same docum
 
 The Electrow document is connectivity-explicit: `nodes` are assigned by the producer and validated, not derived. For Falstad text import, connectivity is derived by exact endpoint-coordinate matching — the same rule the reference renderer uses for two-terminal elements, whose posts are exactly their two endpoints (`CircuitElm.getPost`, Vactrol `:817-819`; `calcLeads` only affects drawing stubs). All ground elements merge into one `gnd` reference node.
 
-Three-terminal elements (BJT/MOSFET) are supported: the reference's post-geometry is ported exactly (`import_common::bjt_posts`/`mosfet_posts` reproduce `TransistorElm::setPoints` / `MosfetElm::setPoints` integer math), so a wire endpoint can merge with a transistor's computed terminal post by exact coordinate matching. Geometry is geometry-driven only — it is used at import time to produce explicit `nodes`; the stored document itself is connectivity-explicit like any other. Records that cannot map faithfully (4-terminal MOSFETs with a bulk terminal, MOSFET body-diode models, custom transistor models, zero-length elements) are collected as `unsupported` records; they are never silently substituted.
+Three-terminal elements (BJT/MOSFET) and four-terminal MOSFETs with an explicit bulk post are supported: the reference post geometry is ported (`import_common::bjt_posts`/`mosfet_posts`), and exact coordinate matching connects wires to those posts. Geometry is used only at import time to produce explicit `nodes`; the stored document remains connectivity-explicit.
 
 ## Falstad text dump format (from reference snapshots)
 
@@ -59,7 +59,7 @@ Supported single-character ids in this slice and the parameter mapping:
 | `d` | diode | none (default model) | custom model names reported unsupported; fwdrop reported as warning |
 | `s` | switch | `closed` (1/0) | legacy position tokens `true`/`false` supported; momentary/label reported as warning |
 | `t` | bjt | `pnp` (0/1), `beta` | canonical token form `[pnp, vbe, lastvbc, beta, modelName?]`; legacy short forms supported; initial state reported as warning |
-| `f` | mosfet | `pnp`, `vt`, `beta` | legacy `[vt, beta]` form; legacy flags 32/64/128 reported/warned; custom models unsupported |
+| `f` | mosfet / mosfet_body | `pnp`, `vt`, `beta`, optional `body_diode` | legacy flags 32 (body diodes) and 64 (bulk post); flag 128 (symbol display) warned; custom models unsupported |
 
 ## Commands
 
@@ -95,6 +95,7 @@ Terminal order (engine `model_list`, browser properties panel, canvas drawing an
 | ground | `gnd` (single post) |
 | bjt | `base`, `collector`, `emitter` |
 | mosfet | `gate`, `source`, `drain` |
+| mosfet_body | `gate`, `source`, `drain`, `body` |
 | vactrol | `led_anode`, `led_cathode`, `cell_a`, `cell_b` |
 
 Post coordinates are layout-only and are derived the same way in the browser:
@@ -104,6 +105,7 @@ Post coordinates are layout-only and are derived the same way in the browser:
 | 2-post kinds | post 0 = `(x, y)`, post 1 = `(x2, y2)` |
 | ground | post 0 = `(x, y)` |
 | bjt / mosfet | post 0 = `(x, y)`, post 1 = `(x2, y2)`, post 2 = `(x2, y2 + 2 × GRID)` |
+| mosfet_body | same first three posts; browser post 3 is `(x2 + GRID, y2 + GRID)`; Falstad import derives post 3 as the midpoint of the computed source/drain posts |
 | vactrol | post 0 = `(x, y)`, post 1 = `(x, y + 2 × GRID)`, post 2 = `(x2, y2)`, post 3 = `(x2, y2 + 2 × GRID)` |
 
 Connectivity rules:
@@ -111,7 +113,7 @@ Connectivity rules:
 - A document stores `nodes` per element in post order. **Node identity is connectivity, never derived from displayed position after placement.** The browser re-derives nothing on drag; a move never changes connections.
 - When the browser places a 2-post element, nodes are position-derived (`nodeId(post.x, post.y)`) unless an explicit node id is given. Multi-post elements and imported circuits keep their explicit node ids.
 - In the editor, a wire endpoint snaps to the nearest terminal post within 14 px; on snap, the wire's node id is that post's node id (this is what makes a wire join to a transistor base post). Snap using the snapped coordinates, but connectivity comes from the post's node id, not from recomputing nodes from the wire's endpoint.
-- Import is the one place where geometry meets connectivity: post geometry is computed exactly (Falstad integer math, including three-terminal post geometry for BJT/MOSFET) and exact coordinate matches merge nodes; disconnected posts get fresh ids. Geometry in the stored document is display/import normalization and is not used to compute nodes at runtime.
+- Import is the one place where geometry meets connectivity: post geometry is computed using Falstad integer math for BJT/MOSFET terminals, including the derived MOSFET bulk post, and exact coordinate matches merge nodes; disconnected posts get fresh ids. Geometry in the stored document is display/import normalization and is not used to compute nodes at runtime.
 - Engine export emits `geometry` (x1, y1, x2, y2) whenever the engine tracks it: imported circuits from their loaded document, browser-drawn circuits from the layout map updated by `topology_edit`. Documents without geometry (older files) load with the browser auto-layout fallback and are usable as-is.
 
 Invariants that every editor path must preserve:

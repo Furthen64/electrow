@@ -100,7 +100,8 @@ Deferred: controlled sources, op-amps and digital models; browser rendering and 
 | `diode` | `is_a = 1e-12`, `emission = 1` |
 | `switch` | `closed = 1`, `resistance_ohm = 1e-3` |
 | `bjt` | `beta = 100`, `is_a = 1e-12`, `emission = 1`, `pnp = 0` |
-| `mosfet` | `pnp = 0`, `vt = 1.5`, `beta = 0.02` |
+| `mosfet` | `pnp = 0`, `vt = 1.5`, `beta = 0.02`, `body_diode = 0` |
+| `mosfet_body` | `pnp = 0`, `vt = 1.5`, `beta = 0.02`, `body_diode = 1` |
 | `wire`, `ground` | none |
 
 Parameter names are the SI-suffixed keys from `Docs/interface-schema.json`. Unknown keys are accepted by `set_parameter` but do not affect the model; unsupported kinds are rejected at add time.

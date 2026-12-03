@@ -11,9 +11,9 @@
 //! coordinate matching, which is the same rule the reference renderer uses
 //! for two-terminal elements (posts are the two endpoints). Unsupported or
 //! malformed lines are collected as `UnsupportedRecord` diagnostics; they
-//! never silently substitute a different model. Three-terminal elements
-//! (BJT/MOSFET) are supported: their posts are reconstructed from the two
-//! stored endpoints plus the element flags (see `import_common`).
+//! never silently substitute a different model. BJT/MOSFET posts are
+//! reconstructed from the stored endpoints plus flags; MOSFET bulk posts are
+//! derived from the source/drain posts (see `import_common`).
 
 mod elements;
 mod export;
@@ -341,15 +341,27 @@ f 100 100 100 200 0 1.5 0.02
     }
 
     #[test]
-    fn mosfet_body_diode_and_terminal_are_reported() {
+    fn mosfet_body_diode_and_terminal_are_imported() {
         let text = "\
 $ 0 5.0E-6 10 0 5.0
 f 100 100 100 200 32 1.5 0.02
 ";
         let import = parse_falstad_text(text).unwrap();
-        assert_eq!(import.document.elements.len(), 0);
-        assert_eq!(import.unsupported.len(), 1);
-        assert!(import.unsupported[0].reason.contains("body-diode"));
+        assert_eq!(import.unsupported.len(), 0);
+        let mosfet = &import.document.elements[0];
+        assert_eq!(mosfet.kind, "mosfet");
+        assert_eq!(mosfet.params.get("body_diode"), Some(&1.0));
+
+        let text = "\
+$ 0 5.0E-6 10 0 5.0
+g 100 200 100 200 0
+f 100 100 100 200 96 1.5 0.02
+";
+        let import = parse_falstad_text(text).unwrap();
+        let mosfet = import.document.elements.iter().find(|e| e.kind == "mosfet_body").unwrap();
+        assert_eq!(mosfet.nodes.len(), 4);
+        assert_eq!(mosfet.nodes[3], "gnd");
+        assert_eq!(mosfet.params.get("body_diode"), Some(&1.0));
     }
 
     #[test]

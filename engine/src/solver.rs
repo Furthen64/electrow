@@ -10,14 +10,32 @@ const PIVOT_EPSILON: f64 = 1e-12;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Diagnostic {
-    NoGround { node_id: String },
-    FloatingNode { node_id: String },
+    NoGround {
+        node_id: String,
+    },
+    FloatingNode {
+        node_id: String,
+    },
     NoSource,
-    OpenPath { element_id: String },
+    OpenPath {
+        element_id: String,
+    },
     OpenLoop,
     SingularMatrix,
-    InvalidValue { element_id: String, parameter: String },
-    NonConvergence { iterations: u32, change_v: f64 },
+    InvalidValue {
+        element_id: String,
+        parameter: String,
+    },
+    RatingExceeded {
+        element_id: String,
+        parameter: String,
+        value: f64,
+        limit: f64,
+    },
+    NonConvergence {
+        iterations: u32,
+        change_v: f64,
+    },
 }
 
 fn obj(entries: &[(&str, Value)]) -> Value {
@@ -56,6 +74,18 @@ impl Diagnostic {
                 ("kind", Value::String("invalid_value".to_string())),
                 ("element_id", Value::String(element_id.clone())),
                 ("parameter", Value::String(parameter.clone())),
+            ]),
+            Diagnostic::RatingExceeded {
+                element_id,
+                parameter,
+                value,
+                limit,
+            } => obj(&[
+                ("kind", Value::String("rating_exceeded".to_string())),
+                ("element_id", Value::String(element_id.clone())),
+                ("parameter", Value::String(parameter.clone())),
+                ("value", Value::Number(*value)),
+                ("limit", Value::Number(*limit)),
             ]),
             Diagnostic::NonConvergence {
                 iterations,
@@ -103,19 +133,7 @@ impl Element {
         }
         for param in spec.params {
             let value = self.params.get(param.key).copied().unwrap_or(param.default);
-            if !value.is_finite() {
-                return Err(Diagnostic::InvalidValue {
-                    element_id: self.id.clone(),
-                    parameter: param.key.to_string(),
-                });
-            }
-            if param.binary && value != 0.0 && value != 1.0 {
-                return Err(Diagnostic::InvalidValue {
-                    element_id: self.id.clone(),
-                    parameter: param.key.to_string(),
-                });
-            }
-            if param.positive && value <= 0.0 {
+            if models::check_param_value(param, value).is_some() {
                 return Err(Diagnostic::InvalidValue {
                     element_id: self.id.clone(),
                     parameter: param.key.to_string(),
@@ -152,6 +170,8 @@ pub struct ElementState {
     pub v2: f64,
     pub v3: f64,
     pub g: f64,
+    pub v4: f64,
+    pub v5: f64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -284,9 +304,18 @@ impl Matrix {
 
 #[derive(Clone)]
 enum ElementMeta {
-    Passive { g: f64, ieq: f64 },
-    VoltageSource { index: usize },
-    Vactrol { g_led: f64, ieq_led: f64, g_cell: f64 },
+    Passive {
+        g: f64,
+        ieq: f64,
+    },
+    VoltageSource {
+        index: usize,
+    },
+    Vactrol {
+        g_led: f64,
+        ieq_led: f64,
+        g_cell: f64,
+    },
     None,
 }
 
@@ -354,19 +383,27 @@ pub fn waveform_voltage(kind: &str, params: &HashMap<String, f64>, time_s: f64) 
     match kind {
         "sine_source" => bias + amplitude * (TWO_PI * frac).sin(),
         "square_source" => {
-            let duty = params.get("duty_cycle").copied().unwrap_or(0.5).clamp(0.0, 1.0);
+            let duty = params
+                .get("duty_cycle")
+                .copied()
+                .unwrap_or(0.5)
+                .clamp(0.0, 1.0);
             bias + amplitude * if frac < duty { 1.0 } else { -1.0 }
         }
-        "triangle_source" => bias
-            + amplitude
-            * if frac < 0.5 {
-                4.0 * frac - 1.0
-            } else {
-                3.0 - 4.0 * frac
-            },
+        "triangle_source" => {
+            bias + amplitude
+                * if frac < 0.5 {
+                    4.0 * frac - 1.0
+                } else {
+                    3.0 - 4.0 * frac
+                }
+        }
         "sawtooth_source" => bias + amplitude * (2.0 * frac - 1.0),
         "pulse_source" => {
-            let width = params.get("pulse_width_s").copied().unwrap_or(0.5 / frequency);
+            let width = params
+                .get("pulse_width_s")
+                .copied()
+                .unwrap_or(0.5 / frequency);
             let duty = (width * frequency).clamp(0.0, 1.0);
             bias + amplitude * if frac < duty { 1.0 } else { 0.0 }
         }
@@ -397,11 +434,7 @@ fn lu_solve_in_place(a: &mut [Vec<f64>], b: &mut [f64]) -> Result<Vec<f64>, Diag
         });
     }
     let column_scale: Vec<f64> = (0..size)
-        .map(|col| {
-            a.iter()
-                .map(|row| row[col].abs())
-                .fold(0.0_f64, f64::max)
-        })
+        .map(|col| a.iter().map(|row| row[col].abs()).fold(0.0_f64, f64::max))
         .collect();
     for k in 0..size {
         let mut pivot = k;
@@ -478,7 +511,11 @@ impl Circuit {
         for element in &self.elements {
             match element.kind.as_str() {
                 "capacitor" => {
-                    let initial = element.params.get("initial_voltage_v").copied().unwrap_or(0.0);
+                    let initial = element
+                        .params
+                        .get("initial_voltage_v")
+                        .copied()
+                        .unwrap_or(0.0);
                     if initial.is_finite() && initial != 0.0 {
                         self.state.elements.insert(
                             element.id.clone(),
@@ -488,12 +525,18 @@ impl Circuit {
                                 v2: 0.0,
                                 v3: 0.0,
                                 g: 0.0,
+                                v4: 0.0,
+                                v5: 0.0,
                             },
                         );
                     }
                 }
                 "inductor" => {
-                    let initial = element.params.get("initial_current_a").copied().unwrap_or(0.0);
+                    let initial = element
+                        .params
+                        .get("initial_current_a")
+                        .copied()
+                        .unwrap_or(0.0);
                     if initial.is_finite() && initial != 0.0 {
                         self.state.elements.insert(
                             element.id.clone(),
@@ -503,6 +546,8 @@ impl Circuit {
                                 v2: 0.0,
                                 v3: 0.0,
                                 g: 0.0,
+                                v4: 0.0,
+                                v5: 0.0,
                             },
                         );
                     }
@@ -535,6 +580,94 @@ impl Circuit {
             && !self.step_diagnostics.contains(&diagnostic)
         {
             self.step_diagnostics.push(diagnostic);
+        }
+    }
+
+    fn record_rating_exceeded(
+        &mut self,
+        element_id: String,
+        parameter: &'static str,
+        value: f64,
+        limit: f64,
+    ) {
+        if self.step_diagnostics.iter().any(|diagnostic| {
+            matches!(
+                diagnostic,
+                Diagnostic::RatingExceeded {
+                    element_id: existing_id,
+                    parameter: existing_parameter,
+                    ..
+                } if existing_id == &element_id && existing_parameter == parameter
+            )
+        }) {
+            return;
+        }
+        self.record_step_diagnostic(Diagnostic::RatingExceeded {
+            element_id,
+            parameter: parameter.to_string(),
+            value,
+            limit,
+        });
+    }
+
+    fn mosfet_drain_current(element: &Element, channel_current: f64, state: &ElementState) -> f64 {
+        if !Self::body_diode_enabled(element) {
+            return channel_current;
+        }
+        let pn = Self::mosfet_polarity(element);
+        let diode_voltage = if element.kind == "mosfet_body" || pn > 0.0 {
+            state.v5
+        } else {
+            state.v4
+        };
+        let diode_current = Self::body_diode_current(diode_voltage).0;
+        let diode_sign = if element.kind == "mosfet_body" {
+            -pn
+        } else {
+            -1.0
+        };
+        channel_current + diode_sign * diode_current
+    }
+
+    fn record_mosfet_rating_warnings(&mut self) {
+        let violations = self
+            .elements
+            .iter()
+            .filter(|element| matches!(element.kind.as_str(), "mosfet" | "mosfet_body"))
+            .filter_map(|element| {
+                let max_vds = element.params.get("max_vds_v").copied().unwrap_or(0.0);
+                let max_id = element.params.get("max_id_a").copied().unwrap_or(0.0);
+                let source = self
+                    .state
+                    .node_voltages
+                    .get(&element.nodes[1])
+                    .copied()
+                    .unwrap_or(0.0);
+                let drain = self
+                    .state
+                    .node_voltages
+                    .get(&element.nodes[2])
+                    .copied()
+                    .unwrap_or(0.0);
+                let state = self.state.elements.get(&element.id).cloned().unwrap_or_default();
+                let drain_current = Self::mosfet_drain_current(element, state.i, &state);
+                Some((
+                    element.id.clone(),
+                    (drain - source).abs(),
+                    max_vds,
+                    drain_current.abs(),
+                    max_id,
+                ))
+            })
+            .collect::<Vec<_>>();
+
+        for (element_id, vds, max_vds, drain_current, max_id) in violations {
+            if max_vds > 0.0 && vds > max_vds {
+                self.record_rating_exceeded(element_id.clone(), "max_vds_v", vds, max_vds);
+            }
+            if max_id > 0.0 && drain_current > max_id {
+                self.record_rating_exceeded(element_id, "max_id_a", drain_current, max_id);
+            }
         }
     }
 
@@ -571,13 +704,33 @@ impl Circuit {
         if quantity == "voltage" {
             return match element.kind.as_str() {
                 "bjt" => {
-                    let collector = self.state.node_voltages.get(&element.nodes[1]).copied().unwrap_or(0.0);
-                    let emitter = self.state.node_voltages.get(&element.nodes[2]).copied().unwrap_or(0.0);
+                    let collector = self
+                        .state
+                        .node_voltages
+                        .get(&element.nodes[1])
+                        .copied()
+                        .unwrap_or(0.0);
+                    let emitter = self
+                        .state
+                        .node_voltages
+                        .get(&element.nodes[2])
+                        .copied()
+                        .unwrap_or(0.0);
                     Some(collector - emitter)
                 }
-                "mosfet" => {
-                    let source = self.state.node_voltages.get(&element.nodes[1]).copied().unwrap_or(0.0);
-                    let drain = self.state.node_voltages.get(&element.nodes[2]).copied().unwrap_or(0.0);
+                "mosfet" | "mosfet_body" => {
+                    let source = self
+                        .state
+                        .node_voltages
+                        .get(&element.nodes[1])
+                        .copied()
+                        .unwrap_or(0.0);
+                    let drain = self
+                        .state
+                        .node_voltages
+                        .get(&element.nodes[2])
+                        .copied()
+                        .unwrap_or(0.0);
                     Some(drain - source)
                 }
                 "switch_spdt" => {
@@ -613,7 +766,11 @@ impl Circuit {
             "wire" => Some(0.0),
             "switch" => {
                 let closed = element.params.get("closed").copied().unwrap_or(1.0);
-                let resistance = element.params.get("resistance_ohm").copied().unwrap_or(1e-3);
+                let resistance = element
+                    .params
+                    .get("resistance_ohm")
+                    .copied()
+                    .unwrap_or(1e-3);
                 if closed == 1.0 {
                     Some(voltage / resistance)
                 } else {
@@ -622,7 +779,11 @@ impl Circuit {
             }
             "switch_spdt" => {
                 let position = element.params.get("position").copied().unwrap_or(0.0);
-                let resistance = element.params.get("resistance_ohm").copied().unwrap_or(1e-3);
+                let resistance = element
+                    .params
+                    .get("resistance_ohm")
+                    .copied()
+                    .unwrap_or(1e-3);
                 let target_node = if position == 0.0 {
                     &element.nodes[1]
                 } else {
@@ -642,7 +803,13 @@ impl Circuit {
                     .unwrap_or(0.0);
                 Some((common - target) / resistance)
             }
-            _ => Some(self.state.elements.get(element_id).map(|s| s.i).unwrap_or(0.0)),
+            _ => Some(
+                self.state
+                    .elements
+                    .get(element_id)
+                    .map(|s| s.i)
+                    .unwrap_or(0.0),
+            ),
         }
     }
 
@@ -750,7 +917,12 @@ impl Circuit {
         Ok(())
     }
 
-    pub fn set_parameter(&mut self, element_id: &str, key: &str, value: f64) -> Result<(), Diagnostic> {
+    pub fn set_parameter(
+        &mut self,
+        element_id: &str,
+        key: &str,
+        value: f64,
+    ) -> Result<(), Diagnostic> {
         let element = self.elements.iter_mut().find(|e| e.id == element_id);
         let element = match element {
             Some(element) => element,
@@ -768,7 +940,11 @@ impl Circuit {
     }
 
     pub fn analyze(&mut self) {
-        let profile_start = if self.perf.enabled { Some(Instant::now()) } else { None };
+        let profile_start = if self.perf.enabled {
+            Some(Instant::now())
+        } else {
+            None
+        };
         let mut parent: HashMap<String, String> = HashMap::new();
         for element in &self.elements {
             for node in &element.nodes {
@@ -883,9 +1059,19 @@ impl Circuit {
             .elements
             .iter()
             .filter(|element| element.kind != "wire" && element.kind != "ground")
-            .map(|element| (element.id.clone(), element.kind.clone(), element.nodes.clone()))
+            .map(|element| {
+                (
+                    element.id.clone(),
+                    element.kind.clone(),
+                    element.nodes.clone(),
+                )
+            })
             .collect();
-        if !conductors.is_empty() && !conductors.iter().any(|(_, kind, _)| is_driving_source(kind)) {
+        if !conductors.is_empty()
+            && !conductors
+                .iter()
+                .any(|(_, kind, _)| is_driving_source(kind))
+        {
             self.diagnostics.push(Diagnostic::NoSource);
         }
         for (id, _, nodes) in &conductors {
@@ -896,7 +1082,9 @@ impl Circuit {
                 }
             }
             if terminals.is_empty() {
-                self.diagnostics.push(Diagnostic::OpenPath { element_id: id.clone() });
+                self.diagnostics.push(Diagnostic::OpenPath {
+                    element_id: id.clone(),
+                });
                 continue;
             }
             if terminals.len() == 1 {
@@ -931,35 +1119,45 @@ impl Circuit {
                         }
                     }
                 }
-                if terminals.iter().skip(index + 1).any(|node| visited.contains(node)) {
+                if terminals
+                    .iter()
+                    .skip(index + 1)
+                    .any(|node| visited.contains(node))
+                {
                     on_path = true;
                     break;
                 }
             }
             if !on_path {
-                self.diagnostics.push(Diagnostic::OpenPath { element_id: id.clone() });
+                self.diagnostics.push(Diagnostic::OpenPath {
+                    element_id: id.clone(),
+                });
             }
         }
-        if self.diagnostics.iter().any(|diagnostic| matches!(
-            diagnostic,
-            Diagnostic::NoGround { .. }
-                | Diagnostic::FloatingNode { .. }
-                | Diagnostic::NoSource
-                | Diagnostic::OpenPath { .. }
-        )) {
+        if self.diagnostics.iter().any(|diagnostic| {
+            matches!(
+                diagnostic,
+                Diagnostic::NoGround { .. }
+                    | Diagnostic::FloatingNode { .. }
+                    | Diagnostic::NoSource
+                    | Diagnostic::OpenPath { .. }
+            )
+        }) {
             self.diagnostics.push(Diagnostic::OpenLoop);
         }
     }
 
     pub fn closed_loop(&self) -> bool {
-        !self.diagnostics.iter().any(|diagnostic| matches!(
-            diagnostic,
-            Diagnostic::NoGround { .. }
-                | Diagnostic::FloatingNode { .. }
-                | Diagnostic::NoSource
-                | Diagnostic::OpenPath { .. }
-                | Diagnostic::OpenLoop
-        ))
+        !self.diagnostics.iter().any(|diagnostic| {
+            matches!(
+                diagnostic,
+                Diagnostic::NoGround { .. }
+                    | Diagnostic::FloatingNode { .. }
+                    | Diagnostic::NoSource
+                    | Diagnostic::OpenPath { .. }
+                    | Diagnostic::OpenLoop
+            )
+        })
     }
 
     pub fn reset(&mut self) {
@@ -1001,7 +1199,11 @@ impl Circuit {
         } else {
             let gm = beta * (vgs - vt);
             let gds = 1e-8;
-            (0.5 * beta * (vgs - vt) * (vgs - vt) + (vds - (vgs - vt)) * gds, gm, gds)
+            (
+                0.5 * beta * (vgs - vt) * (vgs - vt) + (vds - (vgs - vt)) * gds,
+                gm,
+                gds,
+            )
         };
         let ids0 = ids;
         if (source == 2 && pn == 1.0) || (source == 1 && pn == -1.0) {
@@ -1024,6 +1226,67 @@ impl Circuit {
         let current = is * (exp - 1.0);
         let conductance = is * exp / thermal;
         (current, conductance)
+    }
+
+    fn body_diode_current(voltage: f64) -> (f64, f64) {
+        const IS: f64 = 1.7143528192808883e-7;
+        const EMISSION: f64 = 2.0;
+        let thermal = EMISSION * 0.025865;
+        let exponent = (voltage / thermal).clamp(-100.0, 50.0);
+        let exp = exponent.exp();
+        (IS * (exp - 1.0), IS * exp / thermal)
+    }
+
+    fn mosfet_polarity(element: &Element) -> f64 {
+        if element.params.get("pnp").copied().unwrap_or(0.0) == 0.0 {
+            1.0
+        } else {
+            -1.0
+        }
+    }
+
+    fn body_diode_enabled(element: &Element) -> bool {
+        let default = if element.kind == "mosfet_body" {
+            1.0
+        } else {
+            0.0
+        };
+        element.params.get("body_diode").copied().unwrap_or(default) != 0.0
+    }
+
+    fn body_diode_node_index(element: &Element, idxs: &[usize], pn: f64) -> usize {
+        if element.kind == "mosfet_body" && element.nodes.len() > 3 {
+            idxs[3]
+        } else if pn > 0.0 {
+            idxs[1]
+        } else {
+            idxs[2]
+        }
+    }
+
+    fn mosfet_body_diode_voltages(&self, element: &Element, voltages: &[f64]) -> [f64; 2] {
+        let pn = Self::mosfet_polarity(element);
+        let body_node = if element.kind == "mosfet_body" && element.nodes.len() > 3 {
+            &element.nodes[3]
+        } else if pn > 0.0 {
+            &element.nodes[1]
+        } else {
+            &element.nodes[2]
+        };
+        let body_index = self.node_index.get(body_node).copied().unwrap_or(0);
+        let body_voltage = voltages.get(body_index).copied().unwrap_or(0.0);
+        [1usize, 2].map(|index| {
+            if &element.nodes[index] == body_node {
+                0.0
+            } else {
+                let post_index = self
+                    .node_index
+                    .get(&element.nodes[index])
+                    .copied()
+                    .unwrap_or(0);
+                pn * (body_voltage - voltages.get(post_index).copied().unwrap_or(0.0))
+            }
+        })
     }
 
     fn zener_current(element: &Element, voltage: f64) -> (f64, f64) {
@@ -1054,10 +1317,26 @@ impl Circuit {
     }
 
     fn vactrol_target_conductance(element: &Element, led_current: f64) -> f64 {
-        let dark = element.params.get("dark_resistance_ohm").copied().unwrap_or(10e6);
-        let at_one_ma = element.params.get("resistance_at_1ma_ohm").copied().unwrap_or(30e3);
-        let exponent = element.params.get("response_exponent").copied().unwrap_or(0.8);
-        let minimum = element.params.get("minimum_resistance_ohm").copied().unwrap_or(1.5e3);
+        let dark = element
+            .params
+            .get("dark_resistance_ohm")
+            .copied()
+            .unwrap_or(10e6);
+        let at_one_ma = element
+            .params
+            .get("resistance_at_1ma_ohm")
+            .copied()
+            .unwrap_or(30e3);
+        let exponent = element
+            .params
+            .get("response_exponent")
+            .copied()
+            .unwrap_or(0.8);
+        let minimum = element
+            .params
+            .get("minimum_resistance_ohm")
+            .copied()
+            .unwrap_or(1.5e3);
         if !(led_current > 0.0) {
             return 1.0 / dark;
         }
@@ -1079,15 +1358,29 @@ impl Circuit {
         dt: f64,
     ) -> f64 {
         let turn_on = element.params.get("turn_on_s").copied().unwrap_or(2.5e-3);
-        let turn_off = element.params.get("turn_off_s").copied().unwrap_or(8.403422185645153e-3);
-        let time_constant = if target > conductance { turn_on } else { turn_off };
+        let turn_off = element
+            .params
+            .get("turn_off_s")
+            .copied()
+            .unwrap_or(8.403422185645153e-3);
+        let time_constant = if target > conductance {
+            turn_on
+        } else {
+            turn_off
+        };
         if !(time_constant > 0.0) || !(dt > 0.0) {
             return target;
         }
         conductance + (target - conductance) * (1.0 - (-dt / time_constant).exp())
     }
 
-    fn assemble(&self, matrix: &mut Matrix, state: &State, dt: f64, dc: bool) -> Result<Assembly, Diagnostic> {
+    fn assemble(
+        &self,
+        matrix: &mut Matrix,
+        state: &State,
+        dt: f64,
+        dc: bool,
+    ) -> Result<Assembly, Diagnostic> {
         let node_count = self.node_ids.len();
         let size = node_count.saturating_sub(1) + self.voltage_sources.len();
         matrix.reset(size, node_count);
@@ -1102,10 +1395,13 @@ impl Circuit {
                 .nodes
                 .iter()
                 .map(|node| {
-                    self.node_index.get(node).copied().ok_or_else(|| Diagnostic::InvalidValue {
-                        element_id: element.id.clone(),
-                        parameter: "nodes".to_string(),
-                    })
+                    self.node_index
+                        .get(node)
+                        .copied()
+                        .ok_or_else(|| Diagnostic::InvalidValue {
+                            element_id: element.id.clone(),
+                            parameter: "nodes".to_string(),
+                        })
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let a = idxs[0];
@@ -1130,7 +1426,12 @@ impl Circuit {
                             parameter: "resistance_ohm".to_string(),
                         });
                     }
-                    let ratio = element.params.get("wiper_ratio").copied().unwrap_or(0.5).clamp(0.0, 1.0);
+                    let ratio = element
+                        .params
+                        .get("wiper_ratio")
+                        .copied()
+                        .unwrap_or(0.5)
+                        .clamp(0.0, 1.0);
                     let top = (resistance * (1.0 - ratio)).max(1e-6);
                     let bottom = (resistance * ratio).max(1e-6);
                     let wiper = idxs[2];
@@ -1226,7 +1527,11 @@ impl Circuit {
                     let ieq_led = led_current - g_led * previous.v;
                     matrix.stamp_conductance(a, b, g_led);
                     matrix.stamp_current(a, b, ieq_led);
-                    let dark = element.params.get("dark_resistance_ohm").copied().unwrap_or(10e6);
+                    let dark = element
+                        .params
+                        .get("dark_resistance_ohm")
+                        .copied()
+                        .unwrap_or(10e6);
                     let g_cell = if previous.g.is_finite() && previous.g > 0.0 {
                         previous.g
                     } else {
@@ -1244,7 +1549,11 @@ impl Circuit {
                 }
                 "switch" => {
                     let closed = element.params.get("closed").copied().unwrap_or(1.0);
-                    let resistance = element.params.get("resistance_ohm").copied().unwrap_or(1e-3);
+                    let resistance = element
+                        .params
+                        .get("resistance_ohm")
+                        .copied()
+                        .unwrap_or(1e-3);
                     if closed == 1.0 {
                         if resistance <= 0.0 || !resistance.is_finite() {
                             return Err(Diagnostic::InvalidValue {
@@ -1258,7 +1567,11 @@ impl Circuit {
                 }
                 "switch_spdt" => {
                     let position = element.params.get("position").copied().unwrap_or(0.0);
-                    let resistance = element.params.get("resistance_ohm").copied().unwrap_or(1e-3);
+                    let resistance = element
+                        .params
+                        .get("resistance_ohm")
+                        .copied()
+                        .unwrap_or(1e-3);
                     if resistance <= 0.0 || !resistance.is_finite() {
                         return Err(Diagnostic::InvalidValue {
                             element_id: element.id.clone(),
@@ -1293,14 +1606,13 @@ impl Circuit {
                     }
                     meta.insert(element.id.clone(), ElementMeta::None);
                 }
-                "mosfet" => {
+                "mosfet" | "mosfet_body" => {
                     let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
                     let pnp = element.params.get("pnp").copied().unwrap_or(0.0);
                     let vt = element.params.get("vt").copied().unwrap_or(1.5);
                     let beta = element.params.get("beta").copied().unwrap_or(0.02);
                     let vs = [previous.v, previous.v2, previous.v3];
-                    let (source, drain, _ids, gm, gds, rs) =
-                        Self::mosfet_calc(vs, pnp, vt, beta);
+                    let (source, drain, _ids, gm, gds, rs) = Self::mosfet_calc(vs, pnp, vt, beta);
                     let gate = idxs[0];
                     let source_node = idxs[source];
                     let drain_node = idxs[drain];
@@ -1312,6 +1624,24 @@ impl Circuit {
                     matrix.stamp_offdiag(source_node, gate, -gm);
                     matrix.stamp_rhs(drain_node, rs);
                     matrix.stamp_rhs(source_node, -rs);
+                    if Self::body_diode_enabled(element) {
+                        let pn = Self::mosfet_polarity(element);
+                        let body = Self::body_diode_node_index(element, &idxs, pn);
+                        for (post, previous_voltage) in [idxs[1], idxs[2]]
+                            .into_iter()
+                            .zip([previous.v4, previous.v5])
+                        {
+                            if post == body {
+                                continue;
+                            }
+                            let (current, g) = Self::body_diode_current(previous_voltage);
+                            let ieq = current - g * previous_voltage;
+                            let (anode, cathode) =
+                                if pn > 0.0 { (body, post) } else { (post, body) };
+                            matrix.stamp_conductance(anode, cathode, g);
+                            matrix.stamp_current(anode, cathode, ieq);
+                        }
+                    }
                     meta.insert(element.id.clone(), ElementMeta::None);
                 }
                 _ => {
@@ -1358,9 +1688,13 @@ impl Circuit {
             }
             let a = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
             let b = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
-            let voltage = voltages.get(a).copied().unwrap_or(0.0)
-                - voltages.get(b).copied().unwrap_or(0.0);
-            let updated_g = state.elements.get(&element.id).map(|state| state.g).unwrap_or(0.0);
+            let voltage =
+                voltages.get(a).copied().unwrap_or(0.0) - voltages.get(b).copied().unwrap_or(0.0);
+            let updated_g = state
+                .elements
+                .get(&element.id)
+                .map(|state| state.g)
+                .unwrap_or(0.0);
             let entry = state.elements.entry(element.id.clone()).or_default();
             match assembly.meta.get(&element.id) {
                 Some(ElementMeta::VoltageSource { index }) => {
@@ -1412,7 +1746,7 @@ impl Circuit {
                         entry.i = beta * current;
                         entry.v = vj;
                     }
-                    "mosfet" => {
+                    "mosfet" | "mosfet_body" => {
                         let pnp = element.params.get("pnp").copied().unwrap_or(0.0);
                         let vt = element.params.get("vt").copied().unwrap_or(1.5);
                         let beta = element.params.get("beta").copied().unwrap_or(0.02);
@@ -1437,7 +1771,11 @@ impl Circuit {
                     }
                     "switch_spdt" => {
                         let position = element.params.get("position").copied().unwrap_or(0.0);
-                        let resistance = element.params.get("resistance_ohm").copied().unwrap_or(1e-3);
+                        let resistance = element
+                            .params
+                            .get("resistance_ohm")
+                            .copied()
+                            .unwrap_or(1e-3);
                         let target_node = if position == 0.0 {
                             &element.nodes[1]
                         } else {
@@ -1515,11 +1853,12 @@ impl Circuit {
                 let led_current = Self::vactrol_led_current(previous.v).0.max(0.0);
                 let target = Self::vactrol_target_conductance(element, led_current);
                 if previous.g <= 0.0 || !previous.g.is_finite() {
-                    previous.g = 1.0 / element
-                        .params
-                        .get("dark_resistance_ohm")
-                        .copied()
-                        .unwrap_or(10e6);
+                    previous.g = 1.0
+                        / element
+                            .params
+                            .get("dark_resistance_ohm")
+                            .copied()
+                            .unwrap_or(10e6);
                 }
                 previous.g = if dc {
                     target
@@ -1548,7 +1887,7 @@ impl Circuit {
                     new_vj
                 };
             }
-            "mosfet" => {
+            "mosfet" | "mosfet_body" => {
                 let beta = element.params.get("beta").copied().unwrap_or(0.02);
                 let vs = [
                     voltages
@@ -1564,6 +1903,7 @@ impl Circuit {
                         .copied()
                         .unwrap_or(0.0),
                 ];
+                let body_voltages = Self::mosfet_body_diode_voltages(self, element, voltages);
                 let previous = working.elements.entry(id.clone()).or_default();
                 let raw = (vs[0] - previous.v)
                     .abs()
@@ -1576,6 +1916,25 @@ impl Circuit {
                 previous.v2 = clamp(vs[1], previous.v2);
                 previous.v3 = clamp(vs[2], previous.v3);
                 previous.v = vs[0];
+                let step_limit = self.settings.max_diode_step_v;
+                let mut body_change: f64 = 0.0;
+                for (index, new_voltage) in body_voltages.into_iter().enumerate() {
+                    let old = if index == 0 {
+                        &mut previous.v4
+                    } else {
+                        &mut previous.v5
+                    };
+                    let delta = new_voltage - *old;
+                    body_change = body_change.max(delta.abs());
+                    *old = if delta.abs() > step_limit {
+                        *old + delta.signum() * step_limit
+                    } else {
+                        new_voltage
+                    };
+                }
+                if Self::body_diode_enabled(element) {
+                    change = change.max(body_change);
+                }
             }
             _ => {}
         }
@@ -1583,7 +1942,11 @@ impl Circuit {
     }
 
     fn attempt_step(&mut self, dt: f64) -> Result<(), Diagnostic> {
-        let clone_start = if self.perf.enabled { Some(Instant::now()) } else { None };
+        let clone_start = if self.perf.enabled {
+            Some(Instant::now())
+        } else {
+            None
+        };
         let mut working = self.state.clone();
         if let Some(start) = clone_start {
             self.perf.clone_ns += start.elapsed().as_nanos() as u64;
@@ -1592,18 +1955,31 @@ impl Circuit {
             .elements
             .iter()
             .enumerate()
-            .filter(|(_, e)| matches!(e.kind.as_str(), "diode" | "led" | "zener" | "bjt" | "mosfet" | "vactrol"))
+            .filter(|(_, e)| {
+                matches!(
+                    e.kind.as_str(),
+                    "diode" | "led" | "zener" | "bjt" | "mosfet" | "mosfet_body" | "vactrol"
+                )
+            })
             .map(|(index, _)| index)
             .collect();
         let mut iterations = 0;
         let mut matrix = std::mem::take(&mut self.scratch);
         loop {
-            let stamp_start = if self.perf.enabled { Some(Instant::now()) } else { None };
+            let stamp_start = if self.perf.enabled {
+                Some(Instant::now())
+            } else {
+                None
+            };
             let assembly = self.assemble(&mut matrix, &working, dt, false)?;
             if let Some(start) = stamp_start {
                 self.perf.stamp_ns += start.elapsed().as_nanos() as u64;
             }
-            let solve_start = if self.perf.enabled { Some(Instant::now()) } else { None };
+            let solve_start = if self.perf.enabled {
+                Some(Instant::now())
+            } else {
+                None
+            };
             let solution = lu_solve_in_place(&mut matrix.a, &mut matrix.b)?;
             if let Some(start) = solve_start {
                 self.perf.solve_ns += start.elapsed().as_nanos() as u64;
@@ -1640,7 +2016,12 @@ impl Circuit {
             .elements
             .iter()
             .enumerate()
-            .filter(|(_, e)| matches!(e.kind.as_str(), "diode" | "led" | "zener" | "bjt" | "mosfet" | "vactrol"))
+            .filter(|(_, e)| {
+                matches!(
+                    e.kind.as_str(),
+                    "diode" | "led" | "zener" | "bjt" | "mosfet" | "mosfet_body" | "vactrol"
+                )
+            })
             .map(|(index, _)| index)
             .collect();
         let mut matrix = std::mem::take(&mut self.scratch);
@@ -1679,7 +2060,12 @@ impl Circuit {
         self.step_with_samples(requested_dt, steps, |_| {})
     }
 
-    pub fn step_with_samples<F>(&mut self, requested_dt: f64, steps: u64, mut on_accepted: F) -> StepOutcome
+    pub fn step_with_samples<F>(
+        &mut self,
+        requested_dt: f64,
+        steps: u64,
+        mut on_accepted: F,
+    ) -> StepOutcome
     where
         F: FnMut(&Self),
     {
@@ -1724,6 +2110,7 @@ impl Circuit {
                         outcome.steps_done += 1;
                         outcome.advanced_s += dt;
                         self.current_dt = dt;
+                        self.record_mosfet_rating_warnings();
                         on_accepted(self);
                         break;
                     }
@@ -1897,7 +2284,11 @@ mod tests {
         param(&mut circuit, "r1", OHM, 1e11);
         param(&mut circuit, "r2", OHM, 1e11);
         let outcome = circuit.step(5e-6, 1);
-        assert!(!outcome.failed, "high-impedance divider must solve: {:?}", outcome.diagnostics);
+        assert!(
+            !outcome.failed,
+            "high-impedance divider must solve: {:?}",
+            outcome.diagnostics
+        );
         assert!((voltage(&circuit, "n2") - 5.0).abs() < 1e-9);
     }
 
@@ -1920,7 +2311,11 @@ mod tests {
 
     #[test]
     fn sine_source_evaluates_amplitude_bias_frequency() {
-        let p = params(&[("amplitude_v", 2.0), ("frequency_hz", 100.0), ("bias_v", 1.5)]);
+        let p = params(&[
+            ("amplitude_v", 2.0),
+            ("frequency_hz", 100.0),
+            ("bias_v", 1.5),
+        ]);
         assert!((waveform_voltage("sine_source", &p, 0.0) - 1.5).abs() < 1e-12);
         assert!((waveform_voltage("sine_source", &p, 0.0025) - 3.5).abs() < 1e-12);
         assert!((waveform_voltage("sine_source", &p, 0.0075) - (-0.5)).abs() < 1e-12);
@@ -1965,7 +2360,9 @@ mod tests {
         assert!((waveform_voltage("triangle_source", &p, 0.0) - (-1.0)).abs() < 1e-12);
         assert!((waveform_voltage("triangle_source", &p, 0.05) - 1.0).abs() < 1e-12);
         assert!((waveform_voltage("sawtooth_source", &p, 0.0) - (-1.0)).abs() < 1e-12);
-        assert!((waveform_voltage("sawtooth_source", &p, 0.049) - (2.0 * 0.49 - 1.0)).abs() < 1e-12);
+        assert!(
+            (waveform_voltage("sawtooth_source", &p, 0.049) - (2.0 * 0.49 - 1.0)).abs() < 1e-12
+        );
     }
 
     #[test]
@@ -1995,7 +2392,11 @@ mod tests {
     fn diode_converges_to_shockley_operating_point() {
         let mut circuit = diode_circuit();
         let outcome = circuit.step(5e-6, 200);
-        assert!(!outcome.failed, "diode step must converge: {:?}", outcome.diagnostics);
+        assert!(
+            !outcome.failed,
+            "diode step must converge: {:?}",
+            outcome.diagnostics
+        );
         let diode_voltage = voltage(&circuit, "n2");
         let current = circuit.measurement("d1", "current").unwrap();
         assert!((diode_voltage - 0.576).abs() < 0.02);
@@ -2016,7 +2417,11 @@ mod tests {
         param(&mut circuit, "v1", VOLT, 5.0);
         param(&mut circuit, "r1", OHM, 1000.0);
         let outcome = circuit.step(5e-6, 200);
-        assert!(!outcome.failed, "LED step must converge: {:?}", outcome.diagnostics);
+        assert!(
+            !outcome.failed,
+            "LED step must converge: {:?}",
+            outcome.diagnostics
+        );
         let led_voltage = voltage(&circuit, "n2");
         let current = circuit.measurement("l1", "current").unwrap();
         assert!((led_voltage - 1.8).abs() < 0.3, "led voltage {led_voltage}");
@@ -2037,11 +2442,18 @@ mod tests {
         param(&mut circuit, "v1", VOLT, 10.0);
         param(&mut circuit, "r1", OHM, 1000.0);
         let outcome = circuit.step(5e-6, 400);
-        assert!(!outcome.failed, "Zener step must converge: {:?}", outcome.diagnostics);
+        assert!(
+            !outcome.failed,
+            "Zener step must converge: {:?}",
+            outcome.diagnostics
+        );
         let clamped = voltage(&circuit, "n2");
         let current = circuit.measurement("z1", "current").unwrap();
         assert!((clamped - 5.6).abs() < 0.4, "clamped voltage {clamped}");
-        assert!(current < -0.003 && current > -0.006, "breakdown current {current}");
+        assert!(
+            current < -0.003 && current > -0.006,
+            "breakdown current {current}"
+        );
     }
 
     #[test]
@@ -2058,7 +2470,11 @@ mod tests {
         param(&mut circuit, "v1", VOLT, 5.0);
         param(&mut circuit, "r1", OHM, 1000.0);
         let outcome = circuit.step(5e-6, 200);
-        assert!(!outcome.failed, "Zener forward step must converge: {:?}", outcome.diagnostics);
+        assert!(
+            !outcome.failed,
+            "Zener forward step must converge: {:?}",
+            outcome.diagnostics
+        );
         assert!(circuit.measurement("z1", "current").unwrap() > 0.001);
     }
 
@@ -2129,7 +2545,9 @@ mod tests {
         let mut circuit = divider();
         circuit
             .apply_operations(vec![
-                Operation::Remove { id: "r2".to_string() },
+                Operation::Remove {
+                    id: "r2".to_string(),
+                },
                 op_add("sw", "switch_spdt", &["n2", "gnd", "unused"]),
             ])
             .unwrap();
@@ -2179,9 +2597,10 @@ mod tests {
             .params
             .insert(OHM.to_string(), 0.0);
         circuit.refresh_diagnostics();
-        assert!(circuit.diagnostics.iter().any(
-            |d| matches!(d, Diagnostic::InvalidValue { parameter, .. } if parameter == OHM)
-        ));
+        assert!(circuit
+            .diagnostics
+            .iter()
+            .any(|d| matches!(d, Diagnostic::InvalidValue { parameter, .. } if parameter == OHM)));
         param(&mut circuit, "r1", OHM, 1000.0);
         assert!(circuit.diagnostics.is_empty());
     }
@@ -2263,7 +2682,11 @@ mod tests {
         circuit.settings.max_halvings = 0;
         let before = circuit.node_voltages();
         let outcome = circuit.step(1e-4, 1);
-        assert!(outcome.failed, "step must fail with max_iterations=1: {:?}", outcome.diagnostics);
+        assert!(
+            outcome.failed,
+            "step must fail with max_iterations=1: {:?}",
+            outcome.diagnostics
+        );
         assert_eq!(circuit.time_s(), 0.0);
         assert_eq!(circuit.node_voltages(), before);
     }
@@ -2289,13 +2712,20 @@ mod tests {
         let mut min_out = f64::INFINITY;
         for _ in 0..200 {
             let outcome = circuit.step(1e-5, 1);
-            assert!(!outcome.failed, "rectifier step failed: {:?}", outcome.diagnostics);
+            assert!(
+                !outcome.failed,
+                "rectifier step failed: {:?}",
+                outcome.diagnostics
+            );
             let value = voltage(&circuit, "n2");
             max_out = max_out.max(value);
             min_out = min_out.min(value);
         }
         assert!(max_out > 3.0, "rectified peak too low: {max_out}");
-        assert!(max_out <= 5.0 + 1e-3, "rectified peak exceeds amplitude: {max_out}");
+        assert!(
+            max_out <= 5.0 + 1e-3,
+            "rectified peak exceeds amplitude: {max_out}"
+        );
         assert!(min_out >= -0.1, "rectified output went negative: {min_out}");
     }
 
@@ -2531,7 +2961,9 @@ mod tests {
             circuit.step(5e-6, 1);
         }
         assert!(circuit.step_diagnostics.len() <= MAX_STEP_DIAGNOSTICS);
-        assert!(circuit.all_diagnostics().len() <= MAX_STEP_DIAGNOSTICS + circuit.diagnostics.len());
+        assert!(
+            circuit.all_diagnostics().len() <= MAX_STEP_DIAGNOSTICS + circuit.diagnostics.len()
+        );
     }
 
     #[test]
@@ -2628,7 +3060,11 @@ mod tests {
         param(&mut circuit, "q1", "beta", 100.0);
         param(&mut circuit, "q1", "is_a", 1e-12);
         let outcome = circuit.step(5e-6, 100);
-        assert!(!outcome.failed, "bjt step must converge: {:?}", outcome.diagnostics);
+        assert!(
+            !outcome.failed,
+            "bjt step must converge: {:?}",
+            outcome.diagnostics
+        );
         let base_voltage = voltage(&circuit, "n2");
         let collector_voltage = voltage(&circuit, "n3");
         assert!(base_voltage > 0.4 && base_voltage < 0.8);
@@ -2655,7 +3091,11 @@ mod tests {
         param(&mut circuit, "m1", "vt", 1.5);
         param(&mut circuit, "m1", "beta", 0.02);
         let outcome = circuit.step(5e-6, 50);
-        assert!(!outcome.failed, "mosfet step must converge: {:?}", outcome.diagnostics);
+        assert!(
+            !outcome.failed,
+            "mosfet step must converge: {:?}",
+            outcome.diagnostics
+        );
         let vds = voltage(&circuit, "nd") - voltage(&circuit, "gnd");
         let vgs = voltage(&circuit, "ng") - voltage(&circuit, "gnd");
         // linear region: ids = beta * ((vgs - vt) * vds - vds^2 / 2)
@@ -2663,7 +3103,147 @@ mod tests {
         assert!((vds - 3.0).abs() < 1e-9);
         assert!((vgs - 5.0).abs() < 1e-9);
         let ids = circuit.measurement("m1", "current").unwrap();
-        assert!((ids - expected).abs() < 0.005, "ids={ids}, expected={expected}");
+        assert!(
+            (ids - expected).abs() < 0.005,
+            "ids={ids}, expected={expected}"
+        );
+    }
+
+    #[test]
+    fn mosfet_body_diode_clamps_nmos_and_pmos_loads() {
+        let mut nmos = Circuit::new();
+        nmos.apply_operations(vec![
+            op_add("ground", "ground", &["gnd"]),
+            op_add("v1", "voltage_source", &["ns", "gnd"]),
+            op_add("r1", "resistor", &["nd", "gnd"]),
+            op_add("m1", "mosfet", &["gnd", "ns", "nd"]),
+        ])
+        .unwrap();
+        param(&mut nmos, "v1", VOLT, 5.0);
+        param(&mut nmos, "r1", OHM, 1000.0);
+        param(&mut nmos, "m1", "body_diode", 1.0);
+        let outcome = nmos.step(5e-6, 50);
+        assert!(
+            !outcome.failed,
+            "NMOS body diode must converge: {:?}",
+            outcome.diagnostics
+        );
+        let nmos_drain = voltage(&nmos, "nd");
+        assert!((0.3..0.8).contains(&(5.0 - nmos_drain)));
+
+        let mut pmos = Circuit::new();
+        pmos.apply_operations(vec![
+            op_add("ground", "ground", &["gnd"]),
+            op_add("v1", "voltage_source", &["ns", "gnd"]),
+            op_add("r1", "resistor", &["nd", "gnd"]),
+            op_add("m1", "mosfet", &["ns", "ns", "nd"]),
+        ])
+        .unwrap();
+        param(&mut pmos, "v1", VOLT, 5.0);
+        param(&mut pmos, "r1", OHM, 1000.0);
+        param(&mut pmos, "m1", "pnp", 1.0);
+        param(&mut pmos, "m1", "body_diode", 1.0);
+        let outcome = pmos.step(5e-6, 50);
+        assert!(
+            !outcome.failed,
+            "PMOS body diode must converge: {:?}",
+            outcome.diagnostics
+        );
+        let pmos_drain = voltage(&pmos, "nd");
+        assert!((0.3..0.8).contains(&(5.0 - pmos_drain)));
+    }
+
+    #[test]
+    fn mosfet_body_diodes_default_off_for_three_terminal_devices() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("v1", "voltage_source", &["ns", "gnd"]),
+                op_add("r1", "resistor", &["nd", "gnd"]),
+                op_add("m1", "mosfet", &["gnd", "ns", "nd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "v1", VOLT, 5.0);
+        param(&mut circuit, "r1", OHM, 1000.0);
+        let outcome = circuit.step(5e-6, 50);
+        assert!(
+            !outcome.failed,
+            "legacy MOSFET without body diodes must converge: {:?}",
+            outcome.diagnostics
+        );
+        assert!(voltage(&circuit, "nd").abs() < 1e-3);
+    }
+
+    #[test]
+    fn mosfet_rating_exceedances_are_nonfatal_warnings() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("vds", "voltage_source", &["n60", "gnd"]),
+                op_add("vg", "voltage_source", &["ng", "gnd"]),
+                op_add("r1", "resistor", &["n60", "nd"]),
+                op_add("m1", "mosfet", &["ng", "gnd", "nd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "vds", VOLT, 12.0);
+        param(&mut circuit, "vg", VOLT, 10.0);
+        param(&mut circuit, "r1", OHM, 5.0);
+        param(&mut circuit, "m1", "vt", 2.0);
+        param(&mut circuit, "m1", "beta", 0.025);
+        param(&mut circuit, "m1", "body_diode", 1.0);
+        param(&mut circuit, "m1", "max_vds_v", 5.0);
+        param(&mut circuit, "m1", "max_id_a", 0.2);
+
+        let outcome = circuit.step(5e-6, 1);
+        assert!(!outcome.failed, "rating warnings must not stop simulation: {:?}", outcome.diagnostics);
+        assert!(circuit.closed_loop());
+        let diagnostics = circuit.all_diagnostics();
+        assert!(diagnostics.iter().any(|diagnostic| matches!(
+            diagnostic,
+            Diagnostic::RatingExceeded {
+                parameter,
+                value,
+                limit,
+                ..
+            } if parameter == "max_vds_v" && value > limit
+        )));
+        assert!(diagnostics.iter().any(|diagnostic| matches!(
+            diagnostic,
+            Diagnostic::RatingExceeded {
+                parameter,
+                value,
+                limit,
+                ..
+            } if parameter == "max_id_a" && value > limit
+        )));
+        assert!(matches!(
+            circuit.set_parameter("m1", "max_id_a", -1.0),
+            Err(Diagnostic::InvalidValue { .. })
+        ));
+    }
+
+    #[test]
+    fn mosfet_body_terminal_controls_diode_mapping() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("v1", "voltage_source", &["ns", "gnd"]),
+                op_add("r1", "resistor", &["nd", "gnd"]),
+                op_add("m1", "mosfet_body", &["gnd", "ns", "nd", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "v1", VOLT, 5.0);
+        param(&mut circuit, "r1", OHM, 1000.0);
+        let outcome = circuit.step(5e-6, 50);
+        assert!(
+            !outcome.failed,
+            "explicit-body MOSFET must converge: {:?}",
+            outcome.diagnostics
+        );
+        assert!(voltage(&circuit, "nd").abs() < 1e-3);
     }
 
     #[test]
@@ -2726,7 +3306,10 @@ mod tests {
         param(&mut circuit, "m1", "beta", 0.02);
         circuit.step(5e-6, 1);
         let stored = circuit.state.elements.get("m1").unwrap().v;
-        assert!((stored - 5.0).abs() < 1e-9, "state.v must hold gate voltage, got {stored}");
+        assert!(
+            (stored - 5.0).abs() < 1e-9,
+            "state.v must hold gate voltage, got {stored}"
+        );
     }
 
     #[test]

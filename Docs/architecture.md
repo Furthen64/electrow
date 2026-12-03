@@ -240,7 +240,7 @@ The browser then opens at `http://127.0.0.1:8000/`. `ELECTROW_ENGINE` overrides 
 | Browser script syntax | `node --check web/app.js` | pass |
 | Browser behavior | Manual UI check | Not automated (no headless browser in this environment); static assets and the same API calls were exercised over HTTP by the smoke test |
 
-Known limitation: the solver supports resistors, ideal sources, switches, capacitors, inductors, diodes, wires and ground, plus simplified BJTs and MOSFETs (no body diodes or saturation models). Controlled sources, op-amps and digital models are deferred. Circuit JSON, Falstad text and XML import are implemented (Task 05); browser schematic editing and scopes remain in Task 07.
+Known limitation: the solver supports resistors, ideal sources, switches, capacitors, inductors, diodes, wires and ground, plus simplified BJTs and MOSFETs with optional body diodes and explicit bulk terminals. BJT saturation, controlled sources, op-amps and digital models remain deferred. Circuit JSON, Falstad text and XML import are implemented (Task 05); browser schematic editing and scopes remain in Task 07.
 
 ## 10. Deferred decisions
 

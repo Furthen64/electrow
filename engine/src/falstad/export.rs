@@ -276,14 +276,26 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
                 fmt_number(beta)
             ))
         }
-        "mosfet" => {
+        "mosfet" | "mosfet_body" => {
             let pnp = param(element, "pnp").unwrap_or(0.0);
             let vt = param(element, "vt").unwrap_or(0.0);
             let beta = param(element, "beta").unwrap_or(0.0);
+            let body_diode = param(element, "body_diode").unwrap_or(if element.kind == "mosfet_body" { 1.0 } else { 0.0 });
             if beta <= 0.0 {
                 return Err(SkipOrEmit::Skip("MOSFET beta must be positive".to_string()));
             }
-            let flags = if pnp != 0.0 { 1 } else { 0 };
+            if element.kind == "mosfet_body" && body_diode == 0.0 {
+                return Err(SkipOrEmit::Skip(
+                    "Falstad body terminal requires body diodes".to_string(),
+                ));
+            }
+            let mut flags = if pnp != 0.0 { 1 } else { 0 };
+            if body_diode != 0.0 {
+                flags |= 32;
+            }
+            if element.kind == "mosfet_body" {
+                flags |= 64;
+            }
             Ok(format!(
                 "f {} {} {} {} {flags} {} {}",
                 geometry.x1, geometry.y1, geometry.x2, geometry.y2,
@@ -467,6 +479,52 @@ mod tests {
         let m = import.document.elements.iter().find(|e| e.kind == "mosfet").unwrap();
         assert_eq!(m.params.get("beta"), Some(&2.0));
         assert_eq!(m.params.get("vt"), Some(&1.5));
+    }
+
+    #[test]
+    fn mosfet_body_diodes_and_bulk_terminal_round_trip() {
+        let document = document(vec![
+            el(
+                "mosfet",
+                "m0",
+                0,
+                0,
+                100,
+                0,
+                props(&[
+                    ("pnp", 1.0),
+                    ("vt", 1.5),
+                    ("beta", 0.02),
+                    ("body_diode", 1.0),
+                ]),
+            ),
+            el(
+                "mosfet_body",
+                "m1",
+                100,
+                100,
+                100,
+                200,
+                props(&[
+                    ("pnp", 0.0),
+                    ("vt", 1.5),
+                    ("beta", 0.02),
+                    ("body_diode", 1.0),
+                ]),
+            ),
+        ]);
+        let export = export_text(&document);
+        assert!(export.skipped.is_empty());
+        assert!(export.text.contains("f 0 0 100 0 33 1.5 0.02"));
+        assert!(export.text.contains("f 100 100 100 200 96 1.5 0.02"));
+
+        let import = crate::falstad::parse_falstad_text(&export.text).unwrap();
+        let three_terminal = import.document.elements.iter().find(|e| e.kind == "mosfet").unwrap();
+        assert_eq!(three_terminal.params.get("pnp"), Some(&1.0));
+        assert_eq!(three_terminal.params.get("body_diode"), Some(&1.0));
+        let mosfet = import.document.elements.iter().find(|e| e.kind == "mosfet_body").unwrap();
+        assert_eq!(mosfet.nodes.len(), 4);
+        assert_eq!(mosfet.params.get("body_diode"), Some(&1.0));
     }
 
     #[test]

@@ -11,7 +11,9 @@
 //! subcircuits, models, adjustables, test data) are collected as
 //! `UnsupportedRecord`s, never silently dropped.
 
-use crate::circuit_doc::{CircuitDocument, CircuitElement, CircuitOptions, DocDiagnostic, Geometry, UnsupportedRecord};
+use crate::circuit_doc::{
+    CircuitDocument, CircuitElement, CircuitOptions, DocDiagnostic, Geometry, UnsupportedRecord,
+};
 use crate::import_common::{assign_nodes, PendingRecord};
 use std::collections::HashMap;
 
@@ -60,7 +62,9 @@ impl<'a> XmlParser<'a> {
     fn skip_ws(&mut self) {
         let mut i = self.pos;
         let bytes = self.text.as_bytes();
-        while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t' || bytes[i] == b'\n' || bytes[i] == b'\r') {
+        while i < bytes.len()
+            && (bytes[i] == b' ' || bytes[i] == b'\t' || bytes[i] == b'\n' || bytes[i] == b'\r')
+        {
             i += 1;
         }
         self.pos = i;
@@ -219,7 +223,11 @@ impl<'a> XmlParser<'a> {
                         format!("mismatched closing tag </{closing}>, expected </{tag}>"),
                     );
                 }
-                return Ok(XmlNode { tag, attrs, children });
+                return Ok(XmlNode {
+                    tag,
+                    attrs,
+                    children,
+                });
             }
             if rest.starts_with("<!--") {
                 match rest.find("-->") {
@@ -250,7 +258,10 @@ fn parse_document(text: &str) -> Result<XmlNode, DocDiagnostic> {
         return Err(DocDiagnostic::err("invalid_xml", "empty document"));
     }
     if !rest.starts_with('<') || rest.starts_with("</") {
-        return Err(DocDiagnostic::err("invalid_xml", "expected the root element"));
+        return Err(DocDiagnostic::err(
+            "invalid_xml",
+            "expected the root element",
+        ));
     }
     let root = parser.parse_element(0)?;
     parser.skip_ignorable()?;
@@ -276,7 +287,11 @@ pub struct XmlImport {
     pub warnings: Vec<String>,
 }
 
-fn geometry_from_attr(tag: &str, index: usize, node: &XmlNode) -> Result<Geometry, UnsupportedRecord> {
+fn geometry_from_attr(
+    tag: &str,
+    index: usize,
+    node: &XmlNode,
+) -> Result<Geometry, UnsupportedRecord> {
     let Some(x) = node.attr("x") else {
         return Err(UnsupportedRecord {
             line: index,
@@ -310,7 +325,12 @@ fn geometry_from_attr(tag: &str, index: usize, node: &XmlNode) -> Result<Geometr
     })
 }
 
-fn make_element(_tag: &str, kind: &str, geometry: Geometry, params: HashMap<String, f64>) -> CircuitElement {
+fn make_element(
+    _tag: &str,
+    kind: &str,
+    geometry: Geometry,
+    params: HashMap<String, f64>,
+) -> CircuitElement {
     CircuitElement {
         id: String::new(),
         kind: kind.to_string(),
@@ -390,7 +410,11 @@ fn process_element(tag: &str, index: usize, node: &XmlNode) -> ElementOutcome {
     let mut params = HashMap::new();
     let mut warnings = Vec::new();
 
-    fn unsupported<T>(line: usize, tag: &str, reason: impl Into<String>) -> Result<T, UnsupportedRecord> {
+    fn unsupported<T>(
+        line: usize,
+        tag: &str,
+        reason: impl Into<String>,
+    ) -> Result<T, UnsupportedRecord> {
         Err(UnsupportedRecord {
             line,
             type_token: tag.to_string(),
@@ -411,17 +435,17 @@ fn process_element(tag: &str, index: usize, node: &XmlNode) -> ElementOutcome {
             }
             "v" => {
                 let waveform = node.attr_i64("wf").unwrap_or(0);
-                let max_voltage = node
-                    .attr_f64("maxv")
-                    .ok_or_else(|| UnsupportedRecord {
-                        line: index,
-                        type_token: tag.to_string(),
-                        reason: "missing maxv attribute".to_string(),
-                    })?;
+                let max_voltage = node.attr_f64("maxv").ok_or_else(|| UnsupportedRecord {
+                    line: index,
+                    type_token: tag.to_string(),
+                    reason: "missing maxv attribute".to_string(),
+                })?;
                 let bias = node.attr_f64("bias").unwrap_or(0.0);
                 if let Some(ir) = node.attr_f64("ir") {
                     if ir > 0.0 {
-                        warnings.push(format!("element {index}: internal resistance is not imported"));
+                        warnings.push(format!(
+                            "element {index}: internal resistance is not imported"
+                        ));
                     }
                 }
                 if node.attr_f64("riseTime").is_some() {
@@ -441,7 +465,11 @@ fn process_element(tag: &str, index: usize, node: &XmlNode) -> ElementOutcome {
                     4 => ("sawtooth_source", HashMap::new()),
                     5 => ("pulse_source", HashMap::new()),
                     _ => {
-                        return unsupported(index, tag, format!("unsupported voltage source waveform ({waveform})"));
+                        return unsupported(
+                            index,
+                            tag,
+                            format!("unsupported voltage source waveform ({waveform})"),
+                        );
                     }
                 };
                 ac_params.insert("amplitude_v".to_string(), max_voltage);
@@ -468,7 +496,11 @@ fn process_element(tag: &str, index: usize, node: &XmlNode) -> ElementOutcome {
                 };
                 if let Some(max_voltage) = node.attr_f64("mv") {
                     if max_voltage > 0.0 {
-                        return unsupported(index, tag, "voltage-limited current source is not supported");
+                        return unsupported(
+                            index,
+                            tag,
+                            "voltage-limited current source is not supported",
+                        );
                     }
                 }
                 params.insert(
@@ -533,7 +565,13 @@ fn process_element(tag: &str, index: usize, node: &XmlNode) -> ElementOutcome {
                 };
                 let preset = match crate::models::preset_by_name(kind, name) {
                     Some(preset) => preset,
-                    None => return unsupported(index, tag, format!("diode model {name:?} is not supported")),
+                    None => {
+                        return unsupported(
+                            index,
+                            tag,
+                            format!("diode model {name:?} is not supported"),
+                        )
+                    }
                 };
                 for (key, value) in preset.params {
                     params.insert(key.to_string(), *value);
@@ -558,7 +596,9 @@ fn process_element(tag: &str, index: usize, node: &XmlNode) -> ElementOutcome {
                     if resistance.is_finite() && resistance > 0.0 {
                         params.insert("resistance_ohm".to_string(), resistance);
                     } else {
-                        warnings.push(format!("element {index}: invalid switch resistance is not imported"));
+                        warnings.push(format!(
+                            "element {index}: invalid switch resistance is not imported"
+                        ));
                     }
                 }
                 if node.attr("mm").is_some()
@@ -577,31 +617,53 @@ fn process_element(tag: &str, index: usize, node: &XmlNode) -> ElementOutcome {
                     return unsupported(index, tag, format!("bad pnp attribute {pnp:?}"));
                 }
                 params.insert("pnp".to_string(), if pnp == -1 { 1.0 } else { 0.0 });
-                let beta = node
-                    .attr_f64("be")
-                    .ok_or_else(|| UnsupportedRecord {
-                        line: index,
-                        type_token: tag.to_string(),
-                        reason: "missing beta attribute".to_string(),
-                    })?;
+                let beta = node.attr_f64("be").ok_or_else(|| UnsupportedRecord {
+                    line: index,
+                    type_token: tag.to_string(),
+                    reason: "missing beta attribute".to_string(),
+                })?;
                 params.insert("beta".to_string(), beta);
                 if let Some(name) = node.attr("mo") {
                     if name != "default" {
-                        return unsupported(index, tag, format!("custom BJT model {name:?} is not supported"));
+                        return unsupported(
+                            index,
+                            tag,
+                            format!("custom BJT model {name:?} is not supported"),
+                        );
                     }
                 }
                 if node.attr("vbe").is_some() || node.attr("vbc").is_some() {
-                    warnings.push(format!("element {index}: BJT initial state (vbe/vbc) is not imported"));
+                    warnings.push(format!(
+                        "element {index}: BJT initial state (vbe/vbc) is not imported"
+                    ));
                 }
                 Ok(make_element("t", "bjt", geometry, params))
             }
             "f" => {
-                let model = node.attr("mo");
-                match model {
+                const FLAG_DIGITAL_LEGACY: u32 = 4;
+                const FLAG_HIDE_BULK_LEGACY: u32 = 16;
+                const FLAG_BODY_DIODE_LEGACY: u32 = 32;
+                const FLAG_BODY_TERMINAL_LEGACY: u32 = 64;
+                const FLAG_SHOW_BODY_DIODE_LEGACY: u32 = 128;
+                let mut kind = "mosfet";
+                match node.attr("mo") {
+                    Some("default") => {
+                        // The modern default model includes body diodes.
+                        params.insert("body_diode".to_string(), 1.0);
+                    }
+                    Some("default-nodiode") => {
+                        params.insert("body_diode".to_string(), 0.0);
+                    }
+                    Some("default-body") => {
+                        params.insert("body_diode".to_string(), 1.0);
+                        kind = "mosfet_body";
+                    }
                     Some(name) => {
-                        if name != "default" {
-                            return unsupported(index, tag, format!("custom MOSFET model {name:?} is not supported"));
-                        }
+                        return unsupported(
+                            index,
+                            tag,
+                            format!("custom MOSFET model {name:?} is not supported"),
+                        );
                     }
                     None => {
                         // Legacy inline vt/be (pre-model circuit files).
@@ -609,28 +671,39 @@ fn process_element(tag: &str, index: usize, node: &XmlNode) -> ElementOutcome {
                         let beta = node.attr_f64("be").unwrap_or(0.02);
                         params.insert("vt".to_string(), vt);
                         params.insert("beta".to_string(), beta);
-                        const FLAG_DIGITAL_LEGACY: u32 = 4;
-                        const FLAG_HIDE_BULK_LEGACY: u32 = 16;
-                        const FLAG_BODY_DIODE_LEGACY: u32 = 32;
-                        const FLAG_BODY_TERMINAL_LEGACY: u32 = 64;
-                        const FLAG_SHOW_BODY_DIODE_LEGACY: u32 = 128;
-                        if flags & FLAG_BODY_DIODE_LEGACY != 0 {
-                            return unsupported(index, tag, "MOSFET body-diode model is not supported");
+                        let body_diode = flags & FLAG_BODY_DIODE_LEGACY != 0;
+                        let body_terminal = flags & FLAG_BODY_TERMINAL_LEGACY != 0;
+                        if body_diode {
+                            params.insert("body_diode".to_string(), 1.0);
                         }
-                        if flags & FLAG_BODY_TERMINAL_LEGACY != 0 {
-                            warnings.push(format!("element {index}: MOSFET body-terminal setting is not imported"));
-                        }
-                        if flags & (FLAG_DIGITAL_LEGACY | FLAG_HIDE_BULK_LEGACY) != 0 {
-                            warnings.push(format!("element {index}: MOSFET bulk/digital display option is not imported"));
-                        }
-                        if flags & FLAG_SHOW_BODY_DIODE_LEGACY != 0 {
-                            warnings.push(format!("element {index}: MOSFET body-diode symbol display is not imported"));
+                        if body_terminal && body_diode {
+                            kind = "mosfet_body";
+                        } else if body_terminal {
+                            warnings.push(format!(
+                                "element {index}: MOSFET body terminal without a body diode is not imported"
+                            ));
                         }
                     }
                 }
+                if node.attr("la").is_some()
+                    || node.attr("cgs").is_some()
+                    || node.attr("cgd").is_some()
+                {
+                    warnings.push(format!("element {index}: MOSFET Early voltage and gate capacitances are not imported"));
+                }
+                if flags & (FLAG_DIGITAL_LEGACY | FLAG_HIDE_BULK_LEGACY) != 0 {
+                    warnings.push(format!(
+                        "element {index}: MOSFET bulk/digital display option is not imported"
+                    ));
+                }
+                if flags & FLAG_SHOW_BODY_DIODE_LEGACY != 0 {
+                    warnings.push(format!(
+                        "element {index}: MOSFET body-diode symbol display is not imported"
+                    ));
+                }
                 let pnp_flag = (flags & 1) != 0;
                 params.insert("pnp".to_string(), if pnp_flag { 1.0 } else { 0.0 });
-                Ok(make_element("f", "mosfet", geometry, params))
+                Ok(make_element("f", kind, geometry, params))
             }
             _ => {
                 return unsupported(index, tag, format!("unsupported element {tag:?}"));
@@ -656,7 +729,10 @@ pub fn parse_xml_import(text: &str) -> Result<XmlImport, DocDiagnostic> {
     if text.len() > MAX_XML_BYTES {
         return Err(DocDiagnostic::err(
             "document_too_large",
-            format!("XML document is {} bytes, limit is {MAX_XML_BYTES}", text.len()),
+            format!(
+                "XML document is {} bytes, limit is {MAX_XML_BYTES}",
+                text.len()
+            ),
         ));
     }
     let root = parse_document(text)?;
@@ -755,12 +831,16 @@ w 112 368 240 368 0
         assert_eq!(import.document.options.flags, 1);
         assert_eq!(import.document.elements.len(), 5);
         assert_eq!(import.document.elements[1].kind, "wire");
-        assert_eq!(import.document.elements[2].params.get("resistance_ohm"), Some(&10000.0));
+        assert_eq!(
+            import.document.elements[2].params.get("resistance_ohm"),
+            Some(&10000.0)
+        );
     }
 
     #[test]
     fn xml_unsupported_tag_is_reported() {
-        let xml = "<circuit f=\"0\" ts=\"5.0E-6\" vr=\"10\">\n  <o x=\"0 0 10 10\" f=\"0\"/>\n</circuit>";
+        let xml =
+            "<circuit f=\"0\" ts=\"5.0E-6\" vr=\"10\">\n  <o x=\"0 0 10 10\" f=\"0\"/>\n</circuit>";
         let import = parse_xml_import(xml).unwrap();
         assert_eq!(import.document.elements.len(), 0);
         assert_eq!(import.unsupported.len(), 1);
@@ -769,7 +849,8 @@ w 112 368 240 368 0
 
     #[test]
     fn xml_element_missing_position_is_reported() {
-        let xml = "<circuit f=\"0\" ts=\"5.0E-6\" vr=\"10\">\n  <r f=\"0\" r=\"1000\"/>\n</circuit>";
+        let xml =
+            "<circuit f=\"0\" ts=\"5.0E-6\" vr=\"10\">\n  <r f=\"0\" r=\"1000\"/>\n</circuit>";
         let import = parse_xml_import(xml).unwrap();
         assert_eq!(import.document.elements.len(), 0);
         assert_eq!(import.unsupported.len(), 1);
@@ -833,7 +914,10 @@ w 112 368 240 368 0
 
     #[test]
     fn xml_rejects_oversized_document() {
-        let big = format!("<circuit f=\"0\" ts=\"5.0E-6\" vr=\"10\">{{\"pad\":\"{}\"}}</circuit>", "a".repeat(MAX_XML_BYTES));
+        let big = format!(
+            "<circuit f=\"0\" ts=\"5.0E-6\" vr=\"10\">{{\"pad\":\"{}\"}}</circuit>",
+            "a".repeat(MAX_XML_BYTES)
+        );
         assert!(parse_xml_import(&big).is_err());
     }
 
@@ -865,6 +949,7 @@ w 112 368 240 368 0
         assert_eq!(import.document.elements.len(), 1);
         let mosfet = &import.document.elements[0];
         assert_eq!(mosfet.params.get("pnp"), Some(&1.0));
+        assert_eq!(mosfet.params.get("body_diode"), Some(&1.0));
         assert_eq!(mosfet.nodes.len(), 3);
     }
 
@@ -880,11 +965,32 @@ w 112 368 240 368 0
     }
 
     #[test]
-    fn xml_mosfet_body_diode_model_is_reported() {
+    fn xml_mosfet_legacy_body_diode_and_bulk_are_imported() {
         let xml = "<circuit f=\"0\" ts=\"5.0E-6\" vr=\"10\">\n  <f x=\"100 100 100 200\" f=\"32\" vt=\"1.5\" be=\"0.02\"/>\n</circuit>";
         let import = parse_xml_import(xml).unwrap();
-        assert_eq!(import.document.elements.len(), 0);
-        assert_eq!(import.unsupported.len(), 1);
+        assert_eq!(import.unsupported.len(), 0);
+        let mosfet = &import.document.elements[0];
+        assert_eq!(mosfet.kind, "mosfet");
+        assert_eq!(mosfet.params.get("body_diode"), Some(&1.0));
+
+        let xml = "<circuit f=\"0\" ts=\"5.0E-6\" vr=\"10\">\n  <f x=\"100 100 100 200\" f=\"96\" vt=\"1.5\" be=\"0.02\"/>\n</circuit>";
+        let import = parse_xml_import(xml).unwrap();
+        let mosfet = &import.document.elements[0];
+        assert_eq!(mosfet.kind, "mosfet_body");
+        assert_eq!(mosfet.nodes.len(), 4);
+        assert_eq!(mosfet.params.get("body_diode"), Some(&1.0));
+
+        let xml = "<circuit f=\"0\" ts=\"5.0E-6\" vr=\"10\">\n  <f x=\"100 100 100 200\" f=\"0\" mo=\"default-body\"/>\n</circuit>";
+        let import = parse_xml_import(xml).unwrap();
+        let mosfet = &import.document.elements[0];
+        assert_eq!(mosfet.kind, "mosfet_body");
+        assert_eq!(mosfet.nodes.len(), 4);
+
+        let xml = "<circuit f=\"0\" ts=\"5.0E-6\" vr=\"10\">\n  <f x=\"100 100 100 200\" f=\"0\" mo=\"default-nodiode\"/>\n</circuit>";
+        let import = parse_xml_import(xml).unwrap();
+        let mosfet = &import.document.elements[0];
+        assert_eq!(mosfet.kind, "mosfet");
+        assert_eq!(mosfet.params.get("body_diode"), Some(&0.0));
     }
 
     #[test]

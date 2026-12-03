@@ -27,6 +27,7 @@ export const TERMINALS = {
   switch: 2,
   bjt: 3,
   mosfet: 3,
+  mosfet_body: 4,
   vactrol: 4,
 };
 
@@ -35,6 +36,14 @@ export function terminalPoints(element) {
   if (kind === "ground") return [{ x, y }];
   if (kind === "bjt" || kind === "mosfet") {
     return [{ x, y }, { x: x2, y: y2 }, { x: x2, y: y2 + GRID * 2 }];
+  }
+  if (kind === "mosfet_body") {
+    return [
+      { x, y },
+      { x: x2, y: y2 },
+      { x: x2, y: y2 + GRID * 2 },
+      { x: x2 + GRID, y: y2 + GRID },
+    ];
   }
   if (kind === "vactrol") {
     return [
@@ -134,7 +143,8 @@ export const DEFAULT_PARAMS = {
   zener: { is_a: 1.7143528192808883e-7, emission: 2, breakdown_v: 5.6 },
   switch: { closed: 1, resistance_ohm: 1e-3 },
   bjt: { beta: 100, is_a: 1e-12, emission: 1, pnp: 0 },
-  mosfet: { pnp: 0, vt: 1.5, beta: 0.02 },
+  mosfet: { pnp: 0, vt: 1.5, beta: 0.02, body_diode: 0, max_vds_v: 0, max_id_a: 0 },
+  mosfet_body: { pnp: 0, vt: 1.5, beta: 0.02, body_diode: 1, max_vds_v: 0, max_id_a: 0 },
   vactrol: {
     dark_resistance_ohm: 10e6,
     resistance_at_1ma_ohm: 30e3,
@@ -189,6 +199,7 @@ export const TERMINAL_SWAP_PAIRS = {
   switch: [[0, 1]],
   bjt: [[1, 2]],
   mosfet: [[1, 2]],
+  mosfet_body: [[1, 2]],
   vactrol: [[0, 1], [2, 3]],
 };
 
@@ -277,6 +288,13 @@ function movePostGeometry(element, postIndex, nx, ny) {
     if (postIndex === 0) { element.x = nx; element.y = ny; }
     else if (postIndex === 1) { element.x2 = nx; element.y2 = ny; }
     else { element.x2 = nx; element.y2 = ny - GRID * 2; }
+    return;
+  }
+  if (kind === "mosfet_body") {
+    if (postIndex === 0) { element.x = nx; element.y = ny; }
+    else if (postIndex === 1) { element.x2 = nx; element.y2 = ny; }
+    else if (postIndex === 2) { element.x2 = nx; element.y2 = ny - GRID * 2; }
+    else { element.x2 = nx - GRID; element.y2 = ny - GRID; }
     return;
   }
   if (kind === "vactrol") {

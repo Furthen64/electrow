@@ -1,6 +1,6 @@
 # Component models (Task 04)
 
-Implemented: wires, ground, resistors, independent voltage/current sources, switches, capacitors, inductors, diodes, simplified BJTs and MOSFETs, and a four-terminal Vactrol optocoupler (Task 10). The model registry in `engine/src/models.rs` is the single source of truth for supported kinds, terminal mapping, parameter defaults and validation rules; the solver consumes it in `engine/src/solver.rs`.
+Implemented: wires, ground, resistors, independent voltage/current sources, switches, capacitors, inductors, diodes, simplified BJTs and MOSFETs (including body diodes and a bulk-terminal variant), and a four-terminal Vactrol optocoupler (Task 10). The model registry in `engine/src/models.rs` is the single source of truth for supported kinds, terminal mapping, parameter defaults and validation rules; the solver consumes it in `engine/src/solver.rs`.
 
 All models are idealized; they are not SPICE equivalence. Nonlinear models use the same Newton-style iteration as the diode: clamp per-step voltage changes, iterate until `|ΔV| <= convergence_tolerance_v` or `max_iterations` is hit, roll back on failure.
 
@@ -22,7 +22,8 @@ Conventions: positive current flows from terminal 0 to terminal 1 (or across the
 | `zener` | anode, cathode | Diode with reverse breakdown approximated by a translated exponential |
 | `switch` | a, b | Ideal switch: closed = small resistance, open = no connection |
 | `bjt` | base, collector, emitter | Simplified BJT, Shockley BE + beta-controlled collector current |
-| `mosfet` | gate, source, drain | Simplified square-law MOSFET, no body diodes |
+| `mosfet` | gate, source, drain | Simplified square-law MOSFET; optional body diodes tied to source (NMOS) or drain (PMOS) |
+| `mosfet_body` | gate, source, drain, body | Simplified MOSFET with an explicit bulk terminal and body diodes |
 | `vactrol` | led_anode, led_cathode, cell_a, cell_b | Resistive optocoupler: LED drives an isolated first-order conductance cell |
 
 ## Parameter defaults and validation
@@ -50,6 +51,8 @@ Conventions: positive current flows from terminal 0 to terminal 1 (or across the
 | `mosfet` | `pnp` | 0.0 | binary (0 = NMOS, 1 = PMOS) |
 | `mosfet` | `vt` | 1.5 | finite |
 | `mosfet` | `beta` | 0.02 | positive |
+| `mosfet` | `body_diode` | 0.0 | binary (0 = off, 1 = on) |
+| `mosfet_body` | `body_diode` | 1.0 | binary (0 = off, 1 = on) |
 | `vactrol` | `dark_resistance_ohm` | 10e6 | positive |
 | `vactrol` | `resistance_at_1ma_ohm` | 30e3 | positive |
 | `vactrol` | `response_exponent` | 0.8 | positive |
@@ -71,8 +74,10 @@ Stamping: BE companion conductance `g = is * exp(vj/Vt) / Vt` between base and e
 
 Limits: no saturation model (Ic grows with Ib even when Vc < Ve), no collector resistance, beta is DC only. Not PSpice-equivalent.
 
-### `mosfet` (simplified)
-Falstad-style square-law model. Terminal order: gate, source, drain. Nodes may be swapped automatically (Falstad convention): when the algebraically closer terminal would swap, source and drain are exchanged before computing `vgs = Vg - Vs` and `vds = Vd - Vs`. `pn = +1` for NMOS, `-1` for PMOS; source/drain are selected by comparing `pn * vs[source_initial]` vs `pn * vs[drain_initial]`.
+### `mosfet` and `mosfet_body` (simplified)
+Falstad-style square-law model. Terminal order is gate, source, drain, followed by body for `mosfet_body`. For the three-terminal kind, body is tied internally to source for NMOS and drain for PMOS. Body diodes are disabled by default on `mosfet` to preserve existing documents; `mosfet_body` defaults to enabled. `body_diode` can explicitly enable or disable them on either kind.
+
+Nodes may be swapped automatically (Falstad convention): when the algebraically closer terminal would swap, source and drain are exchanged before computing `vgs = Vg - Vs` and `vds = Vd - Vs`. `pn = +1` for NMOS, `-1` for PMOS; source/drain are selected by comparing `pn * vs[source_initial]` vs `pn * vs[drain_initial]`.
 
 - Cutoff (`vgs < vt`): `Gds = 1e-8`, `ids = vds * Gds`
 - Linear (`vds < vgs - vt`): `ids = beta * ((vgs - vt) * vds - vds^2 / 2)`, `gm = beta * vds`, `Gds = beta * (vgs - vds - vt)`
@@ -80,7 +85,9 @@ Falstad-style square-law model. Terminal order: gate, source, drain. Nodes may b
 
 Nonlinear iteration clamps source/drain voltage changes to ±0.5 V per step; convergence is checked against 10 mV (scaled by 100 when `beta > 1`, matching Falstad's stricter threshold). Gate voltage is not clamped. `current` measurement: `ids` (after source/drain swap). `voltage` measurement: `Vd - Vs` (physical drain-source).
 
-Limits: no body diodes, no bulk terminal, no `rds` model, no avalanche/gilbert/trap effects.
+Body diodes use a Shockley model with `Is = 1.7143528192808883e-7 A` and emission coefficient 2.0. The explicit body terminal is post 3 and controls both diode connections; the three-terminal form ties it as described above.
+
+Limits: no body effect, `rds` model, avalanche/gilbert/trap effects, or gate capacitances.
 
 ### `vactrol` (Task 10)
 
@@ -96,6 +103,8 @@ Regression tests live in `engine/src/solver.rs` and `engine/src/models.rs`.
 - `switch_toggle_rejects_invalid_binary_value`: `closed = 0.5` rejected.
 - `bjt_converges_and_scales_with_beta`: NPN driven from 1 MΩ base resistor; `Vb` in [0.4, 0.8] V and `Ic ≈ beta * Ib` consistent with the Shockley equation.
 - `mosfet_linear_region_matches_analytic_ids`: NMOS in linear region (VGS = 5 V, VDS = 3 V, vt = 1.5, beta = 0.02); `ids` matches the analytic `beta * ((vgs - vt) * vds - vds^2 / 2)` within 5 mA.
+- `mosfet_body_diode_clamps_nmos_and_pmos_loads`: both polarities forward-bias the correctly oriented body diode.
+- `mosfet_body_terminal_controls_diode_mapping`: an explicit grounded body prevents the implicit source-tied NMOS diode path.
 - `vactrol_transfer_matches_documented_checkpoints`: 0/1/10/40 mA map to 10 MΩ / 30 kΩ / ~4.75 kΩ / ~1.57 kΩ, with min/max clamps.
 - `vactrol_conductance_update_is_exact_and_bounded`: exact first-order step and no overshoot for large timesteps.
 - `vactrol_fixture`: driven LED pulls down a 10 kΩ load after 10 ms (`tests/fixtures/10-vactrol.json`).
@@ -105,6 +114,6 @@ Regression tests live in `engine/src/solver.rs` and `engine/src/models.rs`.
 ## Open questions / deferred
 
 - Controlled sources (VCCS/CCCS), op-amps, digital gates: not in this slice; deferred pending demand.
-- Body diodes and source/drain swaps for MOSFET: the swap heuristic is implemented, but bulk depletion and reverse-bias body diodes are not.
+- MOSFET body effect, `rds`, avalanche, trapping and gate capacitances are not implemented.
 - BJT saturation and early effects: not implemented.
 - Saturation-limited transconductance / gate capacitances: not implemented.

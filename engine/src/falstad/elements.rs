@@ -1,8 +1,8 @@
 //! Per-kind parameter mapping: raw tokens → Electrow component parameters.
 
 use crate::circuit_doc::{CircuitElement, Geometry};
-use crate::falstad::UnsupportedRecord;
 use crate::falstad::parser::RawElement;
+use crate::falstad::UnsupportedRecord;
 use std::collections::HashMap;
 
 pub(crate) fn map_kind(raw: &RawElement) -> Option<&'static str> {
@@ -24,10 +24,7 @@ pub(crate) fn map_kind(raw: &RawElement) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn make_unsupported(
-    raw: &RawElement,
-    reason: impl Into<String>,
-) -> UnsupportedRecord {
+pub(crate) fn make_unsupported(raw: &RawElement, reason: impl Into<String>) -> UnsupportedRecord {
     UnsupportedRecord {
         line: raw.line,
         type_token: raw.type_token.clone(),
@@ -102,7 +99,11 @@ fn parse_diode_like(
     let forward_drop_flag = (raw.flags & 1) != 0;
     let mut index = 0usize;
     if model_flag {
-        let name = raw.tokens.first().cloned().unwrap_or_else(|| "default".to_string());
+        let name = raw
+            .tokens
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "default".to_string());
         let name = name.replace("%20", " ");
         if !apply_diode_preset(kind, &name, params) {
             return Err(make_unsupported(
@@ -140,7 +141,7 @@ pub(crate) fn parse_element(
     raw: &RawElement,
     warnings: &mut Vec<String>,
 ) -> Result<CircuitElement, UnsupportedRecord> {
-    let kind = match map_kind(raw) {
+    let mut kind = match map_kind(raw) {
         Some(kind) => kind,
         None => {
             return Err(make_unsupported(
@@ -192,9 +193,9 @@ pub(crate) fn parse_element(
                 .tokens
                 .get(3)
                 .map(|token| {
-                    token.parse::<f64>().map_err(|_| {
-                        make_unsupported(raw, format!("bad bias token {token:?}"))
-                    })
+                    token
+                        .parse::<f64>()
+                        .map_err(|_| make_unsupported(raw, format!("bad bias token {token:?}")))
                 })
                 .transpose()?
                 .unwrap_or(0.0);
@@ -303,12 +304,19 @@ pub(crate) fn parse_element(
         "bjt" => {
             // Canonical dump: [pnp, lastvbe, lastvbc, beta, modelName?]
             // Legacy/short dumps: [pnp, beta] or [pnp].
-            let pnp_token = raw.tokens.first().cloned().unwrap_or_else(|| "1".to_string());
-            let pnp: i64 = pnp_token.parse().map_err(|_| {
-                make_unsupported(raw, format!("bad pnp token {pnp_token:?}"))
-            })?;
+            let pnp_token = raw
+                .tokens
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "1".to_string());
+            let pnp: i64 = pnp_token
+                .parse()
+                .map_err(|_| make_unsupported(raw, format!("bad pnp token {pnp_token:?}")))?;
             if pnp != -1 && pnp != 1 {
-                return Err(make_unsupported(raw, format!("bad pnp token {pnp_token:?}")));
+                return Err(make_unsupported(
+                    raw,
+                    format!("bad pnp token {pnp_token:?}"),
+                ));
             }
             params.insert("pnp".to_string(), if pnp == -1 { 1.0 } else { 0.0 });
             let rest = raw.tokens.get(1..).unwrap_or(&[]);
@@ -362,15 +370,16 @@ pub(crate) fn parse_element(
             const FLAG_BODY_TERMINAL_LEGACY: u32 = 64;
             const FLAG_SHOW_BODY_DIODE_LEGACY: u32 = 128;
             let flags = raw.flags;
-            if flags & FLAG_BODY_DIODE_LEGACY != 0 {
-                return Err(make_unsupported(
-                    raw,
-                    "MOSFET body-diode model is not supported",
-                ));
+            let body_diode = flags & FLAG_BODY_DIODE_LEGACY != 0;
+            let body_terminal = flags & FLAG_BODY_TERMINAL_LEGACY != 0;
+            if body_diode {
+                params.insert("body_diode".to_string(), 1.0);
             }
-            if flags & FLAG_BODY_TERMINAL_LEGACY != 0 {
+            if body_terminal && body_diode {
+                kind = "mosfet_body";
+            } else if body_terminal && !body_diode {
                 warnings.push(format!(
-                    "line {}: MOSFET body-terminal setting is not imported",
+                    "line {}: MOSFET body terminal without a body diode is not imported",
                     raw.line
                 ));
             }
@@ -388,7 +397,11 @@ pub(crate) fn parse_element(
             }
         }
         "switch" => {
-            let position_token = raw.tokens.first().cloned().unwrap_or_else(|| "0".to_string());
+            let position_token = raw
+                .tokens
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "0".to_string());
             let position: i64 = match position_token.as_str() {
                 "true" => 1,
                 "false" => 0,
@@ -398,7 +411,10 @@ pub(crate) fn parse_element(
             };
             params.insert("closed".to_string(), if position == 0 { 1.0 } else { 0.0 });
             if raw.tokens.len() > 1 {
-                warnings.push(format!("line {}: switch momentary/label is not imported", raw.line));
+                warnings.push(format!(
+                    "line {}: switch momentary/label is not imported",
+                    raw.line
+                ));
             }
         }
         _ => unreachable!(),

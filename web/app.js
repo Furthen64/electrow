@@ -144,6 +144,12 @@ function diagnosticMessage(item) {
       return "Open loop — no closed current path; the solver stopped.";
     case "invalid_value":
       return `Invalid ${item.parameter} on ${item.element_id}.`;
+    case "rating_exceeded": {
+      const voltageRating = item.parameter === "max_vds_v";
+      const name = voltageRating ? "VDS" : "drain-current";
+      const unit = voltageRating ? "V" : "A";
+      return `${item.element_id} exceeds its ${name} rating (${Number(item.value).toPrecision(4)} ${unit} > ${Number(item.limit).toPrecision(4)} ${unit}).`;
+    }
     case "non_convergence":
       return item.change_v === undefined
         ? "Solver did not converge."
@@ -561,7 +567,7 @@ function buildTerminalInputs(kind) {
   const container = document.getElementById("build-nodes");
   container.replaceChildren();
   const registry = editor.registryFor(kind);
-  const terminals = registry?.terminals || { bjt: ["base","collector","emitter"], mosfet: ["gate","source","drain"], vactrol: ["led_anode","led_cathode","cell_a","cell_b"] }[kind] || ["a","b"];
+  const terminals = registry?.terminals || { bjt: ["base","collector","emitter"], mosfet: ["gate","source","drain"], mosfet_body: ["gate","source","drain","body"], vactrol: ["led_anode","led_cathode","cell_a","cell_b"] }[kind] || ["a","b"];
   for (let index = 0; index < terminals.length; index += 1) {
     const wrap = document.createElement("label");
     wrap.className = "build-node-field";

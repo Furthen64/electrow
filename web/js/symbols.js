@@ -401,7 +401,7 @@ function readVar(name, fallback) {
 }
 
 export function drawSymbol(ctx, element, style = {}) {
-  const draw = symbols[element.kind];
+  const draw = symbols[element.kind] || (element.kind === "mosfet_body" ? symbols.mosfet : null);
   if (!draw) return;
   ctx.save();
   if (style.selected) {
