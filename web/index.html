@@ -40,6 +40,10 @@
           <hr>
           <button type="button" role="menuitem" data-menu-action="focus-import">Import dump…</button>
           <button type="button" role="menuitem" data-menu-action="export">Export JSON</button>
+          <button type="button" role="menuitem" data-menu-action="share-link">Copy shareable link</button>
+          <button type="button" role="menuitem" data-menu-action="open-link">Open shareable link…</button>
+          <button type="button" role="menuitem" data-menu-action="export-png">Export PNG</button>
+          <button type="button" role="menuitem" data-menu-action="print">Print schematic</button>
           <hr>
         </div>
       </div>
@@ -388,6 +392,14 @@
       <section class="panel" id="import-panel">
         <h2>Import / Export</h2>
         <p class="hint">Paste or drop a circuit file, or export the current circuit. Saved locally; no upload.</p>
+        <div class="form-row">
+          <label>Shareable link<input id="link-input" type="text" placeholder="Paste an Electrow or CircuitJS (?ctz=) link…"></label>
+        </div>
+        <div class="button-row">
+          <button id="btn-copy-link">Copy link</button>
+          <button id="btn-open-link">Open link</button>
+        </div>
+        <p class="hint">Links carry the circuit in the URL and open locally. Decoding is size-bounded; unsupported records appear in the import report.</p>
         <textarea id="dump-input" rows="5" placeholder="Paste a circuit dump here, or drop a file onto this panel…"></textarea>
         <div class="form-row">
           <label>Format<select id="dump-format">
@@ -407,6 +419,8 @@
           <input id="file-picker" type="file" accept=".txt,.xml,.json,.dump" hidden>
           <button id="btn-export">Export</button>
           <button id="btn-export-download">Download</button>
+          <button id="btn-export-png">Export PNG</button>
+          <button id="btn-print">Print</button>
         </div>
         <div id="import-report" class="import-report" hidden>
           <h3>Import report</h3>
@@ -444,6 +458,7 @@
         <pre id="response" class="output">No command sent yet.</pre>
       </section>
     </main>
+  <img id="print-sheet" alt="Schematic print sheet">
   <div id="context-menu" class="context-menu" hidden></div>
 </body>
 </html>

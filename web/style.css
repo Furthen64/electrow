@@ -517,3 +517,11 @@ button.tool.active { background: var(--accent-dark); border-color: var(--accent)
 .draft-badge { border-color: var(--good); }
 .file-picker-pill { display: inline-block; cursor: pointer; }
 #import-panel.dragover { border-color: var(--good); outline: 2px dashed var(--good); outline-offset: -4px; }
+#link-input { width: 100%; font-family: ui-monospace, monospace; }
+#print-sheet { display: none; }
+
+@media print {
+  @page { size: landscape; margin: 12mm; }
+  body > :not(#print-sheet) { display: none !important; }
+  #print-sheet { display: block !important; width: 100%; max-width: 100%; height: auto; }
+}

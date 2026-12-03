@@ -111,8 +111,23 @@ This is deliberately **not** a full dump of the CircuitJS feature set — scopes
 
 The UI lets you override the auto-detect; the engine validates whatever is given. `text` and `falstad-text` are interchangeable aliases.
 
-## Deferred / not yet written (tracked in Task 15)
+## Shareable links (Task 15)
 
-- **CircuitJS compressed links** — a shareable URL format (CircuitJS-style compressed links) with an explicit decode limit and import report. Not implemented; do not wire into this doc as if it exists.
-- **PNG / print layout** — export of the rendered schematic. Not implemented.
+Links carry the whole circuit in the URL and open locally — there is no upload
+or remote share service. Both forms decode to a Falstad text dump, which is
+then passed through `import_preview` and `load_circuit`; unsupported records
+and warnings appear in the browser import report before the circuit is applied.
+
+| Form | Query / fragment | Encoding | Engine command |
+|---|---|---|---|
+| Electrow link | `?e=<payload>` or `#e=<payload>` | base64url of the `export_text` dump (no padding) | `encode_link` / `decode_link` with `kind: "electrow"` |
+| CircuitJS compatibility | `?ctz=<payload>` or `#ctz=<payload>` | LZ-String `compressToEncodedURIComponent` alphabet, decoded by a bounded in-engine implementation | `decode_link` with `kind: "ctz"` |
+
+`encode_link` returns `{type, kind, format, payload, element_count, text_length, skipped, warnings}`. It refuses circuits with more than 4096 elements or dumps larger than 262144 bytes (`link_too_large`). `decode_link` returns `{type, kind, format, text, warnings}` and enforces an input payload cap of 32768 characters, a decoded output cap of 262144 bytes, a dictionary cap of 65536 entries, ASCII-only compressed text and strict parse errors (`bad_link`). An oversized or malformed link never reaches the importer. The `ctz` decoder follows the reference `CirSim.decompress` / `ExportAsUrlDialog.compress` semantics (`war/lz-string.min.js`); it does not copy code from the reference snapshots.
+
+PNG export and the print sheet use the same renderer as the live schematic: an offscreen canvas fitted to circuit bounds with interactive overlays removed. `btn-export-png` downloads `electrow.png`; `btn-print` puts the image in `#print-sheet` and calls `window.print()` with a landscape `@media print` layout.
+
+## Deferred / not yet written
+
 - **XML writer** — Electrow reads but does not write reference XML; if a reference-compatible export becomes a requirement, target the `<cir>` root (see the caveat above) and add it to this doc.
+- **SVG export** — symbol and annotation geometry currently exist only as canvas drawing code; a second representation would need to be maintained.

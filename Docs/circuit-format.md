@@ -66,6 +66,8 @@ Supported single-character ids in this slice and the parameter mapping:
 - `load_circuit`: `{format: "electrow-json" | "falstad-text" | "text" | "xml", dump: string}`. For all formats this parses, validates, replaces the active circuit and reports unsupported records/warnings in `result`. The two file formats are interchangeable aliases: `"text"` behaves exactly like `"falstad-text"` and `"xml"` parses the reference-format XML document.
 - `export_circuit`: returns the loaded document as JSON (`circuit_id`, `title`, `options`, `elements` with sorted params). Fails with `no_document` if nothing has been loaded.
 - `export_text`: returns `{type: "text", text, skipped, warnings}` — the loaded circuit written as a Falstad text dump for the supported subset. `skipped` is a list of `{element_id, reason}` entries for elements without geometry, unknown kinds, out-of-range coordinates or diode/LED/zener parameters outside the supported subset — the dump is never silently substituted with different defaults.
+- `encode_link`: returns `{type: "electrow_link", kind, format, payload, element_count, text_length, skipped, warnings}` — a base64url-encoded Falstad dump for a local `?e=` link. Refuses oversized circuits with `link_too_large`.
+- `decode_link`: `{kind: "electrow" | "ctz", payload: string}` returns `{type: "circuit_link", kind, format, text, warnings}`. `electrow` decodes local links; `ctz` decodes CircuitJS compressed links with bounded payload, output and dictionary limits. Available before `create`; failures use `bad_link` or `link_too_large`. See [file-formats.md](file-formats.md#shareable-links-task-15).
 
 ## Limitations / follow-ups
 
