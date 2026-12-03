@@ -811,11 +811,16 @@ async function main() {
     document.getElementById('btn-subscribe').click();
     await new Promise((resolve) => setTimeout(resolve, 200));
     await window.__electrow.transport.send('step', { dt_s: 0.000005, steps: 1 });
+    const snapR = await window.__electrow.transport.send('snapshot');
+    const snap = snapR.result || {};
     const subscribed = {
       hasSignal: s.signals.has('signal'),
       count: s.signals.size,
       listed: document.querySelectorAll('#scope-channels button[data-channel]').length,
-      samples: [...s.signals.values()].some((channel) => channel.count > 0)
+      samples: [...s.signals.values()].some((channel) => channel.count > 0),
+      dbg: { closedLoop: snap.closed_loop, status: snap.status,
+        diagnostics: (snap.diagnostics || []).map((x) => x.kind + ':' + (x.element_id || x.node_id || '')),
+        nodes: (snap.nodes || []).map((x) => x.id) }
     };
     const removable = [...s.signals.keys()].find((key) => key !== 'signal');
     const button = [...document.querySelectorAll('#scope-channels button[data-channel]')]
@@ -1161,6 +1166,30 @@ async function main() {
     openLoop.runDisabled === true,
     JSON.stringify(openLoop)
   ));
+
+  const repro = await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    const d = window.__electrow.documentModel;
+    document.querySelector('#menu-circuits [data-menu-action=demo]').click();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const snapState = async () => {
+      const r = await window.__electrow.transport.send('snapshot', {}, { silent: true });
+      return { closedLoop: r.result?.closed_loop, status: r.result?.status,
+        diag: (r.result?.diagnostics || []).map((x) => x.kind + ':' + (x.element_id || x.node_id || '')),
+        nodes: (r.result?.nodes || []).map((x) => x.id) };
+    };
+    const src = d.elements.find((x) => x.kind === 'voltage_source');
+    const dump = () => d.elements.map((x) => ({ id: x.id, kind: x.kind, g: [x.x,x.y,x.x2,x.y2], nodes: x.nodes, ov: x._nodeOverrides }));
+    const initial = { snap: await snapState(), els: dump() };
+    const ox = src.x, oy = src.y;
+    const steps = [];
+    for (const [x, y] of [[ox+20,oy+20],[ox+40,oy+40],[ox+80,oy+80],[ox,oy]]) {
+      await e.postDrag(src.id, 0, x, y);
+      steps.push({ to: [x,y], snap: await snapState(), els: dump() });
+    }
+    return { src: src.id, initial, steps };
+  })()`);
+  console.log('REPRO_POST_DRAG ' + JSON.stringify(repro));
 
   results.push(report("no page exceptions", pageErrors.length === 0, pageErrors.slice(0, 2).join("; ").slice(0, 300)));
 

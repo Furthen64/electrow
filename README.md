@@ -50,4 +50,6 @@ See [LICENSE](LICENSE) for the full GNU GPL version 3 text. Imported material mu
 
 See [REFERENCES.md](REFERENCES.md) for candidate upstream repositories, [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party notices, and [PROVENANCE.md](PROVENANCE.md) for code import records.
 
+The file formats Electrow reads, writes and converts between are overviewed in [Docs/file-formats.md](Docs/file-formats.md).
+
 Electrow is an independent project and is not an official Falstad release.

@@ -222,6 +222,7 @@ function pushWire(elements, doc, a, b, na, nb) {
     kind: "wire",
     x: a.x, y: a.y, x2: b.x, y2: b.y,
     nodes: [na, nb],
+    _nodeOverrides: { 0: na, 1: nb },
     params: {},
   });
 }
@@ -249,7 +250,7 @@ function splitWireInArray(elements, id, px, py, junction, freshId) {
 }
 
 // Resolve which node id a wire endpoint at snapped point `p` should use.
-function resolveJunctionNode(elements, p, preferred, freshNode, freshId) {
+function resolveJunctionNode(elements, p, preferred, freshId) {
   // existing post at p?
   for (const element of elements) {
     const points = terminalPoints(element);
@@ -257,11 +258,11 @@ function resolveJunctionNode(elements, p, preferred, freshNode, freshId) {
       if (points[i].x === p.x && points[i].y === p.y && element.nodes?.[i]) return element.nodes[i];
     }
   }
-  // wire body through p? split it, share junction
+  // wire body through p? split it, share a position-derived junction
   const wire = elements.find((element) =>
     element.kind === "wire" &&
     pointOnWireBody(p.x, p.y, { x: element.x, y: element.y }, { x: element.x2, y: element.y2 }));
-  if (wire) return splitWireInArray(elements, wire.id, p.x, p.y, freshNode(), freshId);
+  if (wire) return splitWireInArray(elements, wire.id, p.x, p.y, nodeId(p.x, p.y), freshId);
   return preferred || nodeId(p.x, p.y);
 }
 
@@ -611,10 +612,9 @@ export class CircuitDocument {
     const e = { x: snap(end.x), y: snap(end.y) };
     if (s.x === e.x && s.y === e.y) return null;
     return this.commit((elements) => {
-      const freshNode = () => this.freshNode();
       const freshId = () => `d${this.nextId++}`;
-      const startNode = resolveJunctionNode(elements, s, nodeStart, freshNode, freshId);
-      const endNode = resolveJunctionNode(elements, e, nodeEnd, freshNode, freshId);
+      const startNode = resolveJunctionNode(elements, s, nodeStart, freshId);
+      const endNode = resolveJunctionNode(elements, e, nodeEnd, freshId);
       if (routed && s.x !== e.x && s.y !== e.y) {
         const corner = { x: e.x, y: s.y };
         const junction = nodeId(corner.x, corner.y);

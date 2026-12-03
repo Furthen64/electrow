@@ -306,6 +306,7 @@ pub struct CircuitProfile {
 
 pub struct Circuit {
     pub elements: Vec<Element>,
+    raw_nodes: HashMap<String, Vec<String>>,
     pub node_ids: Vec<String>,
     node_index: HashMap<String, usize>,
     voltage_sources: Vec<String>,
@@ -446,6 +447,7 @@ impl Circuit {
     pub fn new() -> Self {
         let mut circuit = Self {
             elements: Vec::new(),
+            raw_nodes: HashMap::new(),
             node_ids: Vec::new(),
             node_index: HashMap::new(),
             voltage_sources: Vec::new(),
@@ -660,6 +662,21 @@ impl Circuit {
     }
 
     pub fn apply_operations(&mut self, ops: Vec<Operation>) -> Result<(), Diagnostic> {
+        // `analyze` folds wire-connected node ids into a canonical id in
+        // `element.nodes`. Restore the node ids supplied by the client before
+        // applying a new edit, otherwise an incremental edit can refer to a
+        // pre-fold id and leave the circuit open after the post is restored.
+        for element in &mut self.elements {
+            if let Some(nodes) = self.raw_nodes.get(&element.id) {
+                element.nodes = nodes.clone();
+            }
+        }
+        let result = self.apply_operation_batch(ops);
+        self.analyze();
+        result
+    }
+
+    fn apply_operation_batch(&mut self, ops: Vec<Operation>) -> Result<(), Diagnostic> {
         for op in ops {
             match op {
                 Operation::Add { id, kind, nodes } => {
@@ -675,8 +692,9 @@ impl Circuit {
                             parameter: "id".to_string(),
                         });
                     }
-                    let element = Element::new(id, kind, nodes);
+                    let element = Element::new(id.clone(), kind, nodes.clone());
                     element.validate()?;
+                    self.raw_nodes.insert(id, nodes);
                     self.elements.push(element);
                 }
                 Operation::Remove { id } => {
@@ -688,6 +706,7 @@ impl Circuit {
                     }
                     self.elements.retain(|e| e.id != id);
                     self.state.elements.remove(&id);
+                    self.raw_nodes.remove(&id);
                 }
                 Operation::Connect { id, nodes } => {
                     let element = self.elements.iter_mut().find(|e| e.id == id);
@@ -699,8 +718,9 @@ impl Circuit {
                                     parameter: "nodes".to_string(),
                                 });
                             }
-                            element.nodes = nodes;
+                            element.nodes = nodes.clone();
                             element.validate()?;
+                            self.raw_nodes.insert(id, nodes);
                         }
                         None => {
                             return Err(Diagnostic::InvalidValue {
@@ -713,7 +733,10 @@ impl Circuit {
                 Operation::Disconnect { id } => {
                     let element = self.elements.iter_mut().find(|e| e.id == id);
                     match element {
-                        Some(element) => element.nodes.clear(),
+                        Some(element) => {
+                            element.nodes.clear();
+                            self.raw_nodes.insert(id, Vec::new());
+                        }
                         None => {
                             return Err(Diagnostic::InvalidValue {
                                 element_id: id,
@@ -724,7 +747,6 @@ impl Circuit {
                 }
             }
         }
-        self.analyze();
         Ok(())
     }
 
