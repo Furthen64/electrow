@@ -238,7 +238,11 @@ function splitWireInArray(elements, id, px, py, junction, freshId) {
   const nodeA = element.nodes[0];
   const nodeB = element.nodes[1];
   const first = { ...element, x2: p.x, y2: p.y, nodes: [nodeA, junction], params: { ...element.params } };
-  const second = { ...element, id: freshId(), x: p.x, y: p.y, nodes: [junction, nodeB], params: { ...element.params } };
+  const second = { ...element, id: freshId(), x: p.x, y: p.y, x2: element.x2, y2: element.y2, nodes: [junction, nodeB], params: { ...element.params } };
+  // only the original first post keeps its explicit node; the far post keeps
+  // its explicit node; both halves re-derive the junction slot from geometry.
+  first._nodeOverrides = { 0: nodeA };
+  second._nodeOverrides = { 1: nodeB };
   // reuse original id for the first half; second half gets a fresh id
   elements.splice(index, 1, first, second);
   return junction;
@@ -305,13 +309,45 @@ export class CircuitDocument {
   }
 
   commit(change) {
+    const before = new Map(this.elements.map((element) => [element.id, terminalPoints(element)]));
     const snapshot = clone(this.elements);
     const token = { snapshot, prevRedo: this.redoStack };
     this.undoStack.push(snapshot);
     if (this.undoStack.length > 60) this.undoStack.shift();
     this.redoStack = [];
     change(this.elements);
+    for (const element of this.elements) {
+      const overrides = element._nodeOverrides;
+      if (!overrides) continue;
+      if (!before.has(element.id)) continue;
+      const prev = before.get(element.id);
+      const current = terminalPoints(element);
+      for (const key of Object.keys(overrides)) {
+        const index = Number(key);
+        const prevPoint = prev ? prev[index] : null;
+        const currentPoint = current[index];
+        if (!prevPoint || !currentPoint) { delete overrides[key]; continue; }
+        if (currentPoint.x !== prevPoint.x || currentPoint.y !== prevPoint.y) delete overrides[key];
+      }
+      if (!Object.keys(overrides).length) delete element._nodeOverrides;
+    }
+    this.reconcileNodes();
     return token;
+  }
+
+  // Connectivity follows geometry: every terminal post's node id is derived
+  // from its snapped position, shared by posts occupying the same point.
+  // Deliberate swap-terminal overrides on specific slots are preserved.
+  reconcileNodes() {
+    for (const element of this.elements) {
+      const points = terminalPoints(element);
+      const overrides = element._nodeOverrides || {};
+      element.nodes = points.map((point, index) => {
+        const override = overrides[index];
+        if (override !== undefined) return override;
+        return nodeId(point.x, point.y);
+      });
+    }
   }
 
   revertCommit(token) {
@@ -329,7 +365,7 @@ export class CircuitDocument {
     const id = requestedId || generated;
     if (this.find(id)) return null;
     this.commit((elements) => {
-      elements.push({
+      const element = {
         id,
         kind,
         x: snap(x),
@@ -338,7 +374,13 @@ export class CircuitDocument {
         y2: snap(y2),
         nodes: explicitNodes ? [...explicitNodes] : this.nodesFor(kind, x, y, x2, y2),
         params: { ...DEFAULT_PARAMS[kind], ...(defaultOverrides || {}) },
-      });
+      };
+      if (explicitNodes && explicitNodes.length) {
+        const overrides = {};
+        explicitNodes.forEach((node, index) => { overrides[index] = node; });
+        element._nodeOverrides = overrides;
+      }
+      elements.push(element);
     });
     return id;
   }
@@ -368,37 +410,7 @@ export class CircuitDocument {
     });
   }
 
-  reflowNodes(elements, ids) {
-    const terminalsAt = new Map();
-    for (const element of elements) {
-      const points = terminalPoints(element);
-      element.nodes.forEach((node, index) => {
-        const point = points[index];
-        if (!point) return;
-        const key = `${snap(point.x)},${snap(point.y)}`;
-        if (!terminalsAt.has(key)) terminalsAt.set(key, []);
-        terminalsAt.get(key).push({ id: element.id, node });
-      });
-    }
-    const moved = new Set(ids.filter((id) => this.find(id)));
-    for (const id of moved) {
-      const element = elements.find((candidate) => candidate.id === id);
-      if (!element) continue;
-      const points = terminalPoints(element);
-      const local = new Map();
-      element.nodes = element.nodes.map((node, index) => {
-        const point = points[index];
-        if (!point) return node;
-        const key = `${snap(point.x)},${snap(point.y)}`;
-        const peer = (terminalsAt.get(key) || []).find((entry) => entry.id !== id);
-        if (peer) return peer.node;
-        if (!local.has(key)) local.set(key, this.freshNode());
-        return local.get(key);
-      });
-    }
-  }
-
-  moveSelection(ids, dx, dy, reflow = false) {
+  moveSelection(ids, dx, dy) {
     const idSet = new Set(ids);
     if (!this.elements.some((element) => idSet.has(element.id))) return;
     this.commit((elements) => {
@@ -409,7 +421,6 @@ export class CircuitDocument {
         element.x2 = snap(element.x2 + dx);
         element.y2 = snap(element.y2 + dy);
       }
-      if (reflow) this.reflowNodes(elements, ids);
     });
   }
 
@@ -531,11 +542,15 @@ export class CircuitDocument {
     if (!valid.length) return null;
     return this.commit((elements) => {
       const target = elements.find((candidate) => candidate.id === id);
+      const overrides = (target._nodeOverrides || {});
       for (const [a, b] of valid) {
         const tmp = target.nodes[a];
         target.nodes[a] = target.nodes[b];
         target.nodes[b] = tmp;
+        overrides[a] = target.nodes[a];
+        overrides[b] = target.nodes[b];
       }
+      target._nodeOverrides = overrides;
     });
   }
 
@@ -579,7 +594,7 @@ export class CircuitDocument {
     const a = { x: element.x, y: element.y };
     const b = { x: element.x2, y: element.y2 };
     if (!pointOnWireBody(nx, ny, a, b)) return null;
-    const junction = sharedNode || this.freshNode();
+    const junction = sharedNode || nodeId(nx, ny);
     const token = this.commit((elements) => {
       splitWireInArray(elements, id, nx, ny, junction, () => `d${this.nextId++}`);
     });
@@ -602,7 +617,7 @@ export class CircuitDocument {
       const endNode = resolveJunctionNode(elements, e, nodeEnd, freshNode, freshId);
       if (routed && s.x !== e.x && s.y !== e.y) {
         const corner = { x: e.x, y: s.y };
-        const junction = this.freshNode();
+        const junction = nodeId(corner.x, corner.y);
         pushWire(elements, this, s, corner, startNode, junction);
         pushWire(elements, this, corner, e, junction, endNode);
       } else {
@@ -612,11 +627,11 @@ export class CircuitDocument {
   }
 
   // Row/column/whole-circuit drag variants of moveSelection (one undo).
-  moveRow(ids, dx, dy = 0, reflow = false) { return this.moveMode(ids, dx, dy, "row", reflow); }
-  moveColumn(ids, dx, dy = 0, reflow = false) { return this.moveMode(ids, dx, dy, "column", reflow); }
-  moveAll(dx, dy, reflow = false) { return this.moveMode(null, dx, dy, "all", reflow); }
+  moveRow(ids, dx, dy = 0) { return this.moveMode(ids, dx, dy, "row"); }
+  moveColumn(ids, dx, dy = 0) { return this.moveMode(ids, dx, dy, "column"); }
+  moveAll(dx, dy) { return this.moveMode(null, dx, dy, "all"); }
 
-  moveMode(ids, dx, dy, mode, reflow = false) {
+  moveMode(ids, dx, dy, mode) {
     let targets;
     if (mode === "all") {
       targets = new Set(this.elements.map((element) => element.id));
@@ -647,7 +662,6 @@ export class CircuitDocument {
         element.x2 = snap(element.x2 + dx);
         element.y2 = snap(element.y2 + dy);
       }
-      if (reflow) this.reflowNodes(elements, [...targets]);
     });
   }
 

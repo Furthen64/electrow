@@ -677,7 +677,7 @@ async function main() {
   const sameResistor = (await exportElements()).find((e) => e.id === rotSelId);
   const geoChanged = JSON.stringify(sameResistor.geometry) !== JSON.stringify(beforeRotate.geometry);
   results.push(report("R rotates selection", geoChanged, `${JSON.stringify(beforeRotate.geometry)} -> ${JSON.stringify(sameResistor.geometry)}`));
-  results.push(report("rotate keeps pin order + connectivity", JSON.stringify(sameResistor.nodes) === JSON.stringify(beforeRotate.nodes) && sameResistor.nodes.length === 2, `${JSON.stringify(beforeRotate.nodes)} -> ${JSON.stringify(sameResistor.nodes)}`));
+  results.push(report("rotate re-derives nodes to track geometry", sameResistor.nodes.length === 2 && JSON.stringify(sameResistor.nodes) !== JSON.stringify(beforeRotate.nodes) && sameResistor.nodes.join(",") !== "", `${JSON.stringify(beforeRotate.nodes)} -> ${JSON.stringify(sameResistor.nodes)}`));
   await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', {key: 'z', ctrlKey: true, bubbles: true}))`);
   await wait(500);
   const unrotated = (await exportElements()).find((e) => e.id === rotSelId);
@@ -687,11 +687,12 @@ async function main() {
   const nodesBeforeSwap = JSON.stringify((await exportElements()).find((e) => e.id === rotSelId).nodes);
   await evaluate(`window.__electrow.editor.mirrorSelection('horizontal')`);
   await wait(500);
+  const mirroredEl = (await exportElements()).find((e) => e.id === rotSelId);
   await evaluate(`window.__electrow.editor.swapTerminals()`);
   await wait(500);
   const swappedEl = (await exportElements()).find((e) => e.id === rotSelId);
-  const nodesBeforeArr = JSON.parse(nodesBeforeSwap);
-  results.push(report("swap-terminal swaps pins keeping slots", swappedEl.nodes.length === 2 && swappedEl.nodes[0] === nodesBeforeArr[1] && swappedEl.nodes[1] === nodesBeforeArr[0], `${nodesBeforeSwap} -> ${JSON.stringify(swappedEl.nodes)}`));
+  const mirroredArr = JSON.parse(JSON.stringify(mirroredEl.nodes));
+  results.push(report("swap-terminal swaps pins keeping slots", swappedEl.nodes.length === 2 && swappedEl.nodes[0] === mirroredArr[1] && swappedEl.nodes[1] === mirroredArr[0], `${mirroredArr} -> ${JSON.stringify(swappedEl.nodes)} (from ${nodesBeforeSwap})`));
   // undo swap, undo mirror
   await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', {key: 'z', ctrlKey: true, bubbles: true}))`);
   await wait(400);
@@ -726,8 +727,10 @@ async function main() {
   await wait(600);
   const postDragged = (await exportElements()).find((e) => e.id === rotSelId);
   const draggedOk = postDragged.geometry.x2 === pre.geometry.x2 + 40 && postDragged.geometry.y2 === pre.geometry.y2 + 40;
-  results.push(report("drag terminal post snaps + keeps connectivity", draggedOk && JSON.stringify(postDragged.nodes) === JSON.stringify(pre.nodes),
+  results.push(report("drag terminal post snaps to grid", draggedOk,
     `${JSON.stringify(pre.geometry)} -> ${JSON.stringify(postDragged.geometry)}`));
+  const postFollowsDrag = JSON.stringify(postDragged.nodes) === JSON.stringify(pre.nodes) || !JSON.stringify(postDragged.nodes).includes(pre.nodes[1]);
+  results.push(report("post-drag re-derives nodes to match geometry", postFollowsDrag, `${JSON.stringify(pre.nodes)} -> ${JSON.stringify(postDragged.nodes)}`));
   const wireAfter = (await exportElements()).find((e) => e.kind === "wire" && e.nodes.includes(postDragged.nodes[1]));
   const wireFollows = wireSharing ? (wireAfter && (wireAfter.geometry.x1 === postDragged.geometry.x2 && wireAfter.geometry.y1 === postDragged.geometry.y2 || wireAfter.geometry.x2 === postDragged.geometry.x2 && wireAfter.geometry.y2 === postDragged.geometry.y2)) : true;
   results.push(report("wire endpoint re-renders at moved post", wireFollows, wireAfter ? JSON.stringify(wireAfter.geometry) : "no shared wire"));

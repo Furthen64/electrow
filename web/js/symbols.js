@@ -130,14 +130,17 @@ const symbols = {
     const [x1, y1, x2, y2] = endpoints(element);
     const cx = (x1 + x2) / 2;
     const cy = (y1 + y2) / 2;
-    line(ctx, x1, y1, cx, cy, 2, COLORS.voltage_source);
-    circle(ctx, cx, cy, 16, COLORS.voltage_source);
-    const a = angle(element);
-    const ux = Math.cos(a - Math.PI / 2);
-    const uy = Math.sin(a - Math.PI / 2);
-    label(ctx, "+", cx + ux * 7, cy + uy * 7, COLORS.voltage_source);
-    label(ctx, "−", cx - ux * 7, cy - uy * 7, COLORS.voltage_source);
-    line(ctx, cx, cy, x2, y2, 2, COLORS.voltage_source);
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len;
+    const uy = dy / len;
+    const px = -uy;
+    const py = ux;
+    line(ctx, x1, y1, cx - ux * 4, cy - uy * 4, 2, COLORS.voltage_source);
+    line(ctx, cx + ux * 4, cy + uy * 4, x2, y2, 2, COLORS.voltage_source);
+    line(ctx, cx - ux * 4 - px * 14, cy - uy * 4 - py * 14, cx - ux * 4 + px * 14, cy - uy * 4 + py * 14, 3, COLORS.voltage_source);
+    line(ctx, cx + ux * 4 - px * 6, cy + uy * 4 - py * 6, cx + ux * 4 + px * 6, cy + uy * 4 + py * 6, 3, COLORS.voltage_source);
     label(ctx, `${formatValue(element.params.voltage_v)}V`, cx + 28, cy - 18, COLORS.voltage_source);
   },
   current_source(ctx, element) {
