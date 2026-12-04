@@ -1,0 +1,149 @@
+{
+  "format": "electrow-component-model",
+  "version": 1,
+  "id": "diotec-2n7000",
+  "name": "2N7000",
+  "manufacturer": "Diotec Semiconductor AG",
+  "classification": {
+    "family": "MOSFET",
+    "channel": "N",
+    "mode": "enhancement",
+    "logic_level": true
+  },
+  "package": {
+    "type": "TO-92",
+    "terminal_order_as_shown": ["source", "gate", "drain"],
+    "weight_g": 0.18
+  },
+  "datasheet": {
+    "title": "2N7000 N-Channel Enhancement Mode FET",
+    "version_date": "2025-01-31",
+    "url": "https://diotec.com/request/datasheet/2n7000.pdf",
+    "product_url": "https://diotec.com/en/product/2N7000.html"
+  },
+  "absolute_maximum_ratings": {
+    "drain_source_voltage_v": 60.0,
+    "drain_gate_voltage_v": {
+      "max": 60.0,
+      "condition": "RGS <= 1 MOhm"
+    },
+    "drain_current_continuous_a": 0.2,
+    "drain_current_peak_a": 0.5,
+    "gate_source_voltage_dc_v": {
+      "min": -20.0,
+      "max": 20.0
+    },
+    "gate_source_voltage_pulse_v": {
+      "min": -40.0,
+      "max": 40.0,
+      "pulse_width_limit_us": 50.0
+    },
+    "power_dissipation_w": {
+      "max": 0.35,
+      "ambient_temperature_c": 25.0,
+      "mounting_condition": "Leads held at ambient temperature 2 mm from the case."
+    },
+    "junction_temperature_max_c": 150.0,
+    "storage_temperature_c": {
+      "min": -55.0,
+      "max": 150.0
+    },
+    "junction_to_ambient_thermal_resistance_k_per_w_max": 357.0
+  },
+  "electrical_characteristics": {
+    "drain_source_breakdown_voltage_v_min": {
+      "value": 60.0,
+      "test": {
+        "drain_current_a": 0.00001
+      }
+    },
+    "gate_threshold_voltage_v": {
+      "min": 0.8,
+      "max": 3.0,
+      "test": {
+        "gate_source_voltage_equals_drain_source_voltage": true,
+        "drain_current_a": 0.001
+      }
+    },
+    "drain_source_on_voltage_v_typ": [
+      {
+        "value": 2.5,
+        "test": {
+          "gate_source_voltage_v": 10.0,
+          "drain_current_a": 0.5
+        }
+      },
+      {
+        "value": 0.45,
+        "test": {
+          "gate_source_voltage_v": 4.5,
+          "drain_current_a": 0.075
+        }
+      }
+    ],
+    "drain_source_on_resistance_ohm_max": [
+      {
+        "value": 5.0,
+        "test": {
+          "gate_source_voltage_v": 10.0,
+          "drain_current_a": 0.5
+        }
+      },
+      {
+        "value": 6.0,
+        "test": {
+          "gate_source_voltage_v": 4.5,
+          "drain_current_a": 0.075
+        }
+      }
+    ],
+    "forward_transconductance_s_min": {
+      "value": 0.1,
+      "test": {
+        "drain_source_voltage_v": 10.0,
+        "drain_current_a": 0.2
+      }
+    },
+    "capacitance_f_typ": {
+      "input": 6e-11,
+      "output": 2.5e-11,
+      "reverse_transfer": 5e-12,
+      "test": {
+        "drain_source_voltage_v": 25.0,
+        "frequency_hz": 1000000.0
+      }
+    },
+    "switching_time_s_typ": {
+      "turn_on_delay": 1e-8,
+      "turn_off_delay": 1e-8,
+      "test": {
+        "supply_voltage_v": 15.0,
+        "load_resistance_ohm": 30.0,
+        "drain_current_a": 0.5,
+        "gate_source_voltage_v": 10.0,
+        "gate_resistance_ohm": 25.0
+      }
+    }
+  },
+  "simulation": {
+    "engine_kind": "mosfet",
+    "model": "electrow-square-law",
+    "parameters": {
+      "pnp": 0.0,
+      "vt": 2.0,
+      "beta": 0.02962962962962963,
+      "body_diode": 1.0,
+      "max_vds_v": 60.0,
+      "max_id_a": 0.2
+    },
+    "parameter_basis": {
+      "vt": "Representative value within the datasheet's 0.8-3.0 V threshold range; the datasheet gives no typical value.",
+      "beta": "Fits the simplified Electrow square-law model to the typical VDS(on) = 2.5 V point at VGS = 10 V and ID = 0.5 A."
+    },
+    "rating_warning_note": "The engine warns above the 0.2 A continuous-current rating and does not model pulse duration; warnings do not clamp simulation.",
+    "limitations": [
+      "This is an approximate fit to a small number of datasheet points, not a vendor SPICE model.",
+      "The engine does not model the datasheet's gate capacitances, switching delays, temperature curves, thermal impedance, or safe operating area."
+    ]
+  }
+}

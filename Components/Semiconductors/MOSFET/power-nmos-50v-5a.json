@@ -1,0 +1,50 @@
+{
+  "format": "electrow-component-model",
+  "version": 1,
+  "id": "power-nmos-50v-5a",
+  "name": "Generic power NMOS (50 V, 5 A)",
+  "classification": {
+    "family": "MOSFET",
+    "channel": "N",
+    "mode": "enhancement"
+  },
+  "simulation": {
+    "engine_kind": "mosfet",
+    "model": "electrow-square-law",
+    "parameters": {
+      "pnp": 0.0,
+      "vt": 2.0,
+      "beta": 2.5,
+      "body_diode": 1.0,
+      "max_vds_v": 50.0,
+      "max_id_a": 5.0
+    },
+    "rating_exceedance_behavior": "warning_only",
+    "rating_basis": "Illustrative generic limits, not verified manufacturer ratings."
+  },
+  "reference_point": {
+    "gate_source_voltage_v": 10.0,
+    "estimated_rds_on_ohm": 0.05,
+    "estimate_note": "Low-VDS linear-region estimate from 1 / [beta * (VGS - VT)]; not a datasheet guarantee."
+  },
+  "description": "Generic educational model, not a specific commercial device.",
+  "limitations": [
+    "No body effect, gate capacitance, or switching-charge model.",
+    "No avalanche, thermal, temperature-dependence, tolerance, or safe-operating-area model.",
+    "The voltage and current ratings produce warnings only; they do not limit simulated behavior."
+  ],
+  "references": [
+    {
+      "title": "MOSFET",
+      "url": "https://en.wikipedia.org/wiki/MOSFET",
+      "snapshot": "English Wikipedia dump, 2026-06-01",
+      "use": "Conceptual cross-check for operating regions, threshold voltage, and body-terminal behavior; not a source of preset ratings or parameters."
+    },
+    {
+      "title": "Power MOSFET",
+      "url": "https://en.wikipedia.org/wiki/Power_MOSFET",
+      "snapshot": "English Wikipedia dump, 2026-06-01",
+      "use": "Conceptual cross-check for power-device tradeoffs, body diodes, and omitted switching/thermal effects; not a source of preset ratings or parameters."
+    }
+  ]
+}
