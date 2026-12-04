@@ -538,6 +538,51 @@ async function main() {
   const droppedElements = await exportCount();
   results.push(report("drag/drop onto import panel loads the dump", dropped > 0 && droppedElements === 2, `${droppedElements} elements`));
 
+  // Task 15: shareable links encode locally and decode back through the import report
+  await click("btn-copy-link");
+  await wait(400);
+  const shareUrl = await evaluate(`document.getElementById('link-input').value`);
+  const shareResponse = await text("response");
+  results.push(report("copy shareable link produces a local URL", shareUrl.includes("?e=") && shareResponse.includes("shareable_link"), shareUrl.slice(0, 90)));
+
+  await evaluate("window.__electrow.editor.newCircuit()"); await wait(400);
+  await evaluate(`document.getElementById('link-input').value = ${JSON.stringify(shareUrl)}`);
+  await click("btn-open-link");
+  await wait(400);
+  const linkReportVisible = await evaluate(`!document.getElementById('import-report').hidden`);
+  const linkDump = await evaluate(`document.getElementById('dump-input').value`);
+  results.push(report("opening an Electrow link shows a decode import report", linkReportVisible === true && linkDump.startsWith("$ "), String(linkReportVisible)));
+  await click("btn-import-confirm");
+  await wait(400);
+  await dismissDiscardBanner();
+  const linkElements = await exportCount();
+  results.push(report("shareable link reimports the circuit", linkElements === 2, `${linkElements} elements`));
+
+  const ctz = "CQAgjCAMB0l3BWcMBMcUHYMGZIA4UA2ATmIxAUgpABZsKBTAWjDACgAncDQkPKlDSr8oySGzTkwPPlTAo8s2iADCAGQDSALgCSAOQBqWle0khBwgUJDYUy9dv1GVKCZHIXwNGubyKw3vaauobG2G5SMgE+0rxgxHY+DiHONJzcvCKxXj5y8OnZ0ebWRXlw6Z5FniJl4kA";
+  await evaluate("window.__electrow.editor.newCircuit()"); await wait(400);
+  await evaluate(`document.getElementById('link-input').value = 'http://127.0.0.1:8123/?ctz=${ctz}'`);
+  await click("btn-open-link");
+  await wait(400);
+  const ctzDump = await evaluate(`document.getElementById('dump-input').value`);
+  const ctzReport = await evaluate(`document.getElementById('import-report-list').textContent`);
+  results.push(report("CircuitJS ?ctz= link decodes with a report", ctzDump.startsWith("$ ") && ctzReport.includes("CircuitJS"), ctzDump.slice(0, 60)));
+  await click("btn-import-confirm");
+  await wait(500);
+  await dismissDiscardBanner();
+  const ctzElements = await exportCount();
+  results.push(report("CircuitJS ?ctz= link imports elements", ctzElements > 0, `${ctzElements} elements`));
+
+  // Task 15: PNG and print use the same renderer output
+  await click("btn-export-png");
+  await wait(300);
+  const pngResponse = await text("response");
+  results.push(report("PNG export produces a bounded image", pngResponse.includes("\"type\": \"png\"") && pngResponse.includes("data_length"), pngResponse.slice(0, 120)));
+  await evaluate(`window.print = () => { window.__printCalls = (window.__printCalls || 0) + 1; }`);
+  await click("btn-print");
+  await wait(400);
+  const printState = await evaluate(`({ calls: window.__printCalls || 0, src: document.getElementById('print-sheet').src.slice(0, 22) })`);
+  results.push(report("print uses the rendered schematic sheet", printState.calls === 1 && printState.src === "data:image/png;base64,", JSON.stringify(printState)));
+
   // Task 12: preset applies as one undo action
   await evaluate("window.__electrow.editor.newCircuit()"); await wait(500);
   await placeOnCanvas("NPN");

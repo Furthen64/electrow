@@ -493,6 +493,10 @@ function bindMenus() {
     "save": () => saveFile(),
     "focus-import": () => focusField("dump-input"),
     "export": () => document.getElementById("btn-export").click(),
+    "share-link": () => document.getElementById("btn-copy-link").click(),
+    "open-link": () => focusField("link-input"),
+    "export-png": () => document.getElementById("btn-export-png").click(),
+    "print": () => document.getElementById("btn-print").click(),
     "undo": () => editor.undo(),
     "redo": () => editor.redo(),
     "delete": () => editor.deleteSelected(),
@@ -838,6 +842,90 @@ async function applyImport(dump, format) {
   pendingImport = null;
 }
 
+function parseShareLink(raw) {
+  const text = String(raw || "").trim();
+  if (!text) return null;
+  let kind = null;
+  let payload = null;
+  try {
+    const url = new URL(text, window.location.href);
+    const ctz = url.searchParams.get("ctz");
+    const electrow = url.searchParams.get("e");
+    if (ctz !== null) {
+      kind = "ctz";
+      payload = ctz;
+    } else if (electrow !== null) {
+      kind = "electrow";
+      payload = electrow;
+    } else if (url.hash.startsWith("#ctz=")) {
+      kind = "ctz";
+      payload = decodeURIComponent(url.hash.slice(5));
+    } else if (url.hash.startsWith("#e=")) {
+      kind = "electrow";
+      payload = decodeURIComponent(url.hash.slice(3));
+    }
+  } catch {
+    // A bare payload is accepted only for Electrow links; CircuitJS links
+    // must carry the ?ctz= marker so their alphabet is unambiguous.
+  }
+  if (!kind && /^[A-Za-z0-9\-_=]+$/.test(text)) {
+    kind = "electrow";
+    payload = text.replace(/=+$/, "");
+  }
+  if (!kind || !payload) return null;
+  if (kind === "electrow") payload = payload.replace(/\s+/g, "");
+  return { kind, payload };
+}
+
+async function openSharedLink(raw) {
+  const link = parseShareLink(raw);
+  if (!link) {
+    await showResult({ ok: false, error: { code: "bad_link", message: "Paste an Electrow link or a CircuitJS ?ctz= link" } });
+    return false;
+  }
+  const decoded = await showResult(transport.send("decode_link", { kind: link.kind, payload: link.payload }));
+  if (!decoded) return false;
+  document.getElementById("link-input").value = raw;
+  document.getElementById("dump-input").value = decoded.text;
+  document.getElementById("dump-format").value = "text";
+  await runImportPreview(decoded.warnings || []);
+  return true;
+}
+
+bind("btn-open-link", async () => {
+  await openSharedLink(document.getElementById("link-input").value);
+});
+
+bind("btn-copy-link", async () => {
+  const encoded = await showResult(transport.send("encode_link", { kind: "electrow" }));
+  if (!encoded) return;
+  const url = `${window.location.origin}${window.location.pathname}?e=${encoded.payload}`;
+  const field = document.getElementById("link-input");
+  field.value = url;
+  let copied = false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(url);
+      copied = true;
+    }
+  } catch {
+    copied = false;
+  }
+  if (!copied) field.select();
+  const notes = [
+    ...(encoded.skipped || []).map((entry) => `Skipped ${entry.element_id}: ${entry.reason}`),
+    ...(encoded.warnings || []),
+  ];
+  await showResult({ ok: true, result: {
+    type: "shareable_link",
+    copied,
+    url,
+    element_count: encoded.element_count,
+    text_length: encoded.text_length,
+    notes,
+  } });
+});
+
 bind("btn-load-dump", async () => {
   await runImportPreview();
 });
@@ -1017,6 +1105,32 @@ bind("btn-export-download", async () => {
   setTimeout(() => URL.revokeObjectURL(url), 500);
 });
 
+bind("btn-export-png", async () => {
+  const data = view.exportImage();
+  if (!data) {
+    await showResult({ ok: false, error: { code: "bad_request", message: "Schematic PNG export is unavailable" } });
+    return;
+  }
+  const link = document.createElement("a");
+  link.href = data;
+  link.download = "electrow.png";
+  link.click();
+  await showResult({ ok: true, result: { type: "png", data_length: data.length } });
+});
+
+bind("btn-print", async () => {
+  const data = view.exportImage();
+  if (!data) {
+    await showResult({ ok: false, error: { code: "bad_request", message: "Schematic PNG export is unavailable" } });
+    return;
+  }
+  const sheet = document.getElementById("print-sheet");
+  sheet.src = data;
+  try { await sheet.decode(); } catch {}
+  window.print();
+  await showResult({ ok: true, result: { type: "print", data_length: data.length } });
+});
+
 bind("btn-open-file", async () => {
   document.getElementById("file-picker").click();
 });
@@ -1065,7 +1179,7 @@ document.getElementById("file-picker")?.addEventListener("change", async (event)
   });
 })();
 
-async function runImportPreview() {
+async function runImportPreview(extraWarnings = []) {
   const dump = document.getElementById("dump-input").value;
   const selected = document.getElementById("dump-format").value;
   const format = selected !== "auto" ? selected : detectImportFormat(dump);
@@ -1081,7 +1195,7 @@ async function runImportPreview() {
     return;
   }
   const unsupported = preview.result.unsupported || [];
-  const warnings = preview.result.warnings || [];
+  const warnings = [...(preview.result.warnings || []), ...extraWarnings];
   if (unsupported.length === 0 && warnings.length === 0) {
     await confirmUnsaved(async () => {
       await applyImport(dump, format);
@@ -1090,7 +1204,7 @@ async function runImportPreview() {
     return;
   }
   pendingImport = { dump, format };
-  renderImportReport(preview.result);
+  renderImportReport({ ...preview.result, warnings });
   document.getElementById("import-report").hidden = false;
 }
 
@@ -1198,6 +1312,7 @@ document.getElementById("btn-refresh-files").click();
 bindMenus();
 await showRestoreBanner();
 await newCircuit();
+if (parseShareLink(window.location.href)) await openSharedLink(window.location.href);
 refreshBackendStatus();
 setInterval(refreshBackendStatus, 2000);
 window.__electrow = { editor, documentModel, transport, view, scope };

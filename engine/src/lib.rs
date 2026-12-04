@@ -4,6 +4,7 @@ pub mod xml_import;
 pub mod import_common;
 pub mod json;
 pub mod models;
+pub mod share_links;
 pub mod solver;
 
 use json::Value;
@@ -204,7 +205,9 @@ impl Engine {
             return fail(&id, "bad_request", "args must be an object");
         }
 
-        if cmd != "hello" && cmd != "create" && cmd != "shutdown" && cmd != "model_list" && self.circuit_id.is_empty() {
+        if cmd != "hello" && cmd != "create" && cmd != "shutdown" && cmd != "model_list"
+            && cmd != "decode_link" && self.circuit_id.is_empty()
+        {
             return fail(&id, "bad_request", "no active circuit; call create first");
         }
 
@@ -230,6 +233,8 @@ impl Engine {
             "load_circuit" => self.load_circuit(&id, args),
             "export_circuit" => self.export_circuit(&id, args),
             "export_text" => self.export_text(&id, args),
+            "encode_link" => self.encode_link(&id, args),
+            "decode_link" => self.decode_link(&id, args),
             "topology_edit" => self.topology_edit(&id, args),
             "parameter_edit" => self.parameter_edit(&id, args),
             "model_list" => ok(&id, models::metadata_json()),
@@ -685,6 +690,87 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
             ("text", text(export.text)),
             ("skipped", Value::Array(skipped)),
             ("warnings", Value::Array(warnings)),
+        ]))
+    }
+
+    fn skipped_json(skipped: &[falstad::SkippedElement]) -> Value {
+        Value::Array(
+            skipped
+                .iter()
+                .map(|entry| {
+                    obj(&[
+                        ("element_id", text(entry.id.clone())),
+                        ("reason", text(entry.reason.clone())),
+                    ])
+                })
+                .collect(),
+        )
+    }
+
+    fn encode_link(&self, id: &str, args: &Value) -> Value {
+        let kind = args.get("kind").and_then(Value::as_str).unwrap_or("electrow");
+        if kind != "electrow" {
+            return fail(id, "bad_request", "kind must be 'electrow'");
+        }
+        let export = falstad::export_falstad_text(&self.export_document());
+        let element_count = export.text.lines().count().saturating_sub(1);
+        if element_count > share_links::MAX_LINK_ELEMENTS {
+            return fail(
+                id,
+                "link_too_large",
+                format!(
+                    "circuit has {element_count} elements; link limit is {}",
+                    share_links::MAX_LINK_ELEMENTS
+                ),
+            );
+        }
+        let payload = match share_links::encode_electrow_link(&export.text) {
+            Ok(payload) => payload,
+            Err(error) => return share_links::link_error(id, &error),
+        };
+        ok(id, obj(&[
+            ("type", text("electrow_link")),
+            ("kind", text(kind)),
+            ("format", text("text")),
+            ("payload", text(payload)),
+            ("element_count", num(element_count as f64)),
+            ("text_length", num(export.text.len() as f64)),
+            ("skipped", Self::skipped_json(&export.skipped)),
+            ("warnings", Value::Array(export.warnings.iter().map(|w| text(w.clone())).collect())),
+        ]))
+    }
+
+    fn decode_link(&self, id: &str, args: &Value) -> Value {
+        let kind = args.get("kind").and_then(Value::as_str).unwrap_or("");
+        if kind != "electrow" && kind != "ctz" {
+            return fail(id, "bad_request", "kind must be 'electrow' or 'ctz'");
+        }
+        let payload = match args.get("payload").and_then(Value::as_str) {
+            Some(payload) => payload,
+            None => return fail(id, "bad_request", "payload must be a string"),
+        };
+        let decoded = if kind == "ctz" {
+            share_links::decode_ctz_link(payload)
+        } else {
+            share_links::decode_electrow_link(payload)
+        };
+        let decoded = match decoded {
+            Ok(decoded) => decoded,
+            Err(error) => return share_links::link_error(id, &error),
+        };
+        let mut warnings = vec![format!("Decoded {kind} shareable link ({} bytes).", decoded.len())];
+        if kind == "ctz" {
+            warnings.push(
+                "CircuitJS ?ctz= link decoded with the bounded LZ-string compatibility decoder; check the import report for unsupported records."
+                    .to_string(),
+            );
+        }
+        ok(id, obj(&[
+            ("type", text("circuit_link")),
+            ("kind", text(kind)),
+            ("format", text("text")),
+            ("text", text(decoded)),
+            ("warnings", Value::Array(warnings.into_iter().map(text).collect())),
         ]))
     }
 
@@ -1902,6 +1988,68 @@ w 112 368 240 368 0
         // One node in common between r1 and r2
         let resistors: Vec<_> = engine.circuit.elements.iter().filter(|e| e.kind == "resistor").collect();
         assert_eq!(resistors[0].nodes[1], resistors[1].nodes[0]);
+    }
+
+    #[test]
+    fn share_link_commands_encode_decode_the_export_subset() {
+        let mut engine = Engine::new();
+        engine.handle(&request("c1", "create", &[("circuit_id", text("link"))]));
+        engine.handle(&request(
+            "c2",
+            "load_circuit",
+            &[("format", text("falstad-text")), ("dump", text(DIVIDER))],
+        ));
+        let encoded = engine.handle(&request("c3", "encode_link", &[]));
+        assert_eq!(encoded.get("ok"), Some(&Value::Bool(true)));
+        let result = encoded.get("result").unwrap();
+        assert_eq!(result.get("format"), Some(&text("text")));
+        assert_eq!(result.get("element_count"), Some(&num(5.0)));
+        let payload = result.get("payload").and_then(Value::as_str).unwrap();
+
+        let decoded = engine.handle(&request(
+            "c4",
+            "decode_link",
+            &[("kind", text("electrow")), ("payload", text(payload))],
+        ));
+        assert_eq!(decoded.get("ok"), Some(&Value::Bool(true)));
+        let text_dump = decoded.get("result").and_then(|r| r.get("text")).and_then(Value::as_str).unwrap();
+        assert!(text_dump.starts_with("$ "), "unexpected dump: {text_dump:?}");
+        assert_eq!(text_dump.lines().count(), 6);
+
+        let preview = engine.handle(&request(
+            "c5",
+            "import_preview",
+            &[("format", text("text")), ("dump", text(text_dump))],
+        ));
+        assert_eq!(preview.get("ok"), Some(&Value::Bool(true)));
+        assert_eq!(
+            preview.get("result").and_then(|r| r.get("element_count")),
+            Some(&num(5.0))
+        );
+    }
+
+    #[test]
+    fn decode_link_is_available_before_a_circuit_and_enforces_limits() {
+        let mut engine = Engine::new();
+        let ctz = engine.handle(&request(
+            "c1",
+            "decode_link",
+            &[("kind", text("ctz")), ("payload", text("CQAgjCAMB0l3BWcMBMcUHYMGZIA4UA2ATmIxAUgpABZsKBTAWjDACgAncDQkPKlDSr8oySGzTkwPPlTAo8s2iADCAGQDSALgCSAOQBqWle0khBwgUJDYUy9dv1GVKCZHIXwNGubyKw3vaauobG2G5SMgE+0rxgxHY+DiHONJzcvCKxXj5y8OnZ0ebWRXlw6Z5FniJl4kA"))],
+        ));
+        assert_eq!(ctz.get("ok"), Some(&Value::Bool(true)));
+        let decoded = ctz.get("result").and_then(|r| r.get("text")).and_then(Value::as_str).unwrap();
+        assert!(decoded.starts_with("$ "));
+
+        let oversized = engine.handle(&request(
+            "c2",
+            "decode_link",
+            &[("kind", text("electrow")), ("payload", text("A".repeat(40_000)))],
+        ));
+        assert_eq!(oversized.get("ok"), Some(&Value::Bool(false)));
+        assert_eq!(
+            oversized.get("error").and_then(|e| e.get("code")),
+            Some(&text("link_too_large"))
+        );
     }
 
     #[test]

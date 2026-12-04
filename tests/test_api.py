@@ -67,6 +67,46 @@ class EngineClientTests(unittest.TestCase):
             })
         self.assertEqual(invalid.exception.code, "invalid_document")
 
+    def test_shareable_link_round_trip(self):
+        decoded = self.client.command("decode_link", {
+            "kind": "electrow",
+            "payload": "JCAxCg",
+        })
+        self.assertTrue(decoded["text"].startswith("$ "))
+
+        self.client.command("create", {"circuit_id": "link-api"})
+        self.client.command("topology_edit", {
+            "base_revision": 1,
+            "ops": [{
+                "op": "add",
+                "element_id": "r1",
+                "kind": "resistor",
+                "node_ids": ["n0", "n1"],
+                "geometry": {"x1": 100, "y1": 50, "x2": 180, "y2": 50},
+            }],
+        })
+        encoded = self.client.command("encode_link", {})
+        self.assertEqual(encoded["format"], "text")
+        self.assertEqual(encoded["element_count"], 1)
+        self.assertTrue(encoded["payload"])
+
+        decoded = self.client.command("decode_link", {
+            "kind": "electrow",
+            "payload": encoded["payload"],
+        })
+        preview = self.client.command("import_preview", {
+            "format": "text",
+            "dump": decoded["text"],
+        })
+        self.assertEqual(preview["element_count"], 1)
+
+        with self.assertRaises(EngineError) as oversized:
+            self.client.command("decode_link", {
+                "kind": "electrow",
+                "payload": "A" * 40_000,
+            })
+        self.assertEqual(oversized.exception.code, "link_too_large")
+
     def test_step_snapshot_and_subscription(self):
         self.client.command("create", {"circuit_id": "api-step"})
         self.client.command("topology_edit", {

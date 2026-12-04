@@ -315,18 +315,23 @@ export class SchematicView {
   }
 
   draw() {
-    const ctx = this.ctx;
-    this.t = canvasTheme();
     const rect = this.canvas.getBoundingClientRect();
+    this.renderTo(this.ctx, rect.width, rect.height);
+  }
+
+  // Render the schematic into any 2D context. Image export uses this with an
+  // offscreen canvas so the live view, selection and gesture state stay intact.
+  renderTo(ctx, width, height) {
+    this.t = canvasTheme();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    ctx.clearRect(0, 0, rect.width, rect.height);
+    ctx.clearRect(0, 0, width, height);
     ctx.save();
     ctx.translate(
-      rect.width / 2 - this.camera.x * this.zoom,
-      rect.height / 2 - this.camera.y * this.zoom
+      width / 2 - this.camera.x * this.zoom,
+      height / 2 - this.camera.y * this.zoom
     );
     ctx.scale(this.zoom, this.zoom);
-    this.drawGrid(ctx, rect);
+    this.drawGrid(ctx, { width, height });
     if (!this.document) {
       ctx.restore();
       return;
@@ -577,6 +582,79 @@ export class SchematicView {
     )));
     this.zoom = Number.isFinite(zoom) ? zoom : 1;
     this.camera = { x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
+  }
+
+  exportImage(padding = 48, maxSize = 2400) {
+    const elements = this.document?.elements || [];
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const element of elements) {
+      const bounds = elementBox(element);
+      minX = Math.min(minX, bounds.minX);
+      minY = Math.min(minY, bounds.minY);
+      maxX = Math.max(maxX, bounds.maxX);
+      maxY = Math.max(maxY, bounds.maxY);
+    }
+    if (!elements.length) {
+      minX = this.camera.x - 200;
+      maxX = this.camera.x + 200;
+      minY = this.camera.y - 140;
+      maxY = this.camera.y + 140;
+    }
+    const worldWidth = Math.max(1, maxX - minX);
+    const worldHeight = Math.max(1, maxY - minY);
+    const zoom = Math.max(0.35, Math.min(3, Math.min(
+      (maxSize - padding * 2) / worldWidth,
+      (maxSize - padding * 2) / worldHeight,
+    )));
+    const width = Math.max(64, Math.min(maxSize, Math.round(worldWidth * zoom + padding * 2)));
+    const height = Math.max(64, Math.min(maxSize, Math.round(worldHeight * zoom + padding * 2)));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+
+    const saved = {
+      canvas: this.canvas,
+      ctx: this.ctx,
+      dpr: this.dpr,
+      camera: { ...this.camera },
+      zoom: this.zoom,
+      t: this.t,
+      selection: this.selection,
+      preview: this.preview,
+      box: this.box,
+      wireStart: this.wireStart,
+      placement: this.placement,
+      pointer: this.pointer,
+      postPreview: this.postPreview,
+      pointerWorld: this.pointerWorld,
+    };
+    try {
+      this.canvas = canvas;
+      this.ctx = ctx;
+      this.dpr = 1;
+      this.selection = new Set();
+      this.preview = null;
+      this.box = null;
+      this.wireStart = null;
+      this.placement = null;
+      this.pointer = null;
+      this.postPreview = null;
+      this.pointerWorld = null;
+      this.camera = { x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
+      this.zoom = Number.isFinite(zoom) ? zoom : 1;
+      this.t = canvasTheme();
+      ctx.fillStyle = this.t.bg;
+      ctx.fillRect(0, 0, width, height);
+      this.renderTo(ctx, width, height);
+      return canvas.toDataURL("image/png");
+    } finally {
+      Object.assign(this, saved);
+    }
   }
 
   resetView() {

@@ -44,6 +44,8 @@
         "host_not_allowed",
         "not_found",
         "invalid_request_size",
+        "link_too_large",
+        "bad_link",
         "engine_unavailable",
         "internal_error"
       ]
@@ -202,6 +204,65 @@
             "args": {
               "type": "object",
               "additionalProperties": false
+            }
+          }
+        }
+      ]
+    },
+    "encodeLink": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/envelope"
+        },
+        {
+          "properties": {
+            "cmd": {
+              "const": "encode_link"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "electrow"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "decodeLink": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/envelope"
+        },
+        {
+          "properties": {
+            "cmd": {
+              "const": "decode_link"
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "payload"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "electrow",
+                    "ctz"
+                  ]
+                },
+                "payload": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 32768
+                }
+              }
             }
           }
         }
@@ -671,6 +732,15 @@
       "$ref": "#/definitions/exportCircuit"
     },
     {
+      "$ref": "#/definitions/exportText"
+    },
+    {
+      "$ref": "#/definitions/encodeLink"
+    },
+    {
+      "$ref": "#/definitions/decodeLink"
+    },
+    {
       "$ref": "#/definitions/topologyEdit"
     },
     {
@@ -944,6 +1014,18 @@
       "id": "cmd-8",
       "cmd": "export_text",
       "args": {}
+    },
+    {
+      "v": 1,
+      "id": "cmd-9",
+      "cmd": "encode_link",
+      "args": {"kind": "electrow"}
+    },
+    {
+      "v": 1,
+      "id": "cmd-10",
+      "cmd": "decode_link",
+      "args": {"kind": "ctz", "payload": "CQAgjCAMB0l3BWcMBMcUHYMGZIA4UA"}
     }
   ]
 }
