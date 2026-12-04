@@ -241,6 +241,8 @@ export class Editor {
         if (event.shiftKey) this.redo(); else this.undo(); event.preventDefault();
       } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "y") {
         this.redo(); event.preventDefault();
+      } else if (!event.ctrlKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === "w") {
+        this.setTool("wire"); event.preventDefault();
       } else if (event.key === "Escape") {
         this.view.cancelPlacement?.();
         this.setTool("select");

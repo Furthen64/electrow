@@ -459,8 +459,10 @@ function focusField(id) {
 
 function bindMenus() {
   const menubar = document.getElementById("menubar");
-  if (!menubar) return;
-  const triggers = [...menubar.querySelectorAll(".menu-trigger")];
+  const topbarMenus = document.getElementById("topbar-menus");
+  const menuContainers = [topbarMenus, menubar].filter(Boolean);
+  if (!menuContainers.length) return;
+  const triggers = menuContainers.flatMap((container) => [...container.querySelectorAll(".menu-trigger")]);
   const popover = (trigger) => document.getElementById(trigger.getAttribute("aria-controls"));
 
   function closeMenus() {
@@ -538,19 +540,21 @@ function bindMenus() {
     "about": () => editor.status("Electrow — local circuit simulator backed by the Rust engine"),
   };
 
-  menubar.addEventListener("click", (event) => {
-    const item = event.target.closest("[data-menu-action]");
-    if (!item) return;
-    closeMenus();
-    const action = item.dataset.menuAction;
-    if (action.startsWith("place:")) editor.place(action.slice("place:".length));
-    else if (action.startsWith("tool:")) editor.setTool(action.slice("tool:".length));
-    else if (action.startsWith("drag:")) editor.setDragMode(action.slice("drag:".length));
-    else actions[action]?.();
-  });
+  for (const container of menuContainers) {
+    container.addEventListener("click", (event) => {
+      const item = event.target.closest("[data-menu-action]");
+      if (!item) return;
+      closeMenus();
+      const action = item.dataset.menuAction;
+      if (action.startsWith("place:")) editor.place(action.slice("place:".length));
+      else if (action.startsWith("tool:")) editor.setTool(action.slice("tool:".length));
+      else if (action.startsWith("drag:")) editor.setDragMode(action.slice("drag:".length));
+      else actions[action]?.();
+    });
+  }
 
   document.addEventListener("click", (event) => {
-    if (!menubar.contains(event.target)) closeMenus();
+    if (!menuContainers.some((container) => container.contains(event.target))) closeMenus();
   });
   window.addEventListener("keydown", (event) => {
     if (event.key === "Escape") closeMenus();

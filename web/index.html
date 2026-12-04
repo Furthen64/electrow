@@ -11,10 +11,7 @@
   </head>
   <body>
     <header class="topbar">
-      <div class="brand">
-        <h1>Electrow</h1>
-        <span class="subtitle">local circuit simulator</span>
-      </div>
+      <nav id="topbar-menus" class="topbar-menus" aria-label="File and edit menus"></nav>
       <div class="topbar-status">
         <label class="theme-picker" for="theme-select"><span class="theme-picker-label">Theme</span><select id="theme-select" aria-label="Theme">
             <option value="dark">Dark</option>
@@ -161,8 +158,7 @@
 
     <main class="grid">
       <div class="schematic-row">
-      <section class="panel schematic-panel">
-        <h2>Schematic</h2>
+      <section class="panel schematic-panel" aria-label="Grid editor">
         <div class="toolbar">
           <button id="tool-select" class="tool active">Select</button>
           <button id="tool-wire" class="tool">Wire</button>
@@ -179,17 +175,19 @@
       </section>
       <aside class="panel transport-panel" aria-label="Simulation controls">
         <h2>Transport</h2>
-        <button id="t-run" class="t-btn" title="Run">&#9654; Run</button>
-        <button id="t-pause" class="t-btn" title="Pause">&#10074;&#10074; Pause</button>
-        <button id="t-step" class="t-btn" title="Step">&#9193; Step</button>
-        <button id="t-reset" class="t-btn" title="Reset">&#8634; Reset</button>
+        <div class="transport-controls">
+          <button id="t-run" class="t-btn" title="Run">&#9654; Run</button>
+          <button id="t-pause" class="t-btn" title="Pause">&#10074;&#10074; Pause</button>
+          <button id="t-step" class="t-btn" title="Step">&#9193; Step</button>
+          <button id="t-reset" class="t-btn" title="Reset">&#8634; Reset</button>
+        </div>
       </aside>
       </div>
 
       <section id="expert-panels" class="expert-panels panel-wide" hidden>
         <h2>Expert Panels</h2>
         <div class="grid expert-panels-grid">
-      <section class="panel panel-wide" id="properties-panel">
+      <section class="panel quick-properties" id="properties-panel">
         <h2>Properties</h2>
         <p class="hint" data-empty>Select a component on the schematic to edit its values.</p>
         <div data-body hidden>

@@ -183,19 +183,47 @@ async function main() {
   results.push(report("initial load keeps the schematic canvas sized without resize loops",
     firstLoad.errors.length === 0 && firstLoad.bitmapHeight === Math.round(firstLoad.cssHeight * firstLoad.dpr),
     JSON.stringify(firstLoad)));
+  const gridWorkspace = await evaluate(`(() => {
+    const row = document.querySelector(".schematic-row");
+    const panel = document.querySelector(".schematic-panel");
+    const rect = row.getBoundingClientRect();
+    return {
+      titleHidden: !panel.querySelector("h2"),
+      nearlyFullWidth: rect.width >= document.documentElement.clientWidth - 24,
+      viewportWidth: document.documentElement.clientWidth,
+      heightRatio: rect.height / window.innerHeight
+    };
+  })()`);
+  results.push(report("grid editor is untitled, full-width and about 70vh tall",
+    gridWorkspace.titleHidden && gridWorkspace.nearlyFullWidth &&
+      (gridWorkspace.viewportWidth <= 900 || (gridWorkspace.heightRatio >= 0.69 && gridWorkspace.heightRatio <= 0.71)),
+    JSON.stringify(gridWorkspace)));
 
   const paletteLabels = await evaluate("[...document.querySelectorAll('#palette button')].map(b => b.textContent.trim())");
   const expectedPalette = ["NPN", "PNP", "NMOS", "PMOS", "Vactrol", "Resistor", "Sweep source", "Diode", "LED", "Zener", "Switch", "Ground"];
   const palette = paletteLabels.length;
   results.push(report("palette renders NPN/PNP/NMOS/PMOS/Vactrol and existing components",
     expectedPalette.every((label) => paletteLabels.includes(label)), paletteLabels.join("|")));
-  const menuLabels = await evaluate(`[...document.querySelectorAll('#menubar .menu-trigger')].map(button => button.textContent.trim())`);
+  const menuLabels = await evaluate(`[...document.querySelectorAll('#topbar-menus .menu-trigger, #menubar .menu-trigger')].map(button => button.textContent.trim())`);
   const expectedMenus = ["File", "Edit", "View", "Components", "Sources", "Circuits", "Simulation", "Help"];
+  const topbarMenuLabels = await evaluate(`[...document.querySelectorAll('#topbar-menus .menu-trigger')].map(button => button.textContent.trim())`);
   results.push(report(
-    "menu bar renders Falstad-style menus",
-    expectedMenus.every((label) => menuLabels.includes(label)),
-    menuLabels.join(" | ")
+    "File and Edit menus replace the brand in the top bar",
+    topbarMenuLabels.join("|") === "File|Edit" && expectedMenus.every((label) => menuLabels.includes(label)),
+    `${menuLabels.join(" | ")}; top bar: ${topbarMenuLabels.join(" | ")}`
   ));
+  const topbarMenuBehavior = await evaluate(`(() => {
+    const fileTrigger = document.querySelector('#topbar-menus [aria-controls="menu-file"]');
+    const editTrigger = document.querySelector('#topbar-menus [aria-controls="menu-edit"]');
+    fileTrigger.click();
+    const fileOpened = !document.getElementById("menu-file").hidden;
+    editTrigger.click();
+    const editOpened = document.getElementById("menu-file").hidden &&
+      !document.getElementById("menu-edit").hidden;
+    editTrigger.click();
+    return fileOpened && editOpened && document.getElementById("menu-edit").hidden;
+  })()`);
+  results.push(report("top-bar File and Edit menus open and close correctly", topbarMenuBehavior));
   const adminPage = await evaluate(`fetch('/admin').then(response => response.ok)`);
   const adminEntries = await evaluate(`fetch('/api/logs').then(response => response.json()).then(data => data.entries.length)`);
   results.push(report("admin page and log endpoint respond", adminPage && adminEntries > 0, `${adminEntries} log entries`));
@@ -277,8 +305,11 @@ async function main() {
     const gridView = document.querySelector(".schematic-row");
     const scopePanel = document.getElementById("scope-panel");
     const expertPanels = document.getElementById("expert-panels");
+    const propertiesPanel = document.getElementById("properties-panel");
+    const transportPanel = document.querySelector(".transport-panel");
     return Boolean(
       gridView && scopePanel && expertPanels && expertPanels.hidden &&
+      propertiesPanel && propertiesPanel.parentElement === transportPanel &&
       gridView.parentElement === scopePanel.parentElement &&
       (gridView.compareDocumentPosition(scopePanel) & Node.DOCUMENT_POSITION_FOLLOWING) &&
       (scopePanel.compareDocumentPosition(expertPanels) & Node.DOCUMENT_POSITION_FOLLOWING)
@@ -522,6 +553,13 @@ async function main() {
   const center0 = await canvasCenter();
   await mouseClick(center0.x, center0.y);
   await wait(300);
+  const quickPropertiesVisible = await evaluate(`(() => {
+    const panel = document.getElementById("properties-panel");
+    return panel.parentElement.classList.contains("transport-panel") &&
+      !panel.querySelector("[data-body]").hidden &&
+      panel.querySelector("[data-title]").textContent.trim().length > 0;
+  })()`);
+  results.push(report("selected component properties appear under Transport", quickPropertiesVisible));
   await evaluate(`(() => {
     const input = [...document.querySelectorAll('#properties-panel .prop-input')].find((i) => i.dataset.key === 'emission');
     input.value = '2.5';
@@ -1372,6 +1410,12 @@ async function main() {
       !spaceSelect.panMode && spaceSelect.status.includes("Select:"),
     JSON.stringify(spaceSelect)
   ));
+  const wireHotkey = await evaluate(`(() => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', bubbles: true }));
+    return document.getElementById('tool-wire').classList.contains('active') &&
+      !document.getElementById('tool-select').classList.contains('active');
+  })()`);
+  results.push(report("W activates the Wire tool", wireHotkey));
 
   const openLoop = await evaluate(`(async () => {
     const e = window.__electrow.editor;
