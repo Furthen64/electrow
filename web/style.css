@@ -286,6 +286,12 @@ button:disabled:hover { background: var(--panel-2); }
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
 }
 .panel-wide { grid-column: 1 / -1; }
+.expert-panels { grid-column: 1 / -1; }
+.expert-panels-grid {
+  padding: 0;
+  max-width: none;
+  margin: 0;
+}
 
 h2 {
   margin: 0 0 0.4rem;

@@ -514,6 +514,12 @@ function bindMenus() {
     "fit-circuit": () => editor.view.fitToCircuit(),
     "focus-schematic": () => focusField("schematic"),
     "focus-scope": () => focusField("scope"),
+    "toggle-expert-panels": () => {
+      const panels = document.getElementById("expert-panels");
+      panels.hidden = !panels.hidden;
+      document.querySelector('[data-menu-action="toggle-expert-panels"]')
+        .setAttribute("aria-checked", String(!panels.hidden));
+    },
     "toggle-export": () => {
       els.exportOutput.hidden = !els.exportOutput.hidden;
     },

@@ -2420,6 +2420,12 @@ r 240 208 240 368 0 10000
 w 112 368 240 368 0
 ";
 
+    const MAGNETICS_XML: &str = r#"<circuit f="0" ts="5.0E-6" vr="10">
+  <tt x="0 0 100 0" f="0" in="0.5" ra="2" co="0.98"/>
+  <CustomTransformer x="200 0 300 100" f="0" in="2" cc="0.97" ds="1+1:-2" nc="3"/>
+  <tl x="400 0 600 0" f="0" de="0.002" im="50" wi="40"/>
+</circuit>"#;
+
     const DOCUMENT: &str = r#"{
         "format": "electrow-circuit",
         "version": 1,
@@ -2501,6 +2507,60 @@ w 112 368 240 368 0
             .filter(|e| e.kind == "resistor")
             .collect();
         assert_eq!(resistors[0].nodes[1], resistors[1].nodes[0]);
+    }
+
+    #[test]
+    fn xml_magnetics_load_builds_dynamic_topology() {
+        let mut engine = Engine::new();
+        engine.handle(&request(
+            "c1",
+            "create",
+            &[("circuit_id", text("xml-magnetics"))],
+        ));
+        let response = engine.handle(&request(
+            "c2",
+            "load_circuit",
+            &[("format", text("xml")), ("dump", text(MAGNETICS_XML))],
+        ));
+        assert_eq!(response.get("ok"), Some(&Value::Bool(true)));
+        assert_eq!(engine.circuit.elements.len(), 3);
+
+        let tapped = engine
+            .circuit
+            .elements
+            .iter()
+            .find(|element| element.kind == "tapped_transformer")
+            .unwrap();
+        assert_eq!(tapped.nodes.len(), 5);
+        assert_eq!(tapped.params.get("turns_ratio"), Some(&2.0));
+
+        let custom = engine
+            .circuit
+            .elements
+            .iter()
+            .find(|element| element.kind == "custom_transformer")
+            .unwrap();
+        assert_eq!(custom.nodes.len(), 5);
+        let document = engine.loaded_document.as_ref().unwrap();
+        assert_eq!(
+            document
+                .elements
+                .iter()
+                .find(|element| element.kind == "custom_transformer")
+                .unwrap()
+                .winding_description
+                .as_deref(),
+            Some("1+1:-2")
+        );
+
+        let line = engine
+            .circuit
+            .elements
+            .iter()
+            .find(|element| element.kind == "transmission_line")
+            .unwrap();
+        assert_eq!(line.nodes.len(), 4);
+        assert_eq!(line.params.get("characteristic_impedance_ohm"), Some(&50.0));
     }
 
     #[test]

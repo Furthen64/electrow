@@ -1048,7 +1048,7 @@ export class Editor {
     }
     addItem("Paste", () => this.pasteClipboard());
     if (!element) {
-      addItem("New empty circuit", () => {});
+      addItem("New empty circuit", () => this.onNew());
     }
     menu.style.left = `${Math.min(clientX, window.innerWidth - 180)}px`;
     menu.style.top = `${Math.min(clientY, window.innerHeight - 180)}px`;

@@ -2,7 +2,7 @@
 
 ## Status
 
-Reviewed on 2026-12-04. The reference format mappings are established, but Electrow's XML importer does not yet support tapped transformers, custom transformers, or transmission lines.
+Reviewed on 2026-12-04. The import gap identified in this review is implemented in the current worktree: Electrow now imports tapped transformers, custom transformers, and transmission lines. XML export remains a separate, unimplemented scope.
 
 ## Reference mappings
 
@@ -23,6 +23,8 @@ These are defined in the read-only reference sources:
 
 For custom transformers, the reference's default tag is the class name without the `Elm` suffix. Its winding description (`ds`) determines the dynamic terminal count, so import should use Electrow's winding-description parser and validate geometry/nodes against the resulting count.
 
-## Follow-up
+## Implementation notes
 
-Add focused XML import fixtures for all three tags, including custom winding descriptions and malformed attributes. Preserve the existing import-report behavior for unsupported saved transient state and unsupported transmission-line loss. XML export was not evaluated in this review and should be treated as a separate scope until verified.
+The importer maps the reference attributes listed above, derives terminal nodes through the shared geometry import pipeline, rejects invalid model attributes and custom winding descriptions, and reports nonzero saved winding currents as unsupported state. Tests cover defaults, dynamic custom terminal counts, geometry connectivity, malformed values, document persistence, and loading through the engine command.
+
+XML export remains unimplemented; add it as a separate task if required rather than implying support from these import mappings.

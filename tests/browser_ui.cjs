@@ -107,6 +107,12 @@ async function main() {
     await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, pointerType: "mouse" });
     await wait(350);
   };
+  const mouseRightClick = async (x, y) => {
+    await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "right", buttons: 2, pointerType: "mouse" });
+    await wait(30);
+    await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "right", buttons: 0, pointerType: "mouse" });
+    await wait(250);
+  };
   const canvasCenter = async () => {
     await evaluate(`document.getElementById('schematic').scrollIntoView({block: 'center', inline: 'center'})`);
     await wait(150);
@@ -267,6 +273,55 @@ async function main() {
   const dirtyAfterEdit = await evaluate("!document.getElementById('dirty').hidden");
   results.push(report("unsaved badge appears after edits", dirtyAfterEdit));
 
+  const primaryWorkspace = await evaluate(`(() => {
+    const gridView = document.querySelector(".schematic-row");
+    const scopePanel = document.getElementById("scope-panel");
+    const expertPanels = document.getElementById("expert-panels");
+    return Boolean(
+      gridView && scopePanel && expertPanels && expertPanels.hidden &&
+      gridView.parentElement === scopePanel.parentElement &&
+      (gridView.compareDocumentPosition(scopePanel) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+      (scopePanel.compareDocumentPosition(expertPanels) & Node.DOCUMENT_POSITION_FOLLOWING)
+    );
+  })()`);
+  results.push(report("default workspace orders grid, scope, then hidden expert panels", primaryWorkspace));
+  await evaluate("document.querySelector('#menu-view [data-menu-action=toggle-expert-panels]').click()");
+  const expertPanelsOpened = await evaluate(
+    "!document.getElementById('expert-panels').hidden && document.querySelector('[data-menu-action=toggle-expert-panels]').getAttribute('aria-checked') === 'true'"
+  );
+  results.push(report("View menu opens Expert Panels", expertPanelsOpened));
+  await evaluate("document.querySelector('#menu-view [data-menu-action=toggle-expert-panels]').click()");
+  const expertPanelsClosed = await evaluate(
+    "document.getElementById('expert-panels').hidden && document.querySelector('[data-menu-action=toggle-expert-panels]').getAttribute('aria-checked') === 'false'"
+  );
+  results.push(report("View menu closes Expert Panels", expertPanelsClosed));
+  await evaluate("document.querySelector('#menu-components [data-menu-action=focus-build]').click()");
+  const expertPanelsOpenedForFocus = await evaluate(
+    "!document.getElementById('expert-panels').hidden && document.querySelector('[data-menu-action=toggle-expert-panels]').getAttribute('aria-checked') === 'true'"
+  );
+  results.push(report("component focus actions reveal Expert Panels", expertPanelsOpenedForFocus));
+  await evaluate("document.querySelector('#menu-view [data-menu-action=toggle-expert-panels]').click()");
+
+  const contextPoint = await canvasCenter();
+  await mouseRightClick(contextPoint.x + 240, contextPoint.y + 100);
+  const contextHasNew = await evaluate(
+    "[...document.querySelectorAll('#context-menu button')].some(button => button.textContent === 'New empty circuit')"
+  );
+  results.push(report("schematic context menu offers New empty circuit", contextHasNew));
+  await evaluate(
+    "[...document.querySelectorAll('#context-menu button')].find(button => button.textContent === 'New empty circuit')?.click()"
+  );
+  await wait(250);
+  const discardPrompt = await evaluate("!document.getElementById('discard-warning').hidden");
+  results.push(report("context-menu new circuit prompts before discarding edits", discardPrompt));
+  if (discardPrompt) await click("btn-discard-confirm");
+  const clearedByContext = await exportCount();
+  results.push(report("context-menu new circuit clears the schematic", discardPrompt && clearedByContext === 0, `${clearedByContext} elements`));
+  await evaluate("document.querySelector('#menu-circuits [data-menu-action=demo]').click()");
+  await wait(700);
+  const rebuiltAfterContext = await exportCount();
+  results.push(report("divider demo rebuilds after context-menu reset", rebuiltAfterContext === 5, `${rebuiltAfterContext} elements`));
+
   await evaluate("document.getElementById('schematic').scrollIntoView({block:'center'})");
   await wait(250);
   await screenshot("schematic.png");
@@ -415,6 +470,20 @@ async function main() {
   const importResponse = await text("response");
   const imported = await exportCount();
   results.push(report("Falstad dump imports", imported === 3 && !importResponse.includes("invalid"), `${imported} elements`));
+
+  const magneticsXml =
+    '<circuit f="0" ts="5.0E-6" vr="10">' +
+    '<tt x="0 0 100 0" f="0" in="0.5" ra="2" co="0.98"/>' +
+    '<CustomTransformer x="200 0 300 100" f="0" in="2" cc="0.97" ds="1+1:-2" nc="3"/>' +
+    '<tl x="400 0 600 0" f="0" de="0.002" im="50" wi="40"/>' +
+    '</circuit>';
+  await evaluate(`document.getElementById('dump-input').value = ${JSON.stringify(magneticsXml)}`);
+  await evaluate(`document.getElementById('dump-format').value = 'auto'`);
+  await click("btn-load-dump");
+  await dismissDiscardBanner();
+  const xmlImported = await exportCount();
+  const xmlResponse = await text("response");
+  results.push(report("CircuitJS XML imports tapped/custom transformers and transmission line", xmlImported === 3 && !xmlResponse.includes("invalid"), `${xmlImported} elements`));
 
   const beforeMenu = await exportCount();
   await evaluate(`(() => {

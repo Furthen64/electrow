@@ -6,11 +6,11 @@
 //!   </circuit>
 //!
 //! Each supported element maps onto the Electrow component set with the
-//! same model semantics as the text import (single-terminal rails, two-terminal
-//! endpoints, BJT/
-//! MOSFET post geometry). Unsupported tags (scopes, hints, custom logic,
-//! subcircuits, models, adjustables, test data) are collected as
-//! `UnsupportedRecord`s, never silently dropped.
+//! same model semantics as the text import, including geometry-derived posts
+//! for BJTs, MOSFETs, tapped/custom transformers and transmission lines.
+//! Unsupported tags (scopes, hints, custom logic, subcircuits, models,
+//! adjustables, test data) are collected as `UnsupportedRecord`s, never
+//! silently dropped.
 
 use crate::circuit_doc::{
     CircuitDocument, CircuitElement, CircuitOptions, DocDiagnostic, Geometry, UnsupportedRecord,
@@ -392,7 +392,12 @@ fn parse_options(root: &XmlNode) -> Result<(CircuitOptions, Vec<String>), DocDia
     Ok((options, warnings))
 }
 
-fn process_element(tag: &str, index: usize, node: &XmlNode) -> ElementOutcome {
+fn process_element(
+    tag: &str,
+    index: usize,
+    node: &XmlNode,
+    max_time_step_s: f64,
+) -> ElementOutcome {
     if !node.children.is_empty() {
         return ElementOutcome {
             element: None,
@@ -429,6 +434,27 @@ fn process_element(tag: &str, index: usize, node: &XmlNode) -> ElementOutcome {
             reason: reason.into(),
         })
     }
+
+    let number_attr = |name: &str, default: f64| -> Result<f64, UnsupportedRecord> {
+        match node.attr(name) {
+            None => Ok(default),
+            Some(value) => value.parse::<f64>().map_err(|_| UnsupportedRecord {
+                line: index,
+                type_token: tag.to_string(),
+                reason: format!("invalid {name} attribute {value:?}"),
+            }),
+        }
+    };
+    let integer_attr = |name: &str, default: i64| -> Result<i64, UnsupportedRecord> {
+        match node.attr(name) {
+            None => Ok(default),
+            Some(value) => value.parse::<i64>().map_err(|_| UnsupportedRecord {
+                line: index,
+                type_token: tag.to_string(),
+                reason: format!("invalid {name} attribute {value:?}"),
+            }),
+        }
+    };
 
     let built = (|| -> Result<CircuitElement, UnsupportedRecord> {
         match tag {
@@ -548,6 +574,118 @@ fn process_element(tag: &str, index: usize, node: &XmlNode) -> ElementOutcome {
                     if flags & 2 != 0 { 1.0 } else { 0.0 },
                 );
                 Ok(make_element("T", "transformer", geometry, params))
+            }
+            "tt" => {
+                let inductance = number_attr("in", 4.0)?;
+                let ratio = number_attr("ra", 1.0)?;
+                let coupling = number_attr("co", 0.99)?;
+                let currents = ["c0", "c1", "c2"]
+                    .map(|name| number_attr(name, 0.0))
+                    .into_iter()
+                    .collect::<Result<Vec<_>, _>>()?;
+                if !inductance.is_finite()
+                    || inductance <= 0.0
+                    || !ratio.is_finite()
+                    || ratio <= 0.0
+                    || !coupling.is_finite()
+                    || coupling <= 0.0
+                    || coupling >= 1.0
+                    || currents.iter().any(|current| !current.is_finite())
+                {
+                    return unsupported(index, tag, "invalid tapped-transformer parameters");
+                }
+                if currents.iter().any(|current| *current != 0.0) {
+                    warnings.push(format!(
+                        "element {index}: tapped-transformer saved currents are not imported"
+                    ));
+                }
+                params.insert("inductance_h".to_string(), inductance);
+                params.insert("turns_ratio".to_string(), ratio);
+                params.insert("coupling_coefficient".to_string(), coupling);
+                params.insert(
+                    "backward_euler".to_string(),
+                    if flags & 2 != 0 { 1.0 } else { 0.0 },
+                );
+                Ok(make_element("tt", "tapped_transformer", geometry, params))
+            }
+            "CustomTransformer" => {
+                let inductance = number_attr("in", 4.0)?;
+                let coupling = number_attr("cc", 0.999)?;
+                let description = node.attr("ds").unwrap_or("1,1:1").to_string();
+                let parsed = crate::models::parse_custom_transformer_description(&description)
+                    .map_err(|reason| UnsupportedRecord {
+                        line: index,
+                        type_token: tag.to_string(),
+                        reason: format!("invalid winding description: {reason}"),
+                    })?;
+                let coil_count = integer_attr("nc", parsed.windings.len() as i64)?;
+                if coil_count != parsed.windings.len() as i64 {
+                    return unsupported(
+                        index,
+                        tag,
+                        "coil count does not match winding description",
+                    );
+                }
+                if !inductance.is_finite()
+                    || inductance <= 0.0
+                    || !coupling.is_finite()
+                    || coupling <= 0.0
+                    || coupling >= 1.0
+                {
+                    return unsupported(index, tag, "invalid custom-transformer parameters");
+                }
+                if let Some(saved_currents) = node.attr("ci") {
+                    let currents = saved_currents
+                        .split_whitespace()
+                        .map(str::parse::<f64>)
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|_| UnsupportedRecord {
+                            line: index,
+                            type_token: tag.to_string(),
+                            reason: "invalid saved winding currents".to_string(),
+                        })?;
+                    if currents.iter().any(|current| !current.is_finite()) {
+                        return unsupported(index, tag, "non-finite saved winding current");
+                    }
+                    if !currents.is_empty() && currents.len() != parsed.windings.len() {
+                        warnings.push(format!(
+                            "element {index}: saved winding-current count does not match description"
+                        ));
+                    }
+                    if currents.iter().any(|current| *current != 0.0) {
+                        warnings.push(format!(
+                            "element {index}: custom-transformer saved currents are not imported"
+                        ));
+                    }
+                }
+                params.insert("inductance_h".to_string(), inductance);
+                params.insert("coupling_coefficient".to_string(), coupling);
+                params.insert(
+                    "backward_euler".to_string(),
+                    if flags & 2 != 0 { 1.0 } else { 0.0 },
+                );
+                let mut element =
+                    make_element("CustomTransformer", "custom_transformer", geometry, params);
+                element.winding_description = Some(description);
+                Ok(element)
+            }
+            "tl" => {
+                let delay = number_attr("de", 1000.0 * max_time_step_s)?;
+                let impedance = number_attr("im", 75.0)?;
+                let width = integer_attr("wi", 32)?;
+                if !delay.is_finite()
+                    || delay <= 0.0
+                    || !impedance.is_finite()
+                    || impedance <= 0.0
+                    || width <= 0
+                    || width > 1_000_000
+                {
+                    return unsupported(index, tag, "invalid transmission-line parameters");
+                }
+                params.insert("delay_s".to_string(), delay);
+                params.insert("characteristic_impedance_ohm".to_string(), impedance);
+                params.insert("width".to_string(), width as f64);
+                Ok(make_element("tl", "transmission_line", geometry, params))
             }
             "w" => Ok(make_element("w", "wire", geometry, params)),
             "g" => Ok(make_element("g", "ground", geometry, params)),
@@ -925,7 +1063,7 @@ pub fn parse_xml_import(text: &str) -> Result<XmlImport, DocDiagnostic> {
     let mut unsupported = Vec::new();
 
     for (index, child) in root.children.iter().enumerate() {
-        let outcome = process_element(&child.tag, index + 1, child);
+        let outcome = process_element(&child.tag, index + 1, child, options.max_time_step_s);
         warnings.extend(outcome.warnings);
         if let Some(record) = outcome.unsupported {
             unsupported.push(record);
@@ -1293,6 +1431,103 @@ w 112 368 240 368 0
         );
         assert_eq!(transformer.params.get("reverse_polarity"), Some(&1.0));
         assert_eq!(transformer.params.get("backward_euler"), Some(&0.0));
+    }
+
+    #[test]
+    fn xml_imports_magnetics_and_preserves_document_round_trip() {
+        let xml = r#"<circuit f="0" ts="5.0E-6" vr="10">
+  <tt x="0 0 100 0" f="3" in="0.5" ra="2" co="0.98" c0="0.1"/>
+  <CustomTransformer x="200 0 300 100" f="3" in="2" cc="0.97" ds="1+1:-2" nc="3" ci="0 0.1 0"/>
+  <tl x="400 0 600 0" f="0" de="0.002" im="50" wi="40"/>
+  <r x="100 0 100 -32" f="0" r="100"/>
+  <r x="200 0 200 32" f="0" r="200"/>
+  <r x="400 40 600 40" f="0" r="300"/>
+</circuit>"#;
+        let import = parse_xml_import(xml).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        assert_eq!(import.warnings.len(), 2, "{:?}", import.warnings);
+        assert_eq!(import.document.elements.len(), 6);
+
+        let tapped = &import.document.elements[0];
+        assert_eq!(tapped.kind, "tapped_transformer");
+        assert_eq!(tapped.nodes.len(), 5);
+        assert_eq!(tapped.geometry.as_ref().unwrap().flags, 3);
+        assert_eq!(tapped.params.get("inductance_h"), Some(&0.5));
+        assert_eq!(tapped.params.get("turns_ratio"), Some(&2.0));
+        assert_eq!(tapped.params.get("coupling_coefficient"), Some(&0.98));
+        assert_eq!(tapped.params.get("backward_euler"), Some(&1.0));
+
+        let custom = &import.document.elements[1];
+        assert_eq!(custom.kind, "custom_transformer");
+        assert_eq!(custom.nodes.len(), 5);
+        assert_eq!(custom.winding_description.as_deref(), Some("1+1:-2"));
+        assert_eq!(custom.params.get("inductance_h"), Some(&2.0));
+        assert_eq!(custom.params.get("coupling_coefficient"), Some(&0.97));
+        assert_eq!(custom.params.get("backward_euler"), Some(&1.0));
+
+        let line = &import.document.elements[2];
+        assert_eq!(line.kind, "transmission_line");
+        assert_eq!(line.nodes.len(), 4);
+        assert_eq!(line.params.get("delay_s"), Some(&0.002));
+        assert_eq!(line.params.get("characteristic_impedance_ohm"), Some(&50.0));
+        assert_eq!(line.params.get("width"), Some(&40.0));
+
+        let tapped_load = &import.document.elements[3];
+        let custom_load = &import.document.elements[4];
+        let line_load = &import.document.elements[5];
+        assert_eq!(tapped.nodes[2], tapped_load.nodes[0]);
+        assert_eq!(tapped.nodes[3], tapped_load.nodes[1]);
+        assert_eq!(custom.nodes[1], custom_load.nodes[0]);
+        assert_eq!(custom.nodes[2], custom_load.nodes[1]);
+        assert_eq!(line.nodes[0], line_load.nodes[0]);
+        assert_eq!(line.nodes[1], line_load.nodes[1]);
+
+        let mut document = import.document.clone();
+        document.circuit_id = "xml-round-trip".to_string();
+        let serialized = crate::circuit_doc::document_to_json(&document).to_json();
+        let round_trip = crate::circuit_doc::parse_document(&serialized).unwrap();
+        assert_eq!(round_trip, document);
+    }
+
+    #[test]
+    fn xml_magnetics_defaults_and_invalid_attributes_are_handled() {
+        let defaults = parse_xml_import(
+            r#"<circuit f="0" ts="5.0E-6" vr="10">
+  <tt x="0 0 100 0" f="0"/>
+  <CustomTransformer x="200 0 300 0" f="0"/>
+  <tl x="400 0 600 0" f="0"/>
+</circuit>"#,
+        )
+        .unwrap();
+        assert!(
+            defaults.unsupported.is_empty(),
+            "{:?}",
+            defaults.unsupported
+        );
+        assert_eq!(defaults.document.elements[0].params["inductance_h"], 4.0);
+        assert_eq!(
+            defaults.document.elements[0].params["coupling_coefficient"],
+            0.99
+        );
+        assert_eq!(
+            defaults.document.elements[1].winding_description.as_deref(),
+            Some("1,1:1")
+        );
+        assert_eq!(defaults.document.elements[1].nodes.len(), 6);
+        assert_eq!(defaults.document.elements[2].params["delay_s"], 5e-3);
+        assert_eq!(defaults.document.elements[2].params["width"], 32.0);
+
+        let invalid = parse_xml_import(
+            r#"<circuit f="0" ts="5.0E-6" vr="10">
+  <tt x="0 0 100 0" f="0" co="1"/>
+  <CustomTransformer x="200 0 300 0" f="0" ds="1:1" nc="3"/>
+  <tl x="400 0 600 0" f="0" de="not-a-number"/>
+  <CustomTransformer x="500 0 600 0" f="0" ds="1:1" nc="2" ci="0 NaN"/>
+</circuit>"#,
+        )
+        .unwrap();
+        assert!(invalid.document.elements.is_empty());
+        assert_eq!(invalid.unsupported.len(), 4);
     }
 
     #[test]

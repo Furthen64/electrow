@@ -6,6 +6,7 @@
     <title>Electrow</title>
     <link rel="icon" href="/favicon.ico">
     <link rel="stylesheet" href="/style.css">
+    <script type="module" src="/js/workspace-layout.js"></script>
     <script type="module" src="/app.js"></script>
   </head>
   <body>
@@ -81,6 +82,8 @@
           <button type="button" role="menuitem" data-menu-action="focus-schematic">Focus schematic</button>
           <button type="button" role="menuitem" data-menu-action="focus-scope">Focus oscilloscope</button>
           <button type="button" role="menuitem" data-menu-action="toggle-export">Toggle export output</button>
+          <hr>
+          <button type="button" role="menuitemcheckbox" aria-checked="false" data-menu-action="toggle-expert-panels">Expert Panels</button>
         </div>
       </div>
       <div class="menu">
@@ -183,6 +186,9 @@
       </aside>
       </div>
 
+      <section id="expert-panels" class="expert-panels panel-wide" hidden>
+        <h2>Expert Panels</h2>
+        <div class="grid expert-panels-grid">
       <section class="panel panel-wide" id="properties-panel">
         <h2>Properties</h2>
         <p class="hint" data-empty>Select a component on the schematic to edit its values.</p>
@@ -361,7 +367,7 @@
         <ul id="scope-channels" class="diagnostics"><li class="muted empty">No channels.</li></ul>
       </section>
 
-      <section class="panel">
+      <section id="scope-panel" class="panel panel-wide">
         <h2>Oscilloscope</h2>
         <p class="hint">Bounded 4096-sample traces for subscribed signals, plotted against simulated time.</p>
         <div class="form-row">
@@ -470,6 +476,8 @@
         <h2>Engine response</h2>
         <p class="hint">Raw result of the last command (useful when something fails).</p>
         <pre id="response" class="output">No command sent yet.</pre>
+      </section>
+      </div>
       </section>
     </main>
   <img id="print-sheet" alt="Schematic print sheet">
