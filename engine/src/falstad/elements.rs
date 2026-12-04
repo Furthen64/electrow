@@ -27,6 +27,9 @@ pub(crate) fn map_kind(raw: &RawElement) -> Option<&'static str> {
         "f" => Some("mosfet"),
         "s" => Some("switch"),
         "T" => Some("transformer"),
+        "169" => Some("tapped_transformer"),
+        "171" => Some("transmission_line"),
+        "406" => Some("custom_transformer"),
         _ => None,
     }
 }
@@ -144,6 +147,30 @@ fn parse_diode_like(
     Ok(())
 }
 
+fn unescape_custom_description(value: &str) -> String {
+    let mut result = String::with_capacity(value.len());
+    let mut characters = value.chars();
+    while let Some(character) = characters.next() {
+        if character != '\\' {
+            result.push(character);
+            continue;
+        }
+        match characters.next() {
+            Some('p') => result.push('+'),
+            Some('s') => result.push(' '),
+            Some('n') => result.push('\n'),
+            Some('r') => result.push('\r'),
+            Some('q') => result.push('='),
+            Some('h') => result.push('#'),
+            Some('a') => result.push('&'),
+            Some('\\') => result.push('\\'),
+            Some(other) => result.push(other),
+            None => result.push('\\'),
+        }
+    }
+    result
+}
+
 pub(crate) fn parse_element(
     raw: &RawElement,
     warnings: &mut Vec<String>,
@@ -188,9 +215,9 @@ pub(crate) fn parse_element(
                 .tokens
                 .get(3)
                 .map(|token| {
-                    token.parse::<f64>().map_err(|_| {
-                        make_unsupported(raw, format!("bad bias token {token:?}"))
-                    })
+                    token
+                        .parse::<f64>()
+                        .map_err(|_| make_unsupported(raw, format!("bad bias token {token:?}")))
                 })
                 .transpose()?
                 .unwrap_or(0.0);
@@ -286,14 +313,16 @@ pub(crate) fn parse_element(
                 ));
             }
             if !amplitude.is_finite() || amplitude <= 0.0 {
-                return Err(make_unsupported(raw, "maximum voltage must be positive and finite"));
+                return Err(make_unsupported(
+                    raw,
+                    "maximum voltage must be positive and finite",
+                ));
             }
             params.insert("carrier_frequency_hz".to_string(), carrier);
             params.insert("signal_frequency_hz".to_string(), signal);
             params.insert("amplitude_v".to_string(), amplitude);
             if kind == "fm_source" {
-                let deviation =
-                    parse_f64_token(raw, &raw.tokens, 3, "frequency deviation")?;
+                let deviation = parse_f64_token(raw, &raw.tokens, 3, "frequency deviation")?;
                 if !deviation.is_finite() {
                     return Err(make_unsupported(raw, "non-finite frequency deviation"));
                 }
@@ -371,6 +400,7 @@ pub(crate) fn parse_element(
                     nodes: Vec::new(),
                     params,
                     geometry: Some(geometry),
+                    winding_description: None,
                 });
             }
             let phase = raw
@@ -418,6 +448,7 @@ pub(crate) fn parse_element(
                     nodes: Vec::new(),
                     params: ac_params,
                     geometry: Some(geometry),
+                    winding_description: None,
                 });
             }
             if phase != 0.0 {
@@ -442,13 +473,17 @@ pub(crate) fn parse_element(
                 nodes: Vec::new(),
                 params: ac_params,
                 geometry: Some(geometry),
+                winding_description: None,
             });
         }
         "current_source" => {
             let current = parse_f64_token(raw, &raw.tokens, 0, "current")?;
             let max_voltage = parse_f64_token(raw, &raw.tokens, 1, "maxVoltage")?;
             if max_voltage < 0.0 || !max_voltage.is_finite() || !current.is_finite() {
-                return Err(make_unsupported(raw, "invalid current or compliance voltage"));
+                return Err(make_unsupported(
+                    raw,
+                    "invalid current or compliance voltage",
+                ));
             }
             params.insert(
                 "current_a".to_string(),
@@ -634,6 +669,167 @@ pub(crate) fn parse_element(
                 if raw.flags & 2 != 0 { 1.0 } else { 0.0 },
             );
         }
+        "tapped_transformer" => {
+            let inductance = parse_f64_token(raw, &raw.tokens, 0, "primary inductance")?;
+            let ratio = parse_f64_token(raw, &raw.tokens, 1, "turns ratio")?;
+            let coupling = raw
+                .tokens
+                .get(5)
+                .map(|token| {
+                    token
+                        .parse::<f64>()
+                        .map_err(|_| make_unsupported(raw, "bad coupling coefficient"))
+                })
+                .transpose()?
+                .unwrap_or(0.99);
+            if !inductance.is_finite()
+                || inductance <= 0.0
+                || !ratio.is_finite()
+                || ratio <= 0.0
+                || !coupling.is_finite()
+                || coupling <= 0.0
+                || coupling >= 1.0
+            {
+                return Err(make_unsupported(
+                    raw,
+                    "invalid tapped-transformer inductance, turns ratio or coupling",
+                ));
+            }
+            for index in 2..5 {
+                if let Some(token) = raw.tokens.get(index) {
+                    let current = token.parse::<f64>().map_err(|_| {
+                        make_unsupported(raw, "bad tapped-transformer saved current")
+                    })?;
+                    if !current.is_finite() {
+                        return Err(make_unsupported(
+                            raw,
+                            "non-finite tapped-transformer saved current",
+                        ));
+                    }
+                    if current != 0.0 {
+                        warnings.push(format!(
+                            "line {}: tapped-transformer saved winding current is not imported",
+                            raw.line
+                        ));
+                        break;
+                    }
+                }
+            }
+            params.insert("inductance_h".to_string(), inductance);
+            params.insert("turns_ratio".to_string(), ratio);
+            params.insert("coupling_coefficient".to_string(), coupling);
+            params.insert(
+                "backward_euler".to_string(),
+                if raw.flags & 2 != 0 { 1.0 } else { 0.0 },
+            );
+        }
+        "custom_transformer" => {
+            let inductance = parse_f64_token(raw, &raw.tokens, 0, "base inductance")?;
+            let coupling = parse_f64_token(raw, &raw.tokens, 1, "coupling coefficient")?;
+            let encoded_description = raw
+                .tokens
+                .get(2)
+                .ok_or_else(|| make_unsupported(raw, "missing winding description"))?;
+            let description = unescape_custom_description(encoded_description);
+            let parsed = crate::models::parse_custom_transformer_description(&description)
+                .map_err(|reason| make_unsupported(raw, reason))?;
+            let coil_count: usize = raw
+                .tokens
+                .get(3)
+                .ok_or_else(|| make_unsupported(raw, "missing winding count"))?
+                .parse()
+                .map_err(|_| make_unsupported(raw, "bad winding count"))?;
+            if coil_count != parsed.windings.len() {
+                return Err(make_unsupported(
+                    raw,
+                    "winding count does not match the winding description",
+                ));
+            }
+            if raw.tokens.len() != 4 + coil_count {
+                return Err(make_unsupported(
+                    raw,
+                    "custom-transformer saved-current count does not match the winding count",
+                ));
+            }
+            if !inductance.is_finite()
+                || inductance <= 0.0
+                || !coupling.is_finite()
+                || coupling <= 0.0
+                || coupling >= 1.0
+            {
+                return Err(make_unsupported(
+                    raw,
+                    "invalid custom-transformer inductance or coupling",
+                ));
+            }
+            for token in raw.tokens.iter().skip(4).take(coil_count) {
+                let current = token
+                    .parse::<f64>()
+                    .map_err(|_| make_unsupported(raw, "bad custom-transformer saved current"))?;
+                if !current.is_finite() {
+                    return Err(make_unsupported(
+                        raw,
+                        "non-finite custom-transformer saved current",
+                    ));
+                }
+                if current != 0.0 {
+                    warnings.push(format!(
+                        "line {}: custom-transformer saved winding current is not imported",
+                        raw.line
+                    ));
+                    break;
+                }
+            }
+            params.insert("inductance_h".to_string(), inductance);
+            params.insert("coupling_coefficient".to_string(), coupling);
+            params.insert(
+                "backward_euler".to_string(),
+                if raw.flags & 2 != 0 { 1.0 } else { 0.0 },
+            );
+            let element = CircuitElement {
+                id: String::new(),
+                kind: kind.to_string(),
+                nodes: Vec::new(),
+                params,
+                geometry: Some(geometry),
+                winding_description: Some(description),
+            };
+            return Ok(element);
+        }
+        "transmission_line" => {
+            let delay = parse_f64_token(raw, &raw.tokens, 0, "delay")?;
+            let impedance = parse_f64_token(raw, &raw.tokens, 1, "characteristic impedance")?;
+            let width = parse_f64_token(raw, &raw.tokens, 2, "line width")?;
+            let loss = raw
+                .tokens
+                .get(3)
+                .map(|token| {
+                    token
+                        .parse::<f64>()
+                        .map_err(|_| make_unsupported(raw, "bad transmission-line loss"))
+                })
+                .transpose()?
+                .unwrap_or(0.0);
+            if !delay.is_finite()
+                || delay <= 0.0
+                || !impedance.is_finite()
+                || impedance <= 0.0
+                || !width.is_finite()
+                || width <= 0.0
+                || !loss.is_finite()
+            {
+                return Err(make_unsupported(raw, "invalid transmission-line parameter"));
+            }
+            if loss != 0.0 {
+                warnings.push(format!(
+                    "line {}: transmission-line losses are not imported",
+                    raw.line
+                ));
+            }
+            params.insert("delay_s".to_string(), delay);
+            params.insert("characteristic_impedance_ohm".to_string(), impedance);
+            params.insert("width".to_string(), width);
+        }
         "switch" => {
             let position_token = raw
                 .tokens
@@ -664,5 +860,6 @@ pub(crate) fn parse_element(
         nodes: Vec::new(),
         params,
         geometry: Some(geometry),
+        winding_description: None,
     })
 }

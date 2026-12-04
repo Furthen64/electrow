@@ -74,6 +74,18 @@ fn match_preset(kind: &str, params: &HashMap<String, f64>) -> Option<&'static st
     None
 }
 
+fn escape_custom_description(description: &str) -> String {
+    description
+        .replace('\\', "\\\\")
+        .replace('+', "\\p")
+        .replace(' ', "\\s")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+        .replace('=', "\\q")
+        .replace('#', "\\h")
+        .replace('&', "\\a")
+}
+
 enum SkipOrEmit {
     Skip(String),
 }
@@ -103,7 +115,9 @@ fn diode_export_line(element: &CircuitElement, geometry: &Geometry) -> Result<St
         // re-exporting that alone is exact.
         let voltage = param(element, "breakdown_v").unwrap_or(0.0);
         if voltage <= 0.0 {
-            return Err(SkipOrEmit::Skip("zener breakdown voltage must be positive".to_string()));
+            return Err(SkipOrEmit::Skip(
+                "zener breakdown voltage must be positive".to_string(),
+            ));
         }
         return Ok(format!("z {x1} {y1} {x2} {y2} 0 {}", fmt_number(voltage)));
     }
@@ -113,16 +127,24 @@ fn diode_export_line(element: &CircuitElement, geometry: &Geometry) -> Result<St
         let defaults = default_params(&element.kind);
         let matches = element.params.len() == defaults.len()
             && element.params.iter().all(|(key, stored)| {
-                defaults.get(key).map(|d| is_close(*stored, *d)).unwrap_or(false)
+                defaults
+                    .get(key)
+                    .map(|d| is_close(*stored, *d))
+                    .unwrap_or(false)
             });
         if matches {
             return Ok(format!("{token} {x1} {y1} {x2} {y2} 0"));
         }
     }
-    Err(SkipOrEmit::Skip("diode/LED/zener parameters are not in the exported subset".to_string()))
+    Err(SkipOrEmit::Skip(
+        "diode/LED/zener parameters are not in the exported subset".to_string(),
+    ))
 }
 
-fn ac_voltage_source_line(element: &CircuitElement, geometry: &Geometry) -> Result<String, SkipOrEmit> {
+fn ac_voltage_source_line(
+    element: &CircuitElement,
+    geometry: &Geometry,
+) -> Result<String, SkipOrEmit> {
     let (waveform, kind) = match element.kind.as_str() {
         "sine_source" => ("1", "sine"),
         "square_source" => ("2", "square"),
@@ -146,20 +168,28 @@ fn ac_voltage_source_line(element: &CircuitElement, geometry: &Geometry) -> Resu
     if kind == "square" {
         let duty = param(element, "duty_cycle").unwrap_or(0.5);
         if !(0.0..=1.0).contains(&duty) {
-            return Err(SkipOrEmit::Skip("duty cycle must be between 0 and 1".to_string()));
+            return Err(SkipOrEmit::Skip(
+                "duty cycle must be between 0 and 1".to_string(),
+            ));
         }
         let f_duty = fmt_number(duty);
         if phase.abs() < f64::EPSILON && (duty - 0.5).abs() < f64::EPSILON {
-            return Ok(format!("v {fx} {fy} {fz} {fw} 0 2 {f_freq} {f_amp} {f_bias}"));
+            return Ok(format!(
+                "v {fx} {fy} {fz} {fw} 0 2 {f_freq} {f_amp} {f_bias}"
+            ));
         }
         return Ok(format!(
             "v {fx} {fy} {fz} {fw} 0 2 {f_freq} {f_amp} {f_bias} {f_phase} {f_duty}"
         ));
     }
     if phase.abs() > f64::EPSILON {
-        Ok(format!("v {fx} {fy} {fz} {fw} 0 {waveform} {f_freq} {f_amp} {f_bias} {f_phase}"))
+        Ok(format!(
+            "v {fx} {fy} {fz} {fw} 0 {waveform} {f_freq} {f_amp} {f_bias} {f_phase}"
+        ))
     } else {
-        Ok(format!("v {fx} {fy} {fz} {fw} 0 {waveform} {f_freq} {f_amp} {f_bias}"))
+        Ok(format!(
+            "v {fx} {fy} {fz} {fw} 0 {waveform} {f_freq} {f_amp} {f_bias}"
+        ))
     }
 }
 
@@ -174,7 +204,9 @@ fn pulse_source_line(element: &CircuitElement, geometry: &Geometry) -> Result<St
     let width = param(element, "pulse_width_s").unwrap_or(0.0);
     let duty = width * frequency;
     if width < 0.0 || duty > 1.0 {
-        return Err(SkipOrEmit::Skip("pulse width exceeds one period".to_string()));
+        return Err(SkipOrEmit::Skip(
+            "pulse width exceeds one period".to_string(),
+        ));
     }
     let (x1, y1, x2, y2) = (geometry.x1, geometry.y1, geometry.x2, geometry.y2);
     let f_freq = fmt_number(frequency);
@@ -184,7 +216,9 @@ fn pulse_source_line(element: &CircuitElement, geometry: &Geometry) -> Result<St
     let phase_is_zero = phase.abs() < f64::EPSILON;
     let duty_is_default = (duty - default_duty).abs() < 1e-12;
     if phase_is_zero && duty_is_default {
-        return Ok(format!("v {x1} {y1} {x2} {y2} 0 5 {f_freq} {f_amp} {f_bias}"));
+        return Ok(format!(
+            "v {x1} {y1} {x2} {y2} 0 5 {f_freq} {f_amp} {f_bias}"
+        ));
     }
     let f_phase = fmt_number(phase);
     let f_duty = fmt_number(duty);
@@ -212,11 +246,16 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
         "resistor" => {
             let resistance = param(element, "resistance_ohm").unwrap_or(0.0);
             if resistance <= 0.0 {
-                return Err(SkipOrEmit::Skip("resistor resistance must be positive".to_string()));
+                return Err(SkipOrEmit::Skip(
+                    "resistor resistance must be positive".to_string(),
+                ));
             }
             Ok(format!(
                 "r {} {} {} {} 0 {}",
-                geometry.x1, geometry.y1, geometry.x2, geometry.y2,
+                geometry.x1,
+                geometry.y1,
+                geometry.x2,
+                geometry.y2,
                 fmt_number(resistance)
             ))
         }
@@ -224,7 +263,10 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
             let voltage = param(element, "voltage_v").unwrap_or(0.0);
             Ok(format!(
                 "v {} {} {} {} 0 0 1 {} 0",
-                geometry.x1, geometry.y1, geometry.x2, geometry.y2,
+                geometry.x1,
+                geometry.y1,
+                geometry.x2,
+                geometry.y2,
                 fmt_number(voltage)
             ))
         }
@@ -232,7 +274,10 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
             let voltage = param(element, "voltage_v").unwrap_or(0.0);
             Ok(format!(
                 "R {} {} {} {} {} 0 1 {} 0 0 0",
-                geometry.x1, geometry.y1, geometry.x2, geometry.y2,
+                geometry.x1,
+                geometry.y1,
+                geometry.x2,
+                geometry.y2,
                 geometry.flags,
                 fmt_number(voltage)
             ))
@@ -243,7 +288,10 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
             let minimum = param(element, "min_voltage_v").unwrap_or(0.0);
             Ok(format!(
                 "172 {} {} {} {} {} 7 {} {} {} 0 0 Voltage",
-                geometry.x1, geometry.y1, geometry.x2, geometry.y2,
+                geometry.x1,
+                geometry.y1,
+                geometry.x2,
+                geometry.y2,
                 geometry.flags,
                 fmt_number(voltage),
                 fmt_number(maximum),
@@ -257,11 +305,16 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
             let phase = param(element, "phase_rad").unwrap_or(0.0);
             let duty = param(element, "duty_cycle").unwrap_or(0.5);
             if frequency <= 0.0 || !(0.0..=1.0).contains(&duty) {
-                return Err(SkipOrEmit::Skip("invalid clock frequency or duty cycle".to_string()));
+                return Err(SkipOrEmit::Skip(
+                    "invalid clock frequency or duty cycle".to_string(),
+                ));
             }
             Ok(format!(
                 "R {} {} {} {} {} 2 {} {} {} {} {}",
-                geometry.x1, geometry.y1, geometry.x2, geometry.y2,
+                geometry.x1,
+                geometry.y1,
+                geometry.x2,
+                geometry.y2,
                 geometry.flags | 1,
                 fmt_number(frequency),
                 fmt_number(amplitude),
@@ -280,7 +333,9 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
                 || amplitude <= 0.0
                 || sweep_time <= 0.0
             {
-                return Err(SkipOrEmit::Skip("invalid sweep frequencies, amplitude or time".to_string()));
+                return Err(SkipOrEmit::Skip(
+                    "invalid sweep frequencies, amplitude or time".to_string(),
+                ));
             }
             let mut flags = geometry.flags & !3;
             if param(element, "logarithmic").unwrap_or(0.0) == 1.0 {
@@ -315,7 +370,11 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
                     "modulated source frequencies and amplitude must be positive".to_string(),
                 ));
             }
-            let token = if element.kind == "am_source" { "200" } else { "201" };
+            let token = if element.kind == "am_source" {
+                "200"
+            } else {
+                "201"
+            };
             let flags = geometry.flags & !2;
             let base = format!(
                 "{token} {} {} {} {} {flags} {} {} {}",
@@ -339,11 +398,16 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
             let bias = param(element, "bias_v").unwrap_or(0.0);
             let seed = param(element, "noise_seed").unwrap_or(1.0);
             if amplitude <= 0.0 {
-                return Err(SkipOrEmit::Skip("noise amplitude must be positive".to_string()));
+                return Err(SkipOrEmit::Skip(
+                    "noise amplitude must be positive".to_string(),
+                ));
             }
             Ok(format!(
                 "n {} {} {} {} {} 6 1 {} {} {} 0.5",
-                geometry.x1, geometry.y1, geometry.x2, geometry.y2,
+                geometry.x1,
+                geometry.y1,
+                geometry.x2,
+                geometry.y2,
                 geometry.flags,
                 fmt_number(amplitude),
                 fmt_number(bias),
@@ -354,11 +418,16 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
             let current = param(element, "current_a").unwrap_or(0.0);
             let max_voltage = param(element, "max_voltage_v").unwrap_or(0.0);
             if max_voltage < 0.0 {
-                return Err(SkipOrEmit::Skip("compliance voltage must be non-negative".to_string()));
+                return Err(SkipOrEmit::Skip(
+                    "compliance voltage must be non-negative".to_string(),
+                ));
             }
             Ok(format!(
                 "i {} {} {} {} 0 {} {}",
-                geometry.x1, geometry.y1, geometry.x2, geometry.y2,
+                geometry.x1,
+                geometry.y1,
+                geometry.x2,
+                geometry.y2,
                 fmt_number(current),
                 fmt_number(max_voltage)
             ))
@@ -370,7 +439,10 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
             }
             Ok(format!(
                 "c {} {} {} {} 0 {}",
-                geometry.x1, geometry.y1, geometry.x2, geometry.y2,
+                geometry.x1,
+                geometry.y1,
+                geometry.x2,
+                geometry.y2,
                 fmt_number(capacitance)
             ))
         }
@@ -381,7 +453,10 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
             }
             Ok(format!(
                 "l {} {} {} {} 0 {}",
-                geometry.x1, geometry.y1, geometry.x2, geometry.y2,
+                geometry.x1,
+                geometry.y1,
+                geometry.x2,
+                geometry.y2,
                 fmt_number(inductance)
             ))
         }
@@ -415,6 +490,93 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
                 fmt_number(coupling)
             ))
         }
+        "tapped_transformer" => {
+            let inductance = param(element, "inductance_h").unwrap_or(0.0);
+            let ratio = param(element, "turns_ratio").unwrap_or(1.0);
+            let coupling = param(element, "coupling_coefficient").unwrap_or(0.99);
+            if inductance <= 0.0 || ratio <= 0.0 || coupling <= 0.0 || coupling >= 1.0 {
+                return Err(SkipOrEmit::Skip(
+                    "invalid tapped-transformer inductance, turns ratio or coupling".to_string(),
+                ));
+            }
+            let mut flags = geometry.flags & !2;
+            if param(element, "backward_euler").unwrap_or(0.0) == 1.0 {
+                flags |= 2;
+            }
+            Ok(format!(
+                "169 {} {} {} {} {} {} {} 0 0 0 {}",
+                geometry.x1,
+                geometry.y1,
+                geometry.x2,
+                geometry.y2,
+                flags,
+                fmt_number(inductance),
+                fmt_number(ratio),
+                fmt_number(coupling)
+            ))
+        }
+        "custom_transformer" => {
+            let inductance = param(element, "inductance_h").unwrap_or(0.0);
+            let coupling = param(element, "coupling_coefficient").unwrap_or(0.999);
+            let description = element
+                .winding_description
+                .as_deref()
+                .ok_or_else(|| SkipOrEmit::Skip("missing winding description".to_string()))?;
+            let parsed = models::parse_custom_transformer_description(description)
+                .map_err(|reason| SkipOrEmit::Skip(reason.to_string()))?;
+            if inductance <= 0.0 || coupling <= 0.0 || coupling >= 1.0 {
+                return Err(SkipOrEmit::Skip(
+                    "invalid custom-transformer inductance or coupling".to_string(),
+                ));
+            }
+            if element.nodes.len() != parsed.node_count {
+                return Err(SkipOrEmit::Skip(
+                    "custom-transformer terminal count does not match its winding description"
+                        .to_string(),
+                ));
+            }
+            let mut flags = geometry.flags & !2;
+            if param(element, "backward_euler").unwrap_or(0.0) == 1.0 {
+                flags |= 2;
+            }
+            let saved_currents = std::iter::repeat_n("0", parsed.windings.len())
+                .collect::<Vec<_>>()
+                .join(" ");
+            Ok(format!(
+                "406 {} {} {} {} {} {} {} {} {} {}",
+                geometry.x1,
+                geometry.y1,
+                geometry.x2,
+                geometry.y2,
+                flags,
+                fmt_number(inductance),
+                fmt_number(coupling),
+                escape_custom_description(description),
+                parsed.windings.len(),
+                saved_currents
+            ))
+        }
+        "transmission_line" => {
+            let delay = param(element, "delay_s").unwrap_or(0.0);
+            let impedance = param(element, "characteristic_impedance_ohm").unwrap_or(0.0);
+            let width = param(element, "width").unwrap_or(32.0);
+            if delay <= 0.0 || impedance <= 0.0 || width <= 0.0 {
+                return Err(SkipOrEmit::Skip(
+                    "transmission-line delay, impedance and width must be positive".to_string(),
+                ));
+            }
+            Ok(format!(
+                "171 {} {} {} {} {} {} {} {} 0",
+                geometry.x1,
+                geometry.y1,
+                geometry.x2,
+                geometry.y2,
+                geometry.flags,
+                fmt_number(delay),
+                fmt_number(impedance),
+                fmt_number(width)
+            ))
+        }
         "diode" | "led" | "zener" => diode_export_line(element, geometry),
         "bjt" => {
             let pnp = param(element, "pnp").unwrap_or(0.0);
@@ -425,7 +587,10 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
             let pnp_token = if pnp != 0.0 { "-1" } else { "1" };
             Ok(format!(
                 "t {} {} {} {} 0 {pnp_token} {}",
-                geometry.x1, geometry.y1, geometry.x2, geometry.y2,
+                geometry.x1,
+                geometry.y1,
+                geometry.x2,
+                geometry.y2,
                 fmt_number(beta)
             ))
         }
@@ -433,7 +598,12 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
             let pnp = param(element, "pnp").unwrap_or(0.0);
             let vt = param(element, "vt").unwrap_or(0.0);
             let beta = param(element, "beta").unwrap_or(0.0);
-            let body_diode = param(element, "body_diode").unwrap_or(if element.kind == "mosfet_body" { 1.0 } else { 0.0 });
+            let body_diode =
+                param(element, "body_diode").unwrap_or(if element.kind == "mosfet_body" {
+                    1.0
+                } else {
+                    0.0
+                });
             if beta <= 0.0 {
                 return Err(SkipOrEmit::Skip("MOSFET beta must be positive".to_string()));
             }
@@ -451,8 +621,12 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
             }
             Ok(format!(
                 "f {} {} {} {} {flags} {} {}",
-                geometry.x1, geometry.y1, geometry.x2, geometry.y2,
-                fmt_number(vt), fmt_number(beta)
+                geometry.x1,
+                geometry.y1,
+                geometry.x2,
+                geometry.y2,
+                fmt_number(vt),
+                fmt_number(beta)
             ))
         }
         "switch" => {
@@ -473,8 +647,15 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
 /// exported are collected in `skipped` instead of being silently dropped.
 pub fn export_falstad_text(document: &CircuitDocument) -> FalstadExport {
     let mut document = document.clone();
-    document.options.flags = (if document.options.adjust_time_step { 64 } else { 0 })
-        | (if document.options.auto_dc_on_reset { 128 } else { 0 });
+    document.options.flags = (if document.options.adjust_time_step {
+        64
+    } else {
+        0
+    }) | (if document.options.auto_dc_on_reset {
+        128
+    } else {
+        0
+    });
 
     let mut lines = Vec::new();
     lines.push(format!(
@@ -519,7 +700,15 @@ mod tests {
         }
     }
 
-    fn el(kind: &str, id: &str, x1: i64, y1: i64, x2: i64, y2: i64, mut params: HashMap<String, f64>) -> CircuitElement {
+    fn el(
+        kind: &str,
+        id: &str,
+        x1: i64,
+        y1: i64,
+        x2: i64,
+        y2: i64,
+        mut params: HashMap<String, f64>,
+    ) -> CircuitElement {
         CircuitElement {
             id: id.to_string(),
             kind: kind.to_string(),
@@ -528,7 +717,14 @@ mod tests {
                 params.shrink_to_fit();
                 params
             },
-            geometry: Some(Geometry { x1, y1, x2, y2, flags: 0 }),
+            geometry: Some(Geometry {
+                x1,
+                y1,
+                x2,
+                y2,
+                flags: 0,
+            }),
+            winding_description: None,
         }
     }
 
@@ -542,7 +738,15 @@ mod tests {
 
     #[test]
     fn emits_header_and_resistor() {
-        let doc = document(vec![el("resistor", "r1", 0, 0, 100, 0, props(&[("resistance_ohm", 10000.0)]))]);
+        let doc = document(vec![el(
+            "resistor",
+            "r1",
+            0,
+            0,
+            100,
+            0,
+            props(&[("resistance_ohm", 10000.0)]),
+        )]);
         let text = export_text(&doc).text;
         let mut lines = text.lines();
         assert!(lines.next().unwrap().starts_with("$ "));
@@ -551,22 +755,64 @@ mod tests {
 
     #[test]
     fn dc_voltage_source_round_trips() {
-        let doc = document(vec![el("voltage_source", "v1", 0, 0, 0, 100, props(&[("voltage_v", 10.0)]))]);
+        let doc = document(vec![el(
+            "voltage_source",
+            "v1",
+            0,
+            0,
+            0,
+            100,
+            props(&[("voltage_v", 10.0)]),
+        )]);
         let text = export_text(&doc).text;
         assert_eq!(text.lines().nth(1).unwrap(), "v 0 0 0 100 0 0 1 10 0");
         let import = crate::falstad::parse_falstad_text(&text).unwrap();
-        let v = import.document.elements.iter().find(|e| e.kind == "voltage_source").unwrap();
+        let v = import
+            .document
+            .elements
+            .iter()
+            .find(|e| e.kind == "voltage_source")
+            .unwrap();
         assert_eq!(v.params.get("voltage_v"), Some(&10.0));
     }
 
     #[test]
     fn ac_sources_round_trip_through_import() {
         for (kind, tokens) in [
-            ("sine_source", vec![("frequency_hz", 1000.0), ("amplitude_v", 2.5), ("bias_v", 0.5), ("phase_rad", 0.25)]),
-            ("square_source", vec![("frequency_hz", 1000.0), ("amplitude_v", 2.5), ("duty_cycle", 0.7)]),
-            ("triangle_source", vec![("frequency_hz", 1000.0), ("amplitude_v", 2.5)]),
-            ("sawtooth_source", vec![("frequency_hz", 1000.0), ("amplitude_v", 2.5)]),
-            ("pulse_source", vec![("frequency_hz", 1000.0), ("amplitude_v", 2.5), ("bias_v", 0.5), ("pulse_width_s", 0.0002)]),
+            (
+                "sine_source",
+                vec![
+                    ("frequency_hz", 1000.0),
+                    ("amplitude_v", 2.5),
+                    ("bias_v", 0.5),
+                    ("phase_rad", 0.25),
+                ],
+            ),
+            (
+                "square_source",
+                vec![
+                    ("frequency_hz", 1000.0),
+                    ("amplitude_v", 2.5),
+                    ("duty_cycle", 0.7),
+                ],
+            ),
+            (
+                "triangle_source",
+                vec![("frequency_hz", 1000.0), ("amplitude_v", 2.5)],
+            ),
+            (
+                "sawtooth_source",
+                vec![("frequency_hz", 1000.0), ("amplitude_v", 2.5)],
+            ),
+            (
+                "pulse_source",
+                vec![
+                    ("frequency_hz", 1000.0),
+                    ("amplitude_v", 2.5),
+                    ("bias_v", 0.5),
+                    ("pulse_width_s", 0.0002),
+                ],
+            ),
         ] {
             let doc = document(vec![el(kind, "v1", 0, 0, 0, 100, props(&tokens))]);
             let text = export_text(&doc).text;
@@ -579,7 +825,10 @@ mod tests {
                 .unwrap();
             for (key, value) in &tokens {
                 let stored = v.params.get(*key).copied().unwrap_or(0.0);
-                assert!((stored - value).abs() < 1e-9, "{kind}: {key} stored {stored}, expected {value}");
+                assert!(
+                    (stored - value).abs() < 1e-9,
+                    "{kind}: {key} stored {stored}, expected {value}"
+                );
             }
         }
     }
@@ -588,19 +837,34 @@ mod tests {
     fn rails_and_clock_round_trip_through_import() {
         for (kind, values) in [
             ("voltage_rail", props(&[("voltage_v", 9.0)])),
-            ("variable_rail", props(&[("min_voltage_v", -2.0), ("max_voltage_v", 8.0), ("voltage_v", 3.5)])),
-            ("clock_source", props(&[
-                ("frequency_hz", 500.0),
-                ("amplitude_v", 2.5),
-                ("bias_v", 2.5),
-                ("phase_rad", 0.25),
-                ("duty_cycle", 0.4),
-            ])),
+            (
+                "variable_rail",
+                props(&[
+                    ("min_voltage_v", -2.0),
+                    ("max_voltage_v", 8.0),
+                    ("voltage_v", 3.5),
+                ]),
+            ),
+            (
+                "clock_source",
+                props(&[
+                    ("frequency_hz", 500.0),
+                    ("amplitude_v", 2.5),
+                    ("bias_v", 2.5),
+                    ("phase_rad", 0.25),
+                    ("duty_cycle", 0.4),
+                ]),
+            ),
         ] {
             let doc = document(vec![el(kind, "rail1", 0, 0, 0, 100, values.clone())]);
             let text = export_text(&doc).text;
             let import = crate::falstad::parse_falstad_text(&text).unwrap();
-            let rail = import.document.elements.iter().find(|element| element.kind == kind).unwrap();
+            let rail = import
+                .document
+                .elements
+                .iter()
+                .find(|element| element.kind == kind)
+                .unwrap();
             for (key, value) in values {
                 let stored = rail.params.get(&key).copied().unwrap_or(0.0);
                 assert!(
@@ -614,23 +878,26 @@ mod tests {
     #[test]
     fn sweep_source_round_trips_supported_text_flags_and_parameters() {
         let doc = document(vec![el(
-                "sweep_source",
-                "sw1",
-                0,
-                0,
-                0,
-                100,
-                props(&[
-                    ("min_frequency_hz", 10.0),
-                    ("max_frequency_hz", 2000.0),
-                    ("amplitude_v", 3.5),
-                    ("sweep_time_s", 0.25),
-                    ("logarithmic", 1.0),
-                    ("bidirectional", 1.0),
-                ]),
+            "sweep_source",
+            "sw1",
+            0,
+            0,
+            0,
+            100,
+            props(&[
+                ("min_frequency_hz", 10.0),
+                ("max_frequency_hz", 2000.0),
+                ("amplitude_v", 3.5),
+                ("sweep_time_s", 0.25),
+                ("logarithmic", 1.0),
+                ("bidirectional", 1.0),
+            ]),
         )]);
         let text = export_text(&doc).text;
-        assert_eq!(text.lines().nth(1).unwrap(), "170 0 0 0 100 3 10 2000 3.5 0.25");
+        assert_eq!(
+            text.lines().nth(1).unwrap(),
+            "170 0 0 0 100 3 10 2000 3.5 0.25"
+        );
         let import = crate::falstad::parse_falstad_text(&text).unwrap();
         let source = import
             .document
@@ -675,11 +942,7 @@ mod tests {
             ),
             (
                 "noise_source",
-                props(&[
-                    ("amplitude_v", 3.0),
-                    ("bias_v", 1.5),
-                    ("noise_seed", 13.0),
-                ]),
+                props(&[("amplitude_v", 3.0), ("bias_v", 1.5), ("noise_seed", 13.0)]),
                 "n 0 0 0 100 0 6 1 3 1.5 13 0.5",
             ),
             (
@@ -691,7 +954,11 @@ mod tests {
         for (kind, values, expected_line) in cases {
             let doc = document(vec![el(kind, "source1", 0, 0, 0, 100, values.clone())]);
             let exported = export_text(&doc);
-            assert!(exported.skipped.is_empty(), "{kind}: {:?}", exported.skipped);
+            assert!(
+                exported.skipped.is_empty(),
+                "{kind}: {:?}",
+                exported.skipped
+            );
             assert_eq!(exported.text.lines().nth(1).unwrap(), expected_line);
             let import = crate::falstad::parse_falstad_text(&exported.text).unwrap();
             let element = import
@@ -725,7 +992,13 @@ mod tests {
                 ("initial_secondary_current_a", -0.05),
             ]),
         );
-        element.geometry = Some(Geometry { x1: 0, y1: 0, x2: 0, y2: 100, flags: 8 });
+        element.geometry = Some(Geometry {
+            x1: 0,
+            y1: 0,
+            x2: 0,
+            y2: 100,
+            flags: 8,
+        });
         let doc = document(vec![element]);
         let exported = export_text(&doc);
         assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
@@ -755,15 +1028,104 @@ mod tests {
     }
 
     #[test]
+    fn exports_tapped_custom_transformers_and_transmission_lines() {
+        let mut custom = el(
+            "custom_transformer",
+            "ct",
+            0,
+            0,
+            100,
+            0,
+            props(&[
+                ("inductance_h", 0.02),
+                ("coupling_coefficient", 0.98),
+                ("backward_euler", 1.0),
+            ]),
+        );
+        custom.nodes = vec!["a".into(), "b".into(), "c".into(), "d".into(), "e".into()];
+        custom.winding_description = Some("1+1:1".to_string());
+        let doc = document(vec![
+            el(
+                "tapped_transformer",
+                "tt",
+                0,
+                0,
+                100,
+                0,
+                props(&[
+                    ("inductance_h", 0.01),
+                    ("turns_ratio", 2.0),
+                    ("coupling_coefficient", 0.99),
+                ]),
+            ),
+            custom,
+            el(
+                "transmission_line",
+                "tl",
+                0,
+                100,
+                100,
+                100,
+                props(&[
+                    ("delay_s", 1e-3),
+                    ("characteristic_impedance_ohm", 75.0),
+                    ("width", 32.0),
+                ]),
+            ),
+        ]);
+        let exported = export_text(&doc);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported.text.contains("169 "));
+        assert!(exported.text.contains("406 "));
+        assert!(exported.text.contains("171 "));
+
+        let imported = crate::falstad::parse_falstad_text(&exported.text).unwrap();
+        assert!(
+            imported.unsupported.is_empty(),
+            "{:?}",
+            imported.unsupported
+        );
+        let custom = imported
+            .document
+            .elements
+            .iter()
+            .find(|element| element.kind == "custom_transformer")
+            .unwrap();
+        assert_eq!(custom.winding_description.as_deref(), Some("1+1:1"));
+        assert_eq!(custom.params.get("backward_euler"), Some(&1.0));
+        let line = imported
+            .document
+            .elements
+            .iter()
+            .find(|element| element.kind == "transmission_line")
+            .unwrap();
+        assert_eq!(line.params.get("characteristic_impedance_ohm"), Some(&75.0));
+    }
+
+    #[test]
     fn pulse_duty_round_trip_is_exact() {
         let doc = document(vec![el(
-            "pulse_source", "p1", 0, 0, 0, 100,
-            props(&[("frequency_hz", 1000.0), ("amplitude_v", 2.5), ("pulse_width_s", 0.0002)]),
+            "pulse_source",
+            "p1",
+            0,
+            0,
+            0,
+            100,
+            props(&[
+                ("frequency_hz", 1000.0),
+                ("amplitude_v", 2.5),
+                ("pulse_width_s", 0.0002),
+            ]),
         )]);
         let text = export_text(&doc).text;
         // duty = width * frequency = 0.2; importer stores width = duty / frequency.
         let import = crate::falstad::parse_falstad_text(&text).unwrap();
-        let p = import.document.elements.iter().find(|e| e.kind == "pulse_source").unwrap();
+        let p = import
+            .document
+            .elements
+            .iter()
+            .find(|e| e.kind == "pulse_source")
+            .unwrap();
         let width = p.params.get("pulse_width_s").copied().unwrap();
         assert!((width - 0.0002).abs() < 1e-12);
     }
@@ -771,17 +1133,56 @@ mod tests {
     #[test]
     fn b1_current_and_capacitor_round_trip() {
         let doc = document(vec![
-            el("current_source", "i1", 0, 0, 0, 100, props(&[("current_a", 0.01)])),
-            el("capacitor", "c1", 100, 0, 100, 100, props(&[("capacitance_f", 1e-6)])),
-            el("inductor", "l1", 0, 100, 0, 200, props(&[("inductance_h", 1e-3)])),
+            el(
+                "current_source",
+                "i1",
+                0,
+                0,
+                0,
+                100,
+                props(&[("current_a", 0.01)]),
+            ),
+            el(
+                "capacitor",
+                "c1",
+                100,
+                0,
+                100,
+                100,
+                props(&[("capacitance_f", 1e-6)]),
+            ),
+            el(
+                "inductor",
+                "l1",
+                0,
+                100,
+                0,
+                200,
+                props(&[("inductance_h", 1e-3)]),
+            ),
         ]);
         let text = export_text(&doc).text;
         let import = crate::falstad::parse_falstad_text(&text).unwrap();
-        let i = import.document.elements.iter().find(|e| e.kind == "current_source").unwrap();
+        let i = import
+            .document
+            .elements
+            .iter()
+            .find(|e| e.kind == "current_source")
+            .unwrap();
         assert_eq!(i.params.get("current_a"), Some(&0.01));
-        let c = import.document.elements.iter().find(|e| e.kind == "capacitor").unwrap();
+        let c = import
+            .document
+            .elements
+            .iter()
+            .find(|e| e.kind == "capacitor")
+            .unwrap();
         assert!((c.params.get("capacitance_f").copied().unwrap() - 1e-6).abs() < 1e-15);
-        let l = import.document.elements.iter().find(|e| e.kind == "inductor").unwrap();
+        let l = import
+            .document
+            .elements
+            .iter()
+            .find(|e| e.kind == "inductor")
+            .unwrap();
         assert!((l.params.get("inductance_h").copied().unwrap() - 1e-3).abs() < 1e-15);
     }
 
@@ -789,17 +1190,48 @@ mod tests {
     fn switch_and_bjt_and_mosfet_round_trip() {
         let doc = document(vec![
             el("switch", "s1", 0, 0, 100, 0, props(&[("closed", 1.0)])),
-            el("bjt", "b1", 0, 100, 100, 100, props(&[("pnp", 0.0), ("beta", 200.0)])),
-            el("mosfet", "m1", 0, 200, 100, 200, props(&[("pnp", 0.0), ("vt", 1.5), ("beta", 2.0)])),
+            el(
+                "bjt",
+                "b1",
+                0,
+                100,
+                100,
+                100,
+                props(&[("pnp", 0.0), ("beta", 200.0)]),
+            ),
+            el(
+                "mosfet",
+                "m1",
+                0,
+                200,
+                100,
+                200,
+                props(&[("pnp", 0.0), ("vt", 1.5), ("beta", 2.0)]),
+            ),
         ]);
         let text = export_text(&doc).text;
         let import = crate::falstad::parse_falstad_text(&text).unwrap();
-        let s = import.document.elements.iter().find(|e| e.kind == "switch").unwrap();
+        let s = import
+            .document
+            .elements
+            .iter()
+            .find(|e| e.kind == "switch")
+            .unwrap();
         assert_eq!(s.params.get("closed"), Some(&1.0));
-        let b = import.document.elements.iter().find(|e| e.kind == "bjt").unwrap();
+        let b = import
+            .document
+            .elements
+            .iter()
+            .find(|e| e.kind == "bjt")
+            .unwrap();
         assert_eq!(b.params.get("beta"), Some(&200.0));
         assert_eq!(b.params.get("pnp"), Some(&0.0));
-        let m = import.document.elements.iter().find(|e| e.kind == "mosfet").unwrap();
+        let m = import
+            .document
+            .elements
+            .iter()
+            .find(|e| e.kind == "mosfet")
+            .unwrap();
         assert_eq!(m.params.get("beta"), Some(&2.0));
         assert_eq!(m.params.get("vt"), Some(&1.5));
     }
@@ -842,10 +1274,20 @@ mod tests {
         assert!(export.text.contains("f 100 100 100 200 96 1.5 0.02"));
 
         let import = crate::falstad::parse_falstad_text(&export.text).unwrap();
-        let three_terminal = import.document.elements.iter().find(|e| e.kind == "mosfet").unwrap();
+        let three_terminal = import
+            .document
+            .elements
+            .iter()
+            .find(|e| e.kind == "mosfet")
+            .unwrap();
         assert_eq!(three_terminal.params.get("pnp"), Some(&1.0));
         assert_eq!(three_terminal.params.get("body_diode"), Some(&1.0));
-        let mosfet = import.document.elements.iter().find(|e| e.kind == "mosfet_body").unwrap();
+        let mosfet = import
+            .document
+            .elements
+            .iter()
+            .find(|e| e.kind == "mosfet_body")
+            .unwrap();
         assert_eq!(mosfet.nodes.len(), 4);
         assert_eq!(mosfet.params.get("body_diode"), Some(&1.0));
     }
@@ -853,12 +1295,22 @@ mod tests {
     #[test]
     fn diode_preset_round_trip() {
         let doc = document(vec![el(
-            "diode", "d1", 0, 0, 0, 100,
+            "diode",
+            "d1",
+            0,
+            0,
+            0,
+            100,
             props(&[("is_a", 1.7143528192808883e-7), ("emission", 2.0)]),
         )]);
         let text = export_text(&doc).text;
         let import = crate::falstad::parse_falstad_text(&text).unwrap();
-        let d = import.document.elements.iter().find(|e| e.kind == "diode").unwrap();
+        let d = import
+            .document
+            .elements
+            .iter()
+            .find(|e| e.kind == "diode")
+            .unwrap();
         assert!((d.params.get("is_a").copied().unwrap() - 1.7143528192808883e-7).abs() < 1e-25);
         assert!((d.params.get("emission").copied().unwrap() - 2.0).abs() < 1e-12);
     }
@@ -866,18 +1318,33 @@ mod tests {
     #[test]
     fn diode_else_skipped_when_not_exact_default_or_preset() {
         let doc = document(vec![el(
-            "diode", "d1", 0, 0, 0, 100,
+            "diode",
+            "d1",
+            0,
+            0,
+            0,
+            100,
             props(&[("is_a", 1e-10), ("emission", 1.0)]),
         )]);
         let export = export_text(&doc);
         assert_eq!(export.skipped.len(), 1);
         assert_eq!(export.skipped[0].id, "d1");
-        assert!(export.skipped[0].reason.contains("not in the exported subset"));
+        assert!(export.skipped[0]
+            .reason
+            .contains("not in the exported subset"));
     }
 
     #[test]
     fn elements_missing_geometry_are_skipped() {
-        let mut element = el("resistor", "r1", 0, 0, 100, 0, props(&[("resistance_ohm", 10000.0)]));
+        let mut element = el(
+            "resistor",
+            "r1",
+            0,
+            0,
+            100,
+            0,
+            props(&[("resistance_ohm", 10000.0)]),
+        );
         element.geometry = None;
         let doc = document(vec![element]);
         let export = export_text(&doc);
@@ -890,7 +1357,9 @@ mod tests {
         let doc = document(vec![el("vactrol", "v1", 0, 0, 0, 100, HashMap::new())]);
         let export = export_text(&doc);
         assert_eq!(export.skipped.len(), 1);
-        assert!(export.skipped[0].reason.contains("not supported by Falstad text export"));
+        assert!(export.skipped[0]
+            .reason
+            .contains("not supported by Falstad text export"));
     }
 
     #[test]

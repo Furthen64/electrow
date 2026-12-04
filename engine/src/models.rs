@@ -23,6 +23,21 @@ pub struct ModelSpec {
     pub params: &'static [ParamSpec],
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct CustomWinding {
+    pub ratio: f64,
+    pub node_a: usize,
+    pub node_b: usize,
+    pub primary: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CustomTransformerDescription {
+    pub windings: Vec<CustomWinding>,
+    pub node_count: usize,
+    pub separators: Vec<char>,
+}
+
 static POTENTIOMETER_PARAMS: &[ParamSpec] = &[
     ParamSpec {
         key: "resistance_ohm",
@@ -784,7 +799,8 @@ static TRANSFORMER_PARAMS: &[ParamSpec] = &[
         default: 1.0,
         positive: true,
         binary: false,
-        description: "Secondary-to-primary turns ratio (N2/N1); secondary inductance scales with its square",
+        description:
+            "Secondary-to-primary turns ratio (N2/N1); secondary inductance scales with its square",
         label: "Turns ratio",
         unit: "1",
     },
@@ -832,6 +848,105 @@ static TRANSFORMER_PARAMS: &[ParamSpec] = &[
         description: "Initial secondary winding current (A) applied on reset and load",
         label: "Initial secondary current",
         unit: "A",
+    },
+];
+
+static TAPPED_TRANSFORMER_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "inductance_h",
+        default: 1e-3,
+        positive: true,
+        binary: false,
+        description: "Primary winding inductance (H)",
+        label: "Primary inductance",
+        unit: "H",
+    },
+    ParamSpec {
+        key: "turns_ratio",
+        default: 1.0,
+        positive: true,
+        binary: false,
+        description: "Total secondary-to-primary turns ratio (N2/N1)",
+        label: "Turns ratio",
+        unit: "1",
+    },
+    ParamSpec {
+        key: "coupling_coefficient",
+        default: 0.999,
+        positive: true,
+        binary: false,
+        description: "Coupling coefficient in (0, 1)",
+        label: "Coupling",
+        unit: "1",
+    },
+    ParamSpec {
+        key: "backward_euler",
+        default: 0.0,
+        positive: false,
+        binary: true,
+        description: "0 = trapezoidal integration, 1 = backward Euler",
+        label: "Backward Euler",
+        unit: "1",
+    },
+];
+
+static CUSTOM_TRANSFORMER_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "inductance_h",
+        default: 1e-3,
+        positive: true,
+        binary: false,
+        description: "Inductance for a winding with a turns ratio of 1 (H)",
+        label: "Base inductance",
+        unit: "H",
+    },
+    ParamSpec {
+        key: "coupling_coefficient",
+        default: 0.999,
+        positive: true,
+        binary: false,
+        description: "Pairwise coupling coefficient in (0, 1)",
+        label: "Coupling",
+        unit: "1",
+    },
+    ParamSpec {
+        key: "backward_euler",
+        default: 0.0,
+        positive: false,
+        binary: true,
+        description: "0 = trapezoidal integration, 1 = backward Euler",
+        label: "Backward Euler",
+        unit: "1",
+    },
+];
+
+static TRANSMISSION_LINE_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "delay_s",
+        default: 1e-3,
+        positive: true,
+        binary: false,
+        description: "One-way propagation delay (s)",
+        label: "Delay",
+        unit: "s",
+    },
+    ParamSpec {
+        key: "characteristic_impedance_ohm",
+        default: 75.0,
+        positive: true,
+        binary: false,
+        description: "Differential characteristic impedance (ohm)",
+        label: "Characteristic impedance",
+        unit: "ohm",
+    },
+    ParamSpec {
+        key: "width",
+        default: 32.0,
+        positive: true,
+        binary: false,
+        description: "Schematic separation between the two conductors (px)",
+        label: "Width",
+        unit: "px",
     },
 ];
 
@@ -1039,25 +1154,52 @@ pub static MOSFET_PRESETS: &[PresetSpec] = &[
 ];
 
 pub static VOLTAGE_RAIL_PRESETS: &[PresetSpec] = &[
-    PresetSpec { name: "battery-1.5v", params: &[("voltage_v", 1.5)] },
-    PresetSpec { name: "logic-3.3v", params: &[("voltage_v", 3.3)] },
-    PresetSpec { name: "logic-5v", params: &[("voltage_v", 5.0)] },
-    PresetSpec { name: "battery-9v", params: &[("voltage_v", 9.0)] },
-    PresetSpec { name: "supply-12v", params: &[("voltage_v", 12.0)] },
+    PresetSpec {
+        name: "battery-1.5v",
+        params: &[("voltage_v", 1.5)],
+    },
+    PresetSpec {
+        name: "logic-3.3v",
+        params: &[("voltage_v", 3.3)],
+    },
+    PresetSpec {
+        name: "logic-5v",
+        params: &[("voltage_v", 5.0)],
+    },
+    PresetSpec {
+        name: "battery-9v",
+        params: &[("voltage_v", 9.0)],
+    },
+    PresetSpec {
+        name: "supply-12v",
+        params: &[("voltage_v", 12.0)],
+    },
 ];
 
 pub static VARIABLE_RAIL_PRESETS: &[PresetSpec] = &[
     PresetSpec {
         name: "variable-0-to-3.3v",
-        params: &[("min_voltage_v", 0.0), ("max_voltage_v", 3.3), ("voltage_v", 3.3)],
+        params: &[
+            ("min_voltage_v", 0.0),
+            ("max_voltage_v", 3.3),
+            ("voltage_v", 3.3),
+        ],
     },
     PresetSpec {
         name: "variable-0-to-5v",
-        params: &[("min_voltage_v", 0.0), ("max_voltage_v", 5.0), ("voltage_v", 5.0)],
+        params: &[
+            ("min_voltage_v", 0.0),
+            ("max_voltage_v", 5.0),
+            ("voltage_v", 5.0),
+        ],
     },
     PresetSpec {
         name: "variable-0-to-12v",
-        params: &[("min_voltage_v", 0.0), ("max_voltage_v", 12.0), ("voltage_v", 12.0)],
+        params: &[
+            ("min_voltage_v", 0.0),
+            ("max_voltage_v", 12.0),
+            ("voltage_v", 12.0),
+        ],
     },
 ];
 
@@ -1263,6 +1405,30 @@ pub static MODELS: &[ModelSpec] = &[
         params: TRANSFORMER_PARAMS,
     },
     ModelSpec {
+        kind: "tapped_transformer",
+        label: "Tapped transformer",
+        terminals: &["primary_a", "primary_b", "secondary_a", "secondary_tap", "secondary_b"],
+        nonlinear: false,
+        description: "Transformer with a center-tapped secondary winding",
+        params: TAPPED_TRANSFORMER_PARAMS,
+    },
+    ModelSpec {
+        kind: "custom_transformer",
+        label: "Custom transformer",
+        terminals: &[],
+        nonlinear: false,
+        description: "Variable-coil transformer; winding_description defines turns, polarity and taps",
+        params: CUSTOM_TRANSFORMER_PARAMS,
+    },
+    ModelSpec {
+        kind: "transmission_line",
+        label: "Transmission line",
+        terminals: &["port1_a", "port2_a", "port1_b", "port2_b"],
+        nonlinear: false,
+        description: "Lossless two-conductor line with propagation delay",
+        params: TRANSMISSION_LINE_PARAMS,
+    },
+    ModelSpec {
         kind: "vactrol",
         label: "Vactrol",
         terminals: &["led_anode", "led_cathode", "cell_a", "cell_b"],
@@ -1328,6 +1494,112 @@ pub fn supported_kinds() -> Vec<&'static str> {
     MODELS.iter().map(|spec| spec.kind).collect()
 }
 
+pub fn parse_custom_transformer_description(
+    description: &str,
+) -> Result<CustomTransformerDescription, &'static str> {
+    if description.is_empty() || description.len() > 512 {
+        return Err("winding_description must contain 1 to 512 bytes");
+    }
+
+    let mut ratios = Vec::new();
+    let mut separators = Vec::new();
+    let mut token = String::new();
+    for character in description.chars() {
+        if matches!(character, ',' | '+' | ':')
+            && !(character == '+' && matches!(token.chars().last(), Some('e' | 'E')))
+        {
+            if token.trim().is_empty() {
+                return Err("winding_description has an empty winding");
+            }
+            let ratio = token
+                .trim()
+                .parse::<f64>()
+                .map_err(|_| "winding_description contains an invalid turns ratio")?;
+            if !ratio.is_finite() || ratio == 0.0 || ratio.abs() > 1e6 {
+                return Err("winding turns ratios must be finite, nonzero and at most 1e6");
+            }
+            ratios.push(ratio);
+            separators.push(character);
+            token.clear();
+        } else {
+            token.push(character);
+        }
+    }
+    if token.trim().is_empty() {
+        return Err("winding_description has an empty winding");
+    }
+    let ratio = token
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| "winding_description contains an invalid turns ratio")?;
+    if !ratio.is_finite() || ratio == 0.0 || ratio.abs() > 1e6 {
+        return Err("winding turns ratios must be finite, nonzero and at most 1e6");
+    }
+    ratios.push(ratio);
+
+    if ratios.len() < 2 || ratios.len() > 16 || separators.len() + 1 != ratios.len() {
+        return Err("winding_description must define 2 to 16 windings");
+    }
+    let colons: Vec<usize> = separators
+        .iter()
+        .enumerate()
+        .filter_map(|(index, separator)| (*separator == ':').then_some(index))
+        .collect();
+    if colons.len() != 1 || colons[0] + 1 == ratios.len() {
+        return Err(
+            "winding_description must separate primary and secondary windings with one ':'",
+        );
+    }
+    let primary_count = colons[0] + 1;
+    let mut next_node = 0;
+    let mut windings = Vec::with_capacity(ratios.len());
+    for (index, ratio) in ratios.into_iter().enumerate() {
+        let node_a = if index > 0 && separators[index - 1] == '+' {
+            next_node - 1
+        } else {
+            next_node
+        };
+        let node_b = node_a + 1;
+        next_node = node_b + 1;
+        windings.push(CustomWinding {
+            ratio,
+            node_a,
+            node_b,
+            primary: index < primary_count,
+        });
+    }
+    if next_node > 32 {
+        return Err("winding_description uses too many terminals");
+    }
+    Ok(CustomTransformerDescription {
+        windings,
+        node_count: next_node,
+        separators,
+    })
+}
+
+pub fn default_custom_transformer_description(terminal_count: usize) -> Option<String> {
+    if !(4..=32).contains(&terminal_count) {
+        return None;
+    }
+    let (primary, secondary_count) = if terminal_count % 2 == 1 {
+        ("1+1", (terminal_count - 5) / 2)
+    } else {
+        ("1", terminal_count / 2 - 2)
+    };
+    let secondary = std::iter::repeat_n("1", secondary_count)
+        .collect::<Vec<_>>()
+        .join(",");
+    Some(format!(
+        "{primary}:1{suffix}",
+        suffix = if secondary.is_empty() {
+            String::new()
+        } else {
+            format!(",{secondary}")
+        }
+    ))
+}
+
 impl ModelSpec {
     pub fn param(&self, key: &str) -> Option<&'static ParamSpec> {
         self.params.iter().find(|param| param.key == key)
@@ -1382,6 +1654,56 @@ mod tests {
             for param in spec.params {
                 assert!(param.default.is_finite());
             }
+        }
+    }
+
+    #[test]
+    fn custom_transformer_description_maps_taps_and_polarity() {
+        let parsed = parse_custom_transformer_description("1+1:-2,0.5").unwrap();
+        assert_eq!(parsed.node_count, 7);
+        assert_eq!(parsed.windings.len(), 4);
+        assert_eq!(
+            (parsed.windings[0].node_a, parsed.windings[0].node_b),
+            (0, 1)
+        );
+        assert_eq!(
+            (parsed.windings[1].node_a, parsed.windings[1].node_b),
+            (1, 2)
+        );
+        assert_eq!(
+            (parsed.windings[2].node_a, parsed.windings[2].node_b),
+            (3, 4)
+        );
+        assert_eq!(
+            (parsed.windings[3].node_a, parsed.windings[3].node_b),
+            (5, 6)
+        );
+        assert!(parsed.windings[0].primary && parsed.windings[1].primary);
+        assert!(!parsed.windings[2].primary && !parsed.windings[3].primary);
+        assert_eq!(parsed.windings[2].ratio, -2.0);
+    }
+
+    #[test]
+    fn custom_transformer_description_rejects_bad_separators_and_ratios() {
+        for description in ["", "1:1:1", "1:0", "1,,1", "1:", ":1", "1e999:1"] {
+            assert!(
+                parse_custom_transformer_description(description).is_err(),
+                "accepted invalid description {description:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn custom_transformer_default_description_matches_terminal_count() {
+        for (terminals, description) in [(4, "1:1"), (5, "1+1:1"), (6, "1:1,1")] {
+            let actual = default_custom_transformer_description(terminals).unwrap();
+            assert_eq!(actual, description);
+            assert_eq!(
+                parse_custom_transformer_description(&actual)
+                    .unwrap()
+                    .node_count,
+                terminals
+            );
         }
     }
 

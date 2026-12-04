@@ -344,6 +344,7 @@ fn make_element(
         nodes: Vec::new(),
         params,
         geometry: Some(geometry),
+        winding_description: None,
     }
 }
 
@@ -462,7 +463,9 @@ fn process_element(tag: &str, index: usize, node: &XmlNode) -> ElementOutcome {
                 Ok(make_element("sw", "sweep_source", geometry, params))
             }
             "AM" | "FM" => {
-                let carrier = node.attr_f64("cf").unwrap_or(if tag == "AM" { 1000.0 } else { 800.0 });
+                let carrier =
+                    node.attr_f64("cf")
+                        .unwrap_or(if tag == "AM" { 1000.0 } else { 800.0 });
                 let signal = node.attr_f64("sf").unwrap_or(40.0);
                 let amplitude = node.attr_f64("mv").unwrap_or(5.0);
                 if !carrier.is_finite()
@@ -488,7 +491,16 @@ fn process_element(tag: &str, index: usize, node: &XmlNode) -> ElementOutcome {
                     }
                     params.insert("deviation_hz".to_string(), deviation);
                 }
-                Ok(make_element(tag, if tag == "AM" { "am_source" } else { "fm_source" }, geometry, params))
+                Ok(make_element(
+                    tag,
+                    if tag == "AM" {
+                        "am_source"
+                    } else {
+                        "fm_source"
+                    },
+                    geometry,
+                    params,
+                ))
             }
             "T" => {
                 let inductance = node.attr_f64("in").unwrap_or(4.0);
@@ -570,11 +582,21 @@ fn process_element(tag: &str, index: usize, node: &XmlNode) -> ElementOutcome {
                         node.attr_f64("fr").unwrap_or(100.0).max(1e-12),
                     );
                     params.insert("bias_v".to_string(), bias);
-                    params.insert("phase_rad".to_string(), node.attr_f64("phaseShift").unwrap_or(0.0));
-                    params.insert("duty_cycle".to_string(), node.attr_f64("dutyCycle").unwrap_or(0.5));
+                    params.insert(
+                        "phase_rad".to_string(),
+                        node.attr_f64("phaseShift").unwrap_or(0.0),
+                    );
+                    params.insert(
+                        "duty_cycle".to_string(),
+                        node.attr_f64("dutyCycle").unwrap_or(0.5),
+                    );
                     Ok(make_element("R", "clock_source", geometry, params))
                 } else {
-                    unsupported(index, tag, format!("unsupported rail waveform ({waveform})"))
+                    unsupported(
+                        index,
+                        tag,
+                        format!("unsupported rail waveform ({waveform})"),
+                    )
                 }
             }
             "r" => {
@@ -653,11 +675,7 @@ fn process_element(tag: &str, index: usize, node: &XmlNode) -> ElementOutcome {
                 };
                 let max_voltage = node.attr_f64("mv").unwrap_or(0.0);
                 if !current.is_finite() || !max_voltage.is_finite() || max_voltage < 0.0 {
-                    return unsupported(
-                        index,
-                        tag,
-                        "invalid current or compliance voltage",
-                    );
+                    return unsupported(index, tag, "invalid current or compliance voltage");
                 }
                 params.insert(
                     "current_a".to_string(),
@@ -1265,8 +1283,14 @@ w 112 368 240 368 0
         assert_eq!(transformer.params.get("inductance_h"), Some(&0.01));
         assert_eq!(transformer.params.get("turns_ratio"), Some(&2.0));
         assert_eq!(transformer.params.get("coupling_coefficient"), Some(&0.998));
-        assert_eq!(transformer.params.get("initial_primary_current_a"), Some(&0.05));
-        assert_eq!(transformer.params.get("initial_secondary_current_a"), Some(&-0.02));
+        assert_eq!(
+            transformer.params.get("initial_primary_current_a"),
+            Some(&0.05)
+        );
+        assert_eq!(
+            transformer.params.get("initial_secondary_current_a"),
+            Some(&-0.02)
+        );
         assert_eq!(transformer.params.get("reverse_polarity"), Some(&1.0));
         assert_eq!(transformer.params.get("backward_euler"), Some(&0.0));
     }

@@ -49,6 +49,7 @@ pub struct CircuitElement {
     pub nodes: Vec<String>,
     pub params: HashMap<String, f64>,
     pub geometry: Option<Geometry>,
+    pub winding_description: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

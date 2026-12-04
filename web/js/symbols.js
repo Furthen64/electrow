@@ -1,4 +1,8 @@
-import { terminalPoints, transformerPosts } from "./circuit.js";
+import {
+  parseCustomWindingDescription,
+  terminalPoints,
+  transformerPosts,
+} from "./circuit.js";
 const COLORS = {
   wire: "#93a4bb",
   resistor: "#e7c56a",
@@ -22,6 +26,9 @@ const COLORS = {
   mosfet: "#b9a7ff",
   vactrol: "#f0a6c8",
   transformer: "#c3a6ff",
+  tapped_transformer: "#c3a6ff",
+  custom_transformer: "#c3a6ff",
+  transmission_line: "#83d6d1",
 };
 
 function endpoints(element) {
@@ -427,6 +434,49 @@ const symbols = {
 
     const ratio = formatValue(element.params.turns_ratio ?? 1);
     label(ctx, `1:${ratio}`, (first.x + second.x) / 2, (first.y + second.y) / 2 - 22, color);
+  },
+  tapped_transformer(ctx, element) {
+    const [primaryA, primaryB, secondaryA, tap, secondaryB] = terminalPoints(element);
+    const color = COLORS.tapped_transformer;
+    drawWinding(ctx, primaryA, primaryB, secondaryA, color);
+    drawWinding(ctx, secondaryA, tap, primaryA, color);
+    drawWinding(ctx, tap, secondaryB, primaryA, color);
+    line(ctx, (primaryA.x + primaryB.x) / 2 + 3, (primaryA.y + primaryB.y) / 2,
+      (secondaryA.x + tap.x) / 2 + 3, (secondaryA.y + tap.y) / 2, 2, color);
+    line(ctx, (primaryA.x + primaryB.x) / 2 - 3, (primaryA.y + primaryB.y) / 2,
+      (secondaryA.x + tap.x) / 2 - 3, (secondaryA.y + tap.y) / 2, 2, color);
+    label(ctx, `1:${formatValue(element.params.turns_ratio ?? 1)}`,
+      (primaryA.x + secondaryA.x) / 2, (primaryA.y + secondaryA.y) / 2 - 22, color);
+  },
+  custom_transformer(ctx, element) {
+    const parsed = parseCustomWindingDescription(element.winding_description || "1:1");
+    const posts = terminalPoints(element);
+    if (!parsed) return;
+    const color = COLORS.custom_transformer;
+    for (const winding of parsed.windings) {
+      const start = posts[winding.node_a];
+      const end = posts[winding.node_b];
+      if (start && end) drawWinding(ctx, start, end, { x: element.x2, y: element.y }, color);
+    }
+    label(ctx, element.winding_description || "1:1", (element.x + element.x2) / 2,
+      (element.y + element.y2) / 2 - 22, color);
+  },
+  transmission_line(ctx, element) {
+    const [port1A, port2A, port1B, port2B] = terminalPoints(element);
+    const color = COLORS.transmission_line;
+    line(ctx, port1A.x, port1A.y, port2A.x, port2A.y, 2, color);
+    line(ctx, port1B.x, port1B.y, port2B.x, port2B.y, 2, color);
+    const length = Math.hypot(port2A.x - port1A.x, port2A.y - port1A.y) || 1;
+    const ux = (port2A.x - port1A.x) / length;
+    const uy = (port2A.y - port1A.y) / length;
+    const middle = { x: (port1A.x + port2A.x) / 2, y: (port1A.y + port2A.y) / 2 };
+    for (const offset of [-6, 0, 6]) {
+      const x = middle.x + ux * offset;
+      const y = middle.y + uy * offset;
+      line(ctx, x - uy * 5, y + ux * 5, x + uy * 5, y - ux * 5, 1.5, color);
+    }
+    label(ctx, `${formatValue(element.params.delay_s ?? 0)}s`,
+      middle.x + (port1B.x - port1A.x) * 0.1, middle.y + (port1B.y - port1A.y) * 0.1, color);
   },
   bjt(ctx, element) {
     const [x1, y1, x2, y2] = endpoints(element);

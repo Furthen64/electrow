@@ -19,10 +19,10 @@ mod elements;
 mod export;
 mod parser;
 
-use crate::import_common::{assign_nodes, PendingRecord};
-use parser::{split_tokens, RawElement, MAX_ELEMENTS, MAX_LINE_LEN, MAX_TEXT_BYTES};
 pub use crate::circuit_doc::UnsupportedRecord;
+use crate::import_common::{assign_nodes, PendingRecord};
 pub use export::{export_falstad_text, FalstadExport, SkippedElement};
+use parser::{split_tokens, RawElement, MAX_ELEMENTS, MAX_LINE_LEN, MAX_TEXT_BYTES};
 
 use crate::circuit_doc::{CircuitDocument, CircuitOptions, DocDiagnostic};
 
@@ -45,7 +45,11 @@ pub fn parse_falstad_text(text: &str) -> Result<FalstadImport, DocDiagnostic> {
     if text.len() > MAX_TEXT_BYTES {
         return Err(DocDiagnostic::err(
             "document_too_large",
-            format!("text dump is {} bytes, limit is {}", text.len(), MAX_TEXT_BYTES),
+            format!(
+                "text dump is {} bytes, limit is {}",
+                text.len(),
+                MAX_TEXT_BYTES
+            ),
         ));
     }
 
@@ -97,7 +101,10 @@ pub fn parse_falstad_text(text: &str) -> Result<FalstadImport, DocDiagnostic> {
     if raw_elements.len() > MAX_ELEMENTS {
         return Err(DocDiagnostic::err(
             "too_many_elements",
-            format!("text dump has {} elements, limit is {MAX_ELEMENTS}", raw_elements.len()),
+            format!(
+                "text dump has {} elements, limit is {MAX_ELEMENTS}",
+                raw_elements.len()
+            ),
         ));
     }
 
@@ -162,9 +169,17 @@ w 112 368 240 368 0
         let import = parse_falstad_text(DIVIDER).unwrap();
         let doc = &import.document;
         assert_eq!(doc.elements.len(), 5); // v + w + r + r + w
-        let source = doc.elements.iter().find(|e| e.kind == "voltage_source").unwrap();
+        let source = doc
+            .elements
+            .iter()
+            .find(|e| e.kind == "voltage_source")
+            .unwrap();
         assert_eq!(source.params.get("voltage_v"), Some(&10.0));
-        let resistors: Vec<_> = doc.elements.iter().filter(|e| e.kind == "resistor").collect();
+        let resistors: Vec<_> = doc
+            .elements
+            .iter()
+            .filter(|e| e.kind == "resistor")
+            .collect();
         assert_eq!(resistors.len(), 2);
         assert_eq!(resistors[0].params.get("resistance_ohm"), Some(&10000.0));
         // The first resistor's first node must equal the first wire's second node (240,48).
@@ -172,6 +187,47 @@ w 112 368 240 368 0
         assert_eq!(resistors[0].nodes[0], first_wire.nodes[1]);
         // The first resistor's second node must equal the second resistor's first node.
         assert_eq!(resistors[0].nodes[1], resistors[1].nodes[0]);
+    }
+
+    #[test]
+    fn imports_tapped_custom_transformers_and_transmission_lines() {
+        let dump = concat!(
+            "$ 0 5.0E-6 10 63 10.0 62\n",
+            "169 0 0 100 0 0 0.01 2 0 0 0 0.999\n",
+            "406 0 0 100 0 2 0.02 0.98 1\\p1:1 3 0 0 0\n",
+            "171 0 0 100 0 0 0.001 75 32 0\n",
+        );
+        let import = parse_falstad_text(dump).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        assert_eq!(import.document.elements.len(), 3);
+
+        let tapped = &import.document.elements[0];
+        assert_eq!(tapped.kind, "tapped_transformer");
+        assert_eq!(tapped.nodes.len(), 5);
+        assert_eq!(tapped.params.get("turns_ratio"), Some(&2.0));
+
+        let custom = &import.document.elements[1];
+        assert_eq!(custom.kind, "custom_transformer");
+        assert_eq!(custom.nodes.len(), 5);
+        assert_eq!(custom.winding_description.as_deref(), Some("1+1:1"));
+        assert_eq!(custom.params.get("backward_euler"), Some(&1.0));
+
+        let line = &import.document.elements[2];
+        assert_eq!(line.kind, "transmission_line");
+        assert_eq!(line.nodes.len(), 4);
+        assert_eq!(line.params.get("delay_s"), Some(&1e-3));
+        assert_eq!(line.params.get("width"), Some(&32.0));
+    }
+
+    #[test]
+    fn transmission_line_import_warns_when_loss_is_ignored() {
+        let dump = "$ 0 5.0E-6 10 63 10.0 62\n171 0 0 100 0 0 0.001 75 32 5\n";
+        let import = parse_falstad_text(dump).unwrap();
+        assert!(import.unsupported.is_empty());
+        assert!(import
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("transmission-line losses are not imported")));
     }
 
     #[test]
@@ -188,7 +244,12 @@ w 112 368 240 368 0
                 .iter()
                 .find(|e| e.kind == "voltage_source")
                 .unwrap();
-            let wire = import.document.elements.iter().find(|e| e.kind == "wire").unwrap();
+            let wire = import
+                .document
+                .elements
+                .iter()
+                .find(|e| e.kind == "wire")
+                .unwrap();
             assert_eq!(source.nodes[0], "gnd");
             assert_eq!(wire.nodes[0], "gnd");
         }
@@ -232,14 +293,22 @@ w 112 368 240 368 0
         // Waveform 6 maps to the seeded noise source.
         let text = format!("{text}v 112 368 112 48 0 6 100 5.0 1.0 0.0\n");
         let import = parse_falstad_text(&text).unwrap();
-        let noise = import.document.elements.iter().find(|e| e.kind == "noise_source").unwrap();
+        let noise = import
+            .document
+            .elements
+            .iter()
+            .find(|e| e.kind == "noise_source")
+            .unwrap();
         assert_eq!(noise.params.get("amplitude_v"), Some(&5.0));
         assert_eq!(noise.params.get("bias_v"), Some(&1.0));
         assert_eq!(noise.params.get("noise_seed"), Some(&1.0));
 
         let text = format!("{text}v 112 368 112 48 0 7 100 5.0 1.0 0.0\n");
         let import = parse_falstad_text(&text).unwrap();
-        assert!(import.unsupported.iter().any(|record| record.reason.contains("waveform")));
+        assert!(import
+            .unsupported
+            .iter()
+            .any(|record| record.reason.contains("waveform")));
     }
 
     #[test]
@@ -284,8 +353,14 @@ T 100 100 100 200 12 0.01 2 0.05 -0.02 0.998
         assert_eq!(transformer.params.get("inductance_h"), Some(&0.01));
         assert_eq!(transformer.params.get("turns_ratio"), Some(&2.0));
         assert_eq!(transformer.params.get("coupling_coefficient"), Some(&0.998));
-        assert_eq!(transformer.params.get("initial_primary_current_a"), Some(&0.05));
-        assert_eq!(transformer.params.get("initial_secondary_current_a"), Some(&-0.02));
+        assert_eq!(
+            transformer.params.get("initial_primary_current_a"),
+            Some(&0.05)
+        );
+        assert_eq!(
+            transformer.params.get("initial_secondary_current_a"),
+            Some(&-0.02)
+        );
         assert_eq!(transformer.params.get("reverse_polarity"), Some(&1.0));
         assert_eq!(transformer.params.get("backward_euler"), Some(&0.0));
 
@@ -294,7 +369,10 @@ $ 1 5.0E-6 10 63 10.0 62
 T 100 100 100 200 0 0.01 2 0 0 1.5
 ";
         let import = parse_falstad_text(text).unwrap();
-        assert!(import.unsupported.iter().any(|record| record.reason.contains("coupling")));
+        assert!(import
+            .unsupported
+            .iter()
+            .any(|record| record.reason.contains("coupling")));
     }
 
     #[test]
@@ -338,7 +416,12 @@ $ 0 5.0E-6 10 0 5.0
 s 100 100 100 200 0 true true
 ";
         let import = parse_falstad_text(text).unwrap();
-        let element = import.document.elements.iter().find(|e| e.kind == "switch").unwrap();
+        let element = import
+            .document
+            .elements
+            .iter()
+            .find(|e| e.kind == "switch")
+            .unwrap();
         assert_eq!(element.params.get("closed"), Some(&0.0));
     }
 
@@ -351,12 +434,22 @@ w 100 100 100 60 0
 ";
         let import = parse_falstad_text(text).unwrap();
         assert_eq!(import.document.elements.len(), 2);
-        let bjt = import.document.elements.iter().find(|e| e.kind == "bjt").unwrap();
+        let bjt = import
+            .document
+            .elements
+            .iter()
+            .find(|e| e.kind == "bjt")
+            .unwrap();
         assert_eq!(bjt.params.get("beta"), Some(&100.0));
         assert_eq!(bjt.params.get("pnp"), Some(&0.0));
         assert_eq!(bjt.nodes.len(), 3);
         // Wire's first endpoint equals the BJT base post; it must merge.
-        let wire = import.document.elements.iter().find(|e| e.kind == "wire").unwrap();
+        let wire = import
+            .document
+            .elements
+            .iter()
+            .find(|e| e.kind == "wire")
+            .unwrap();
         assert_eq!(wire.nodes[0], bjt.nodes[0]);
     }
 
@@ -381,8 +474,18 @@ t 100 100 100 200 0 1 0.5 0.5 100 default
 w 116 200 200 200 0
 ";
         let import = parse_falstad_text(text).unwrap();
-        let bjt = import.document.elements.iter().find(|e| e.kind == "bjt").unwrap();
-        let wire = import.document.elements.iter().find(|e| e.kind == "wire").unwrap();
+        let bjt = import
+            .document
+            .elements
+            .iter()
+            .find(|e| e.kind == "bjt")
+            .unwrap();
+        let wire = import
+            .document
+            .elements
+            .iter()
+            .find(|e| e.kind == "wire")
+            .unwrap();
         assert_eq!(wire.nodes[0], bjt.nodes[1]);
     }
 
@@ -420,7 +523,12 @@ g 100 200 100 200 0
 f 100 100 100 200 96 1.5 0.02
 ";
         let import = parse_falstad_text(text).unwrap();
-        let mosfet = import.document.elements.iter().find(|e| e.kind == "mosfet_body").unwrap();
+        let mosfet = import
+            .document
+            .elements
+            .iter()
+            .find(|e| e.kind == "mosfet_body")
+            .unwrap();
         assert_eq!(mosfet.nodes.len(), 4);
         assert_eq!(mosfet.nodes[3], "gnd");
         assert_eq!(mosfet.params.get("body_diode"), Some(&1.0));
@@ -491,7 +599,10 @@ l 100 100 100 200 0 1.0e-3 0.0 0.0 0.0
 ";
         let import = parse_falstad_text(text).unwrap();
         assert_eq!(import.document.elements.len(), 1);
-        assert_eq!(import.document.elements[0].params.get("inductance_h"), Some(&0.001));
+        assert_eq!(
+            import.document.elements[0].params.get("inductance_h"),
+            Some(&0.001)
+        );
         assert!(!import.warnings.is_empty());
     }
 

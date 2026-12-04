@@ -1,9 +1,7 @@
 //! JSON value → typed document (unvalidated; callers validate).
 
-use super::types::{
-    CircuitDocument, CircuitElement, CircuitOptions, Geometry, MAX_DOCUMENT_BYTES,
-};
 use super::types::DocDiagnostic;
+use super::types::{CircuitDocument, CircuitElement, CircuitOptions, Geometry, MAX_DOCUMENT_BYTES};
 use crate::json;
 use std::collections::HashMap;
 
@@ -11,7 +9,11 @@ pub fn parse_document(text: &str) -> Result<CircuitDocument, Vec<DocDiagnostic>>
     if text.len() > MAX_DOCUMENT_BYTES {
         return Err(vec![DocDiagnostic::err(
             "document_too_large",
-            format!("document is {} bytes, limit is {}", text.len(), MAX_DOCUMENT_BYTES),
+            format!(
+                "document is {} bytes, limit is {}",
+                text.len(),
+                MAX_DOCUMENT_BYTES
+            ),
         )]);
     }
     let value = match json::parse(text) {
@@ -120,10 +122,7 @@ fn parse_element_value(value: &json::Value) -> Option<CircuitElement> {
             y1: y1 as i64,
             x2: x2 as i64,
             y2: y2 as i64,
-            flags: g
-                .get("flags")
-                .and_then(json::Value::as_u64)
-                .unwrap_or(0) as u32,
+            flags: g.get("flags").and_then(json::Value::as_u64).unwrap_or(0) as u32,
         })
     });
     Some(CircuitElement {
@@ -132,5 +131,9 @@ fn parse_element_value(value: &json::Value) -> Option<CircuitElement> {
         nodes,
         params,
         geometry,
+        winding_description: value
+            .get("winding_description")
+            .and_then(json::Value::as_str)
+            .map(str::to_string),
     })
 }

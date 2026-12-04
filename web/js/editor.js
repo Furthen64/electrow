@@ -20,6 +20,9 @@ export const PALETTE = [
   { label: "Vactrol", kind: "vactrol", defaults: {} },
   { label: "Coupled inductors", kind: "transformer", defaults: { turns_ratio: 1, coupling_coefficient: 0.9 } },
   { label: "Transformer", kind: "transformer", defaults: { turns_ratio: 2, coupling_coefficient: 0.999 } },
+  { label: "Tapped transformer", kind: "tapped_transformer", defaults: {} },
+  { label: "Custom transformer", kind: "custom_transformer", defaults: {} },
+  { label: "Transmission line", kind: "transmission_line", defaults: {} },
   { label: "Resistor", kind: "resistor", defaults: {} },
   { label: "Voltage source", kind: "voltage_source", defaults: {} },
   { label: "Voltage rail", kind: "voltage_rail", defaults: {} },
@@ -627,6 +630,7 @@ export class Editor {
         y2,
         nodes: [...element.nodes],
         params: { ...(element.params || {}) },
+        ...(element.winding_description ? { winding_description: element.winding_description } : {}),
       };
     });
     await this.loadFromDocument(elements);
@@ -649,6 +653,7 @@ export class Editor {
         y2: geometry ? geometry.y2 : fallback.y2,
         nodes: [...element.nodes],
         params: { ...(element.params || {}) },
+        ...(element.winding_description ? { winding_description: element.winding_description } : {}),
       };
     });
     await this.loadFromDocument(elements);
@@ -743,6 +748,34 @@ export class Editor {
     if (fields) {
       const previousValues = new Map(Object.entries(element.params));
       fields.replaceChildren();
+      if (element.kind === "custom_transformer") {
+        const row = document.createElement("label");
+        row.className = "prop-row";
+        const label = document.createElement("span");
+        label.textContent = "Windings";
+        const input = document.createElement("input");
+        input.type = "text";
+        input.className = "prop-input";
+        input.value = element.winding_description || "1:1";
+        input.dataset.key = "winding_description";
+        input.placeholder = "1+1:1";
+        const unit = document.createElement("span");
+        unit.className = "prop-unit";
+        unit.textContent = "ratio";
+        const error = document.createElement("small");
+        error.className = "prop-error";
+        error.dataset.key = "winding_description";
+        row.append(label, input, unit, error);
+        fields.append(row);
+        const apply = () => this.applyWindingDescription(element, input, error);
+        input.addEventListener("change", apply);
+        input.addEventListener("keydown", (event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            apply();
+          }
+        });
+      }
       for (const param of registry?.params || []) {
         const row = document.createElement("label");
         row.className = "prop-row";
@@ -832,6 +865,7 @@ export class Editor {
       this.status("Another edit is in progress");
       return;
     }
+
     const elementNow = this.document.find(element.id);
     if (!elementNow) return;
     const raw = input.value.trim();
@@ -874,6 +908,41 @@ export class Editor {
         }
         error.textContent = `rejected: ${result.error?.message || "unknown"}`;
         input.value = formatEngineering(before);
+        this.refreshPropertiesPanel();
+      } else {
+        this.status("Stale session refreshed from engine");
+      }
+      return;
+    }
+    this.refreshPropertiesPanel();
+  }
+
+  async applyWindingDescription(element, input, error) {
+    if (this.busy) {
+      this.status("Another edit is in progress");
+      return;
+    }
+    const description = input.value.trim();
+    const current = this.document.find(element.id);
+    if (current?.winding_description === description) {
+      error.textContent = "";
+      input.classList.remove("invalid");
+      return;
+    }
+    const token = this.document.setWindingDescription(element.id, description);
+    if (!token) {
+      error.textContent = "invalid winding description";
+      input.classList.add("invalid");
+      return;
+    }
+    error.textContent = "";
+    input.classList.remove("invalid");
+    const result = await this.sync();
+    if (result && !result.ok) {
+      const code = result.error?.code;
+      if (code !== "stale_revision" && code !== "session_lost") {
+        this.document.revertCommit(token);
+        error.textContent = `rejected: ${result.error?.message || "unknown"}`;
         this.refreshPropertiesPanel();
       } else {
         this.status("Stale session refreshed from engine");

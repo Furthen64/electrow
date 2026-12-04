@@ -1,11 +1,11 @@
 pub mod circuit_doc;
 pub mod falstad;
-pub mod xml_import;
 pub mod import_common;
 pub mod json;
 pub mod models;
 pub mod share_links;
 pub mod solver;
+pub mod xml_import;
 
 use json::Value;
 use solver::{Circuit, Operation};
@@ -121,13 +121,19 @@ impl Engine {
         }
     }
 
-    fn sample_values(circuit: &Circuit, subscriptions: &[Subscription]) -> Vec<(String, Option<f64>)> {
+    fn sample_values(
+        circuit: &Circuit,
+        subscriptions: &[Subscription],
+    ) -> Vec<(String, Option<f64>)> {
         subscriptions
             .iter()
             .flat_map(|subscription| subscription.signals.iter())
             .map(|signal| {
                 let value = match signal.quantity.as_str() {
-                    "node_voltage" => signal.node_id.as_deref().and_then(|node| circuit.node_voltage(node)),
+                    "node_voltage" => signal
+                        .node_id
+                        .as_deref()
+                        .and_then(|node| circuit.node_voltage(node)),
                     "differential_voltage" => match (
                         signal.node_id.as_deref(),
                         signal.reference_node_id.as_deref(),
@@ -205,8 +211,12 @@ impl Engine {
             return fail(&id, "bad_request", "args must be an object");
         }
 
-        if cmd != "hello" && cmd != "create" && cmd != "shutdown" && cmd != "model_list"
-            && cmd != "decode_link" && self.circuit_id.is_empty()
+        if cmd != "hello"
+            && cmd != "create"
+            && cmd != "shutdown"
+            && cmd != "model_list"
+            && cmd != "decode_link"
+            && self.circuit_id.is_empty()
         {
             return fail(&id, "bad_request", "no active circuit; call create first");
         }
@@ -237,6 +247,7 @@ impl Engine {
             "decode_link" => self.decode_link(&id, args),
             "topology_edit" => self.topology_edit(&id, args),
             "parameter_edit" => self.parameter_edit(&id, args),
+            "winding_description_edit" => self.winding_description_edit(&id, args),
             "model_list" => ok(&id, models::metadata_json()),
             "reset" => self.reset(&id, args),
             "dc" => self.dc(&id, args),
@@ -288,7 +299,9 @@ impl Engine {
                 solver::Diagnostic::FloatingNode { node_id } => {
                     reasons.push(format!("floating node {node_id}"))
                 }
-                solver::Diagnostic::NoSource => reasons.push("no voltage or current source".to_string()),
+                solver::Diagnostic::NoSource => {
+                    reasons.push("no voltage or current source".to_string())
+                }
                 solver::Diagnostic::OpenPath { element_id } => {
                     reasons.push(format!("{element_id} is not in a closed path"))
                 }
@@ -321,7 +334,10 @@ impl Engine {
                     "stale_revision",
                     format!("expected revision {}, got {}", self.revision, revision),
                 )),
-                None => Err(("bad_request", "base_revision must be an integer".to_string())),
+                None => Err((
+                    "bad_request",
+                    "base_revision must be an integer".to_string(),
+                )),
             },
         }
     }
@@ -355,7 +371,14 @@ impl Engine {
         &self,
         format: &str,
         dump: &str,
-    ) -> Result<(circuit_doc::CircuitDocument, Vec<falstad::UnsupportedRecord>, Vec<String>), (&'static str, String)> {
+    ) -> Result<
+        (
+            circuit_doc::CircuitDocument,
+            Vec<falstad::UnsupportedRecord>,
+            Vec<String>,
+        ),
+        (&'static str, String),
+    > {
         match format {
             "electrow-json" => match self.parse_document(dump) {
                 Ok(document) => Ok((document, Vec::new(), Vec::new())),
@@ -377,7 +400,10 @@ impl Engine {
                 Ok(import) => Ok((import.document, import.unsupported, import.warnings)),
                 Err(diagnostic) => Err((diagnostic.code, diagnostic.message)),
             },
-            _ => Err(("bad_request", "format must be 'electrow-json', 'falstad-text', 'text' or 'xml'".to_string())),
+            _ => Err((
+                "bad_request",
+                "format must be 'electrow-json', 'falstad-text', 'text' or 'xml'".to_string(),
+            )),
         }
     }
 
@@ -390,8 +416,16 @@ impl Engine {
             None => return fail(id, "bad_request", "dump must be a string"),
         };
         let format = args.get("format").and_then(Value::as_str).unwrap_or("");
-        if format != "electrow-json" && format != "falstad-text" && format != "text" && format != "xml" {
-            return fail(id, "bad_request", "format must be 'electrow-json', 'falstad-text', 'text' or 'xml'");
+        if format != "electrow-json"
+            && format != "falstad-text"
+            && format != "text"
+            && format != "xml"
+        {
+            return fail(
+                id,
+                "bad_request",
+                "format must be 'electrow-json', 'falstad-text', 'text' or 'xml'",
+            );
         }
 
         let (mut document, unsupported, warnings) = match self.parse_import(format, &dump) {
@@ -418,6 +452,17 @@ impl Engine {
         if let Err(diagnostic) = self.circuit.apply_operations(operations) {
             return fail(id, "bad_document", format!("{diagnostic:?}"));
         }
+        for element in &document.elements {
+            if let Some(description) = &element.winding_description {
+                if let Err(diagnostic) = self.circuit.set_winding_description(
+                    &element.id,
+                    description.clone(),
+                    element.nodes.clone(),
+                ) {
+                    return fail(id, "bad_document", format!("{diagnostic:?}"));
+                }
+            }
+        }
         for (element_id, params) in &param_edits {
             for (key, value) in params {
                 if let Err(diagnostic) = self.circuit.set_parameter(element_id, key, *value) {
@@ -436,7 +481,10 @@ impl Engine {
             .elements
             .iter()
             .filter_map(|element| {
-                element.geometry.clone().map(|geometry| (element.id.clone(), geometry))
+                element
+                    .geometry
+                    .clone()
+                    .map(|geometry| (element.id.clone(), geometry))
             })
             .collect();
         self.circuit_id = document.circuit_id.clone();
@@ -536,12 +584,20 @@ impl Engine {
         let max = args.get("max_dt_s").and_then(Value::as_f64);
         let adaptive = args.get("adaptive").and_then(Value::as_bool);
         if min.is_none() && max.is_none() && adaptive.is_none() {
-            return fail(id, "bad_request", "at least one of min_dt_s, max_dt_s or adaptive is required");
+            return fail(
+                id,
+                "bad_request",
+                "at least one of min_dt_s, max_dt_s or adaptive is required",
+            );
         }
         let new_min = min.unwrap_or(self.circuit.settings.min_dt_s);
         let new_max = max.unwrap_or(self.circuit.settings.max_dt_s);
         if !new_min.is_finite() || new_min < MIN_DT_S {
-            return fail(id, "bad_request", "min_dt_s must be a finite number >= 1e-12");
+            return fail(
+                id,
+                "bad_request",
+                "min_dt_s must be a finite number >= 1e-12",
+            );
         }
         if !new_max.is_finite() || new_max > MAX_DT_S {
             return fail(id, "bad_request", "max_dt_s must be a finite number <= 1.0");
@@ -633,37 +689,34 @@ impl Engine {
                 kind: element.kind.clone(),
                 nodes: element.nodes.clone(),
                 params: element.params.clone(),
-                geometry: self
-                    .layout
-                    .get(&element.id)
-                    .cloned()
-                    .or_else(|| {
-                        self.loaded_document.as_ref().and_then(|doc| {
-                            doc.elements
-                                .iter()
-                                .find(|candidate| candidate.id == element.id)
-                                .and_then(|candidate| candidate.geometry.clone())
-                        })
-                    }),
+                winding_description: element.winding_description.clone(),
+                geometry: self.layout.get(&element.id).cloned().or_else(|| {
+                    self.loaded_document.as_ref().and_then(|doc| {
+                        doc.elements
+                            .iter()
+                            .find(|candidate| candidate.id == element.id)
+                            .and_then(|candidate| candidate.geometry.clone())
+                    })
+                }),
             })
             .collect();
         document
     }
 
-fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
-    let number = |key: &str| value.get(key).and_then(Value::as_f64);
-    let (x1, y1, x2, y2) = match (number("x1"), number("y1"), number("x2"), number("y2")) {
-        (Some(x1), Some(y1), Some(x2), Some(y2)) => (x1, y1, x2, y2),
-        _ => return None,
-    };
-    Some(circuit_doc::Geometry {
-        x1: x1.round() as i64,
-        y1: y1.round() as i64,
-        x2: x2.round() as i64,
-        y2: y2.round() as i64,
-        flags: 0,
-    })
-}
+    fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
+        let number = |key: &str| value.get(key).and_then(Value::as_f64);
+        let (x1, y1, x2, y2) = match (number("x1"), number("y1"), number("x2"), number("y2")) {
+            (Some(x1), Some(y1), Some(x2), Some(y2)) => (x1, y1, x2, y2),
+            _ => return None,
+        };
+        Some(circuit_doc::Geometry {
+            x1: x1.round() as i64,
+            y1: y1.round() as i64,
+            x2: x2.round() as i64,
+            y2: y2.round() as i64,
+            flags: 0,
+        })
+    }
 
     fn export_circuit(&self, id: &str, _args: &Value) -> Value {
         let value = circuit_doc::document_to_json(&self.export_document());
@@ -682,15 +735,23 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
         let skipped: Vec<_> = export
             .skipped
             .iter()
-            .map(|entry| obj(&[("element_id", text(entry.id.clone())), ("reason", text(entry.reason.clone()))]))
+            .map(|entry| {
+                obj(&[
+                    ("element_id", text(entry.id.clone())),
+                    ("reason", text(entry.reason.clone())),
+                ])
+            })
             .collect();
         let warnings: Vec<_> = export.warnings.iter().map(|w| text(w.clone())).collect();
-        ok(id, obj(&[
-            ("type", text("text")),
-            ("text", text(export.text)),
-            ("skipped", Value::Array(skipped)),
-            ("warnings", Value::Array(warnings)),
-        ]))
+        ok(
+            id,
+            obj(&[
+                ("type", text("text")),
+                ("text", text(export.text)),
+                ("skipped", Value::Array(skipped)),
+                ("warnings", Value::Array(warnings)),
+            ]),
+        )
     }
 
     fn skipped_json(skipped: &[falstad::SkippedElement]) -> Value {
@@ -708,7 +769,10 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
     }
 
     fn encode_link(&self, id: &str, args: &Value) -> Value {
-        let kind = args.get("kind").and_then(Value::as_str).unwrap_or("electrow");
+        let kind = args
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("electrow");
         if kind != "electrow" {
             return fail(id, "bad_request", "kind must be 'electrow'");
         }
@@ -728,16 +792,22 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
             Ok(payload) => payload,
             Err(error) => return share_links::link_error(id, &error),
         };
-        ok(id, obj(&[
-            ("type", text("electrow_link")),
-            ("kind", text(kind)),
-            ("format", text("text")),
-            ("payload", text(payload)),
-            ("element_count", num(element_count as f64)),
-            ("text_length", num(export.text.len() as f64)),
-            ("skipped", Self::skipped_json(&export.skipped)),
-            ("warnings", Value::Array(export.warnings.iter().map(|w| text(w.clone())).collect())),
-        ]))
+        ok(
+            id,
+            obj(&[
+                ("type", text("electrow_link")),
+                ("kind", text(kind)),
+                ("format", text("text")),
+                ("payload", text(payload)),
+                ("element_count", num(element_count as f64)),
+                ("text_length", num(export.text.len() as f64)),
+                ("skipped", Self::skipped_json(&export.skipped)),
+                (
+                    "warnings",
+                    Value::Array(export.warnings.iter().map(|w| text(w.clone())).collect()),
+                ),
+            ]),
+        )
     }
 
     fn decode_link(&self, id: &str, args: &Value) -> Value {
@@ -758,20 +828,29 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
             Ok(decoded) => decoded,
             Err(error) => return share_links::link_error(id, &error),
         };
-        let mut warnings = vec![format!("Decoded {kind} shareable link ({} bytes).", decoded.len())];
+        let mut warnings = vec![format!(
+            "Decoded {kind} shareable link ({} bytes).",
+            decoded.len()
+        )];
         if kind == "ctz" {
             warnings.push(
                 "CircuitJS ?ctz= link decoded with the bounded LZ-string compatibility decoder; check the import report for unsupported records."
                     .to_string(),
             );
         }
-        ok(id, obj(&[
-            ("type", text("circuit_link")),
-            ("kind", text(kind)),
-            ("format", text("text")),
-            ("text", text(decoded)),
-            ("warnings", Value::Array(warnings.into_iter().map(text).collect())),
-        ]))
+        ok(
+            id,
+            obj(&[
+                ("type", text("circuit_link")),
+                ("kind", text(kind)),
+                ("format", text("text")),
+                ("text", text(decoded)),
+                (
+                    "warnings",
+                    Value::Array(warnings.into_iter().map(text).collect()),
+                ),
+            ]),
+        )
     }
 
     fn topology_edit(&mut self, id: &str, args: &Value) -> Value {
@@ -795,12 +874,22 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
             if let Some(geometry) = op.get("geometry") {
                 let geometry = match Self::parse_geometry(geometry) {
                     Some(geometry) => geometry,
-                    None => return fail(id, "bad_request", "geometry must be an object with x1, y1, x2, y2"),
+                    None => {
+                        return fail(
+                            id,
+                            "bad_request",
+                            "geometry must be an object with x1, y1, x2, y2",
+                        )
+                    }
                 };
                 if matches!(name, "add" | "connect") {
                     geometry_updates.push((element_id.to_string(), geometry));
                 } else {
-                    return fail(id, "bad_request", "geometry is only valid on add and connect ops");
+                    return fail(
+                        id,
+                        "bad_request",
+                        "geometry is only valid on add and connect ops",
+                    );
                 }
             }
             if name == "remove" {
@@ -881,14 +970,14 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
             };
             if let Some(spec) = models::param_spec(&element.kind, key) {
                 if let Some(reason) = models::check_param_value(spec, number) {
-                    return fail(
-                        id,
-                        "bad_request",
-                        format!("parameter {key}: {reason}"),
-                    );
+                    return fail(id, "bad_request", format!("parameter {key}: {reason}"));
                 }
             } else {
-                return fail(id, "bad_request", format!("unknown parameter {key} for kind {}", element.kind));
+                return fail(
+                    id,
+                    "bad_request",
+                    format!("unknown parameter {key} for kind {}", element.kind),
+                );
             }
             validated.push((key.clone(), number));
         }
@@ -903,14 +992,62 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
         ok(id, self.ack(id))
     }
 
+    fn winding_description_edit(&mut self, id: &str, args: &Value) -> Value {
+        if let Err((code, message)) = self.check_base(args, true) {
+            return fail(id, code, message);
+        }
+        let element_id = args.get("element_id").and_then(Value::as_str).unwrap_or("");
+        let description = match args.get("winding_description").and_then(Value::as_str) {
+            Some(description) => description.to_string(),
+            None => return fail(id, "bad_request", "winding_description must be a string"),
+        };
+        let nodes: Vec<String> = match args.get("nodes").and_then(Value::as_array) {
+            Some(nodes) => match nodes.iter().map(Value::as_str).collect::<Option<Vec<_>>>() {
+                Some(nodes) if nodes.iter().all(|node| !node.is_empty()) => {
+                    nodes.into_iter().map(str::to_string).collect()
+                }
+                _ => return fail(id, "bad_request", "nodes must contain non-empty strings"),
+            },
+            None => return fail(id, "bad_request", "nodes must be an array"),
+        };
+        if let Err(diagnostic) =
+            self.circuit
+                .set_winding_description(element_id, description.clone(), nodes.clone())
+        {
+            return fail(id, "bad_request", format!("{diagnostic:?}"));
+        }
+        if let Some(document) = self.loaded_document.as_mut() {
+            if let Some(element) = document.elements.iter_mut().find(|e| e.id == element_id) {
+                element.winding_description = Some(description);
+                element.nodes = nodes;
+            }
+        }
+        if !self.circuit.closed_loop() {
+            self.running = false;
+        }
+        self.refresh_status();
+        self.revision += 1;
+        self.invalidate_acquisition();
+        self.bump_sequence();
+        ok(id, self.ack(id))
+    }
+
     fn import_preview(&self, id: &str, args: &Value) -> Value {
         let dump = match args.get("dump").and_then(Value::as_str) {
             Some(dump) => dump.to_string(),
             None => return fail(id, "bad_request", "dump must be a string"),
         };
         let format = args.get("format").and_then(Value::as_str).unwrap_or("");
-        if format != "electrow-json" && format != "falstad-text" && format != "text" && format != "xml" {
-            return fail(id, "bad_request", "format must be 'electrow-json', 'falstad-text', 'text' or 'xml'");
+        if format != "electrow-json"
+            && format != "falstad-text"
+            && format != "text"
+            && format != "xml"
+        {
+            return fail(
+                id,
+                "bad_request",
+                "format must be 'electrow-json', 'falstad-text', 'text' or 'xml'",
+            );
         }
         let (document, unsupported, warnings) = match self.parse_import(format, &dump) {
             Ok(parsed) => parsed,
@@ -930,9 +1067,24 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
         let mut result: Vec<(String, Value)> = vec![
             ("type".to_string(), text("import_preview")),
             ("format".to_string(), text(format)),
-            ("element_count".to_string(), Value::Number(document.elements.len() as f64)),
-            ("element_count_with_geometry".to_string(), Value::Number(document.elements.iter().filter(|e| e.geometry.is_some()).count() as f64)),
-            ("unsupported_count".to_string(), Value::Number(unsupported.len() as f64)),
+            (
+                "element_count".to_string(),
+                Value::Number(document.elements.len() as f64),
+            ),
+            (
+                "element_count_with_geometry".to_string(),
+                Value::Number(
+                    document
+                        .elements
+                        .iter()
+                        .filter(|e| e.geometry.is_some())
+                        .count() as f64,
+                ),
+            ),
+            (
+                "unsupported_count".to_string(),
+                Value::Number(unsupported.len() as f64),
+            ),
             ("unsupported".to_string(), Value::Array(records)),
         ];
         if !warnings_json.is_empty() {
@@ -995,7 +1147,10 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
         let mut captured = Vec::new();
         let outcome = self.circuit.step_with_samples(dt, steps, |circuit| {
             if !subscriptions.is_empty() {
-                captured.push((circuit.time_s(), Self::sample_values(circuit, &subscriptions)));
+                captured.push((
+                    circuit.time_s(),
+                    Self::sample_values(circuit, &subscriptions),
+                ));
             }
         });
         for (time_s, values) in captured {
@@ -1018,7 +1173,10 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
         let mut parsed = Vec::new();
         for signal in signals {
             let signal_id = signal.get("id").and_then(Value::as_str).unwrap_or("");
-            let element_id = signal.get("element_id").and_then(Value::as_str).unwrap_or("");
+            let element_id = signal
+                .get("element_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let quantity = signal.get("quantity").and_then(Value::as_str).unwrap_or("");
             let unit = signal.get("unit").and_then(Value::as_str).unwrap_or("");
             let node_id = signal
@@ -1062,7 +1220,11 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
             .map(|subscription| subscription.signals.len())
             .sum();
         if retained_signal_count + parsed.len() > MAX_SUBSCRIBED_SIGNALS {
-            return fail(id, "bad_request", "subscriptions may contain at most 64 signals total");
+            return fail(
+                id,
+                "bad_request",
+                "subscriptions may contain at most 64 signals total",
+            );
         }
         self.subscriptions.retain(|s| s.stream_id != stream_id);
         self.subscriptions.push(Subscription {
@@ -1104,7 +1266,9 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
         let limit = match args.get("limit") {
             None => MAX_ACQUISITION_BATCH,
             Some(value) => match value.as_u64() {
-                Some(limit) if (1..=MAX_ACQUISITION_BATCH as u64).contains(&limit) => limit as usize,
+                Some(limit) if (1..=MAX_ACQUISITION_BATCH as u64).contains(&limit) => {
+                    limit as usize
+                }
                 _ => return fail(id, "bad_request", "limit must be in [1, 128]"),
             },
         };
@@ -1135,7 +1299,10 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
                             .values
                             .iter()
                             .map(|(signal_id, value)| {
-                                (signal_id.clone(), value.map(Value::Number).unwrap_or(Value::Null))
+                                (
+                                    signal_id.clone(),
+                                    value.map(Value::Number).unwrap_or(Value::Null),
+                                )
                             })
                             .collect(),
                     );
@@ -1148,7 +1315,10 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
                 })
                 .collect(),
         );
-        let next_cursor = selected.last().map(|sample| sample.cursor).unwrap_or(cursor);
+        let next_cursor = selected
+            .last()
+            .map(|sample| sample.cursor)
+            .unwrap_or(cursor);
         ok(
             id,
             obj(&[
@@ -1201,7 +1371,10 @@ fn parse_geometry(value: &Value) -> Option<circuit_doc::Geometry> {
                         Some(value) => (value, true),
                         None => (0.0, false),
                     },
-                    _ => match self.circuit.measurement(&signal.element_id, &signal.quantity) {
+                    _ => match self
+                        .circuit
+                        .measurement(&signal.element_id, &signal.quantity)
+                    {
                         Some(value) => (value, true),
                         None => (0.0, false),
                     },
@@ -1380,12 +1553,18 @@ mod tests {
         engine.handle(&request(
             "c4",
             "topology_edit",
-            &[("base_revision", num(3.0)), ("ops", Value::Array(vec![obj(&[
-                ("op", text("add")),
-                ("element_id", text("d1")),
-                ("kind", text("diode")),
-                ("node_ids", Value::Array(vec![text("n2"), text("gnd")])),
-            ])]))],
+            &[
+                ("base_revision", num(3.0)),
+                (
+                    "ops",
+                    Value::Array(vec![obj(&[
+                        ("op", text("add")),
+                        ("element_id", text("d1")),
+                        ("kind", text("diode")),
+                        ("node_ids", Value::Array(vec![text("n2"), text("gnd")])),
+                    ])]),
+                ),
+            ],
         ));
         engine.circuit.settings.max_iterations = 1;
         engine.handle(&request(
@@ -1437,7 +1616,10 @@ mod tests {
         engine.handle(&request(
             "c7",
             "topology_edit",
-            &[("base_revision", num(engine.revision() as f64)), ("ops", break_op)],
+            &[
+                ("base_revision", num(engine.revision() as f64)),
+                ("ops", break_op),
+            ],
         ));
         let snapshot = engine
             .handle(&request("c8", "snapshot", &[]))
@@ -1456,12 +1638,19 @@ mod tests {
 
         let run = engine.handle(&request("c9", "run", &[]));
         assert!(!is_ok(&run));
-        assert_eq!(run.get("error").and_then(|e| e.get("code")), Some(&text("open_loop")));
-        let step = engine.handle(&request("c10", "step", &[
-            ("dt_s", num(5e-6)),
-            ("steps", num(1.0)),
-        ]));
-        assert_eq!(step.get("error").and_then(|e| e.get("code")), Some(&text("open_loop")));
+        assert_eq!(
+            run.get("error").and_then(|e| e.get("code")),
+            Some(&text("open_loop"))
+        );
+        let step = engine.handle(&request(
+            "c10",
+            "step",
+            &[("dt_s", num(5e-6)), ("steps", num(1.0))],
+        ));
+        assert_eq!(
+            step.get("error").and_then(|e| e.get("code")),
+            Some(&text("open_loop"))
+        );
 
         let repair_op = Value::Array(vec![obj(&[
             ("op", text("connect")),
@@ -1471,7 +1660,10 @@ mod tests {
         engine.handle(&request(
             "c11",
             "topology_edit",
-            &[("base_revision", num(engine.revision() as f64)), ("ops", repair_op)],
+            &[
+                ("base_revision", num(engine.revision() as f64)),
+                ("ops", repair_op),
+            ],
         ));
         let snapshot = engine
             .handle(&request("c12", "snapshot", &[]))
@@ -1518,7 +1710,10 @@ mod tests {
             .unwrap()
             .clone();
         assert_eq!(snapshot.get("revision"), Some(&num(2.0)));
-        let measurements = snapshot.get("measurements").and_then(Value::as_array).unwrap();
+        let measurements = snapshot
+            .get("measurements")
+            .and_then(Value::as_array)
+            .unwrap();
         assert_eq!(measurements.len(), 1);
         assert_eq!(measurements[0].get("id"), Some(&text("vout")));
     }
@@ -1653,7 +1848,10 @@ mod tests {
             .get("result")
             .unwrap()
             .clone();
-        let measurements = snapshot.get("measurements").and_then(Value::as_array).unwrap();
+        let measurements = snapshot
+            .get("measurements")
+            .and_then(Value::as_array)
+            .unwrap();
         assert_eq!(measurements.len(), 5);
         let find = |id: &str| {
             measurements
@@ -1682,66 +1880,212 @@ mod tests {
         let mut engine = Engine::new();
         engine.handle(&request("a1", "create", &[]));
         let ops = Value::Array(vec![
-            obj(&[("op", text("add")), ("element_id", text("g")), ("kind", text("ground")), ("node_ids", Value::Array(vec![text("gnd")]))]),
-            obj(&[("op", text("add")), ("element_id", text("v")), ("kind", text("voltage_source")), ("node_ids", Value::Array(vec![text("gnd"), text("n1")]))]),
-            obj(&[("op", text("add")), ("element_id", text("r")), ("kind", text("resistor")), ("node_ids", Value::Array(vec![text("n1"), text("gnd")]))]),
+            obj(&[
+                ("op", text("add")),
+                ("element_id", text("g")),
+                ("kind", text("ground")),
+                ("node_ids", Value::Array(vec![text("gnd")])),
+            ]),
+            obj(&[
+                ("op", text("add")),
+                ("element_id", text("v")),
+                ("kind", text("voltage_source")),
+                ("node_ids", Value::Array(vec![text("gnd"), text("n1")])),
+            ]),
+            obj(&[
+                ("op", text("add")),
+                ("element_id", text("r")),
+                ("kind", text("resistor")),
+                ("node_ids", Value::Array(vec![text("n1"), text("gnd")])),
+            ]),
         ]);
-        engine.handle(&request("a2", "topology_edit", &[("base_revision", num(1.0)), ("ops", ops)]));
-        engine.handle(&request("a3", "parameter_edit", &[("base_revision", num(2.0)), ("element_id", text("v")), ("params", obj(&[("voltage_v", num(5.0))]))]));
-        engine.handle(&request("a4", "parameter_edit", &[("base_revision", num(3.0)), ("element_id", text("r")), ("params", obj(&[("resistance_ohm", num(1000.0))]))]));
-        engine.handle(&request("a5", "subscribe", &[
-            ("stream_id", text("scope")),
-            ("signals", Value::Array(vec![
-                obj(&[("id", text("v:r")), ("element_id", text("r")), ("quantity", text("voltage")), ("unit", text("V"))]),
-                obj(&[("id", text("missing")), ("element_id", text("")), ("quantity", text("node_voltage")), ("unit", text("V")), ("node_id", text("absent"))]),
-            ])),
-        ]));
-        engine.handle(&request("a6", "step", &[("dt_s", num(1e-6)), ("steps", num(3.0))]));
+        engine.handle(&request(
+            "a2",
+            "topology_edit",
+            &[("base_revision", num(1.0)), ("ops", ops)],
+        ));
+        engine.handle(&request(
+            "a3",
+            "parameter_edit",
+            &[
+                ("base_revision", num(2.0)),
+                ("element_id", text("v")),
+                ("params", obj(&[("voltage_v", num(5.0))])),
+            ],
+        ));
+        engine.handle(&request(
+            "a4",
+            "parameter_edit",
+            &[
+                ("base_revision", num(3.0)),
+                ("element_id", text("r")),
+                ("params", obj(&[("resistance_ohm", num(1000.0))])),
+            ],
+        ));
+        engine.handle(&request(
+            "a5",
+            "subscribe",
+            &[
+                ("stream_id", text("scope")),
+                (
+                    "signals",
+                    Value::Array(vec![
+                        obj(&[
+                            ("id", text("v:r")),
+                            ("element_id", text("r")),
+                            ("quantity", text("voltage")),
+                            ("unit", text("V")),
+                        ]),
+                        obj(&[
+                            ("id", text("missing")),
+                            ("element_id", text("")),
+                            ("quantity", text("node_voltage")),
+                            ("unit", text("V")),
+                            ("node_id", text("absent")),
+                        ]),
+                    ]),
+                ),
+            ],
+        ));
+        engine.handle(&request(
+            "a6",
+            "step",
+            &[("dt_s", num(1e-6)), ("steps", num(3.0))],
+        ));
         let epoch = engine.acquisition_epoch;
-        let first = engine.handle(&request("a7", "acquire", &[("cursor", num(0.0)), ("epoch", num(epoch as f64))]));
+        let first = engine.handle(&request(
+            "a7",
+            "acquire",
+            &[("cursor", num(0.0)), ("epoch", num(epoch as f64))],
+        ));
         let result = first.get("result").unwrap();
         let samples = result.get("samples").and_then(Value::as_array).unwrap();
         assert_eq!(samples.len(), 3);
         assert_eq!(samples[0].get("gap_before"), Some(&Value::Bool(false)));
-        assert!(samples[0].get("time_s").and_then(Value::as_f64).unwrap() < samples[1].get("time_s").and_then(Value::as_f64).unwrap());
-        assert_eq!(samples[0].get("values").and_then(|values| values.get("v:r")), Some(&num(-5.0)));
-        assert_eq!(samples[0].get("values").and_then(|values| values.get("missing")), Some(&Value::Null));
+        assert!(
+            samples[0].get("time_s").and_then(Value::as_f64).unwrap()
+                < samples[1].get("time_s").and_then(Value::as_f64).unwrap()
+        );
+        assert_eq!(
+            samples[0]
+                .get("values")
+                .and_then(|values| values.get("v:r")),
+            Some(&num(-5.0))
+        );
+        assert_eq!(
+            samples[0]
+                .get("values")
+                .and_then(|values| values.get("missing")),
+            Some(&Value::Null)
+        );
         let cursor = result.get("next_cursor").and_then(Value::as_f64).unwrap();
-        engine.handle(&request("a8", "step", &[("dt_s", num(1e-6)), ("steps", num((ACQUISITION_CAPACITY + 1) as f64))]));
+        engine.handle(&request(
+            "a8",
+            "step",
+            &[
+                ("dt_s", num(1e-6)),
+                ("steps", num((ACQUISITION_CAPACITY + 1) as f64)),
+            ],
+        ));
         assert_eq!(engine.acquisition.len(), ACQUISITION_CAPACITY);
-        let overrun = engine.handle(&request("a9", "acquire", &[("cursor", num(cursor)), ("epoch", num(epoch as f64)), ("limit", num(1.0))]));
+        let overrun = engine.handle(&request(
+            "a9",
+            "acquire",
+            &[
+                ("cursor", num(cursor)),
+                ("epoch", num(epoch as f64)),
+                ("limit", num(1.0)),
+            ],
+        ));
         let overrun = overrun.get("result").unwrap();
         assert_eq!(overrun.get("gap"), Some(&Value::Bool(true)));
-        assert_eq!(overrun.get("samples").and_then(Value::as_array).unwrap()[0].get("gap_before"), Some(&Value::Bool(true)));
+        assert_eq!(
+            overrun.get("samples").and_then(Value::as_array).unwrap()[0].get("gap_before"),
+            Some(&Value::Bool(true))
+        );
         engine.handle(&request("a10", "reset", &[]));
-        let after_reset = engine.handle(&request("a11", "acquire", &[("cursor", num(overrun.get("next_cursor").and_then(Value::as_f64).unwrap())), ("epoch", num(epoch as f64))]));
+        let after_reset = engine.handle(&request(
+            "a11",
+            "acquire",
+            &[
+                (
+                    "cursor",
+                    num(overrun.get("next_cursor").and_then(Value::as_f64).unwrap()),
+                ),
+                ("epoch", num(epoch as f64)),
+            ],
+        ));
         let after_reset = after_reset.get("result").unwrap();
         assert_eq!(after_reset.get("reset"), Some(&Value::Bool(true)));
-        assert_eq!(after_reset.get("samples").and_then(Value::as_array).unwrap().len(), 0);
+        assert_eq!(
+            after_reset
+                .get("samples")
+                .and_then(Value::as_array)
+                .unwrap()
+                .len(),
+            0
+        );
     }
 
     #[test]
     fn subscriptions_bound_total_acquisition_channels() {
         let mut engine = Engine::new();
         engine.handle(&request("s1", "create", &[]));
-        engine.handle(&request("s2", "topology_edit", &[
-            ("base_revision", num(1.0)),
-            ("ops", Value::Array(vec![obj(&[("op", text("add")), ("element_id", text("r")), ("kind", text("resistor")), ("node_ids", Value::Array(vec![text("n1"), text("n2")]))])])),
-        ]));
-        let signals = Value::Array((0..MAX_SUBSCRIBED_SIGNALS).map(|index| obj(&[
-            ("id", text(format!("v{index}"))),
-            ("element_id", text("r")),
-            ("quantity", text("voltage")),
-            ("unit", text("V")),
-        ])).collect());
-        let first = engine.handle(&request("s3", "subscribe", &[("stream_id", text("first")), ("signals", signals)]));
+        engine.handle(&request(
+            "s2",
+            "topology_edit",
+            &[
+                ("base_revision", num(1.0)),
+                (
+                    "ops",
+                    Value::Array(vec![obj(&[
+                        ("op", text("add")),
+                        ("element_id", text("r")),
+                        ("kind", text("resistor")),
+                        ("node_ids", Value::Array(vec![text("n1"), text("n2")])),
+                    ])]),
+                ),
+            ],
+        ));
+        let signals = Value::Array(
+            (0..MAX_SUBSCRIBED_SIGNALS)
+                .map(|index| {
+                    obj(&[
+                        ("id", text(format!("v{index}"))),
+                        ("element_id", text("r")),
+                        ("quantity", text("voltage")),
+                        ("unit", text("V")),
+                    ])
+                })
+                .collect(),
+        );
+        let first = engine.handle(&request(
+            "s3",
+            "subscribe",
+            &[("stream_id", text("first")), ("signals", signals)],
+        ));
         assert!(is_ok(&first));
-        let overflow = engine.handle(&request("s4", "subscribe", &[
-            ("stream_id", text("second")),
-            ("signals", Value::Array(vec![obj(&[("id", text("extra")), ("element_id", text("r")), ("quantity", text("voltage")), ("unit", text("V"))])])),
-        ]));
+        let overflow = engine.handle(&request(
+            "s4",
+            "subscribe",
+            &[
+                ("stream_id", text("second")),
+                (
+                    "signals",
+                    Value::Array(vec![obj(&[
+                        ("id", text("extra")),
+                        ("element_id", text("r")),
+                        ("quantity", text("voltage")),
+                        ("unit", text("V")),
+                    ])]),
+                ),
+            ],
+        ));
         assert!(!is_ok(&overflow));
-        assert_eq!(overflow.get("error").and_then(|error| error.get("code")), Some(&text("bad_request")));
+        assert_eq!(
+            overflow.get("error").and_then(|error| error.get("code")),
+            Some(&text("bad_request"))
+        );
     }
 
     #[test]
@@ -1756,25 +2100,48 @@ mod tests {
     }
     fn dc_circuit_ops() -> Value {
         Value::Array(vec![
-            obj(&[("op", text("add")), ("element_id", text("ground")), ("kind", text("ground")), ("node_ids", Value::Array(vec![text("gnd")]))]),
-            obj(&[("op", text("add")), ("element_id", text("v1")), ("kind", text("voltage_source")), ("node_ids", Value::Array(vec![text("n1"), text("gnd")]))]),
-            obj(&[("op", text("add")), ("element_id", text("r1")), ("kind", text("resistor")), ("node_ids", Value::Array(vec![text("n1"), text("n2")]))]),
-            obj(&[("op", text("add")), ("element_id", text("r2")), ("kind", text("resistor")), ("node_ids", Value::Array(vec![text("n2"), text("gnd")]))]),
+            obj(&[
+                ("op", text("add")),
+                ("element_id", text("ground")),
+                ("kind", text("ground")),
+                ("node_ids", Value::Array(vec![text("gnd")])),
+            ]),
+            obj(&[
+                ("op", text("add")),
+                ("element_id", text("v1")),
+                ("kind", text("voltage_source")),
+                ("node_ids", Value::Array(vec![text("n1"), text("gnd")])),
+            ]),
+            obj(&[
+                ("op", text("add")),
+                ("element_id", text("r1")),
+                ("kind", text("resistor")),
+                ("node_ids", Value::Array(vec![text("n1"), text("n2")])),
+            ]),
+            obj(&[
+                ("op", text("add")),
+                ("element_id", text("r2")),
+                ("kind", text("resistor")),
+                ("node_ids", Value::Array(vec![text("n2"), text("gnd")])),
+            ]),
         ])
     }
 
     fn parameter_edit(engine: &mut Engine, id: &str, element: &str, key: &str, value: f64) {
-        let response = engine.handle(&request(id, "parameter_edit", &[
-            ("base_revision", num(engine.revision() as f64)),
-            ("element_id", text(element)),
-            ("params", obj(&[(key, num(value))])),
-        ]));
+        let response = engine.handle(&request(
+            id,
+            "parameter_edit",
+            &[
+                ("base_revision", num(engine.revision() as f64)),
+                ("element_id", text(element)),
+                ("params", obj(&[(key, num(value))])),
+            ],
+        ));
         assert!(is_ok(&response), "parameter_edit failed: {response:?}");
     }
 
     #[test]
-    fn import_preview_reports_counts_without_mutating()
-    {
+    fn import_preview_reports_counts_without_mutating() {
         let mut engine = Engine::new();
         engine.handle(&request("c1", "create", &[]));
         let before_revision = engine.revision();
@@ -1787,11 +2154,18 @@ mod tests {
         assert!(is_ok(&response));
         let result = response.get("result").unwrap();
         assert_eq!(result.get("type"), Some(&text("import_preview")));
-        assert_eq!(result.get("unsupported_count").and_then(|v| v.as_f64()), Some(1.0));
+        assert_eq!(
+            result.get("unsupported_count").and_then(|v| v.as_f64()),
+            Some(1.0)
+        );
         assert!(result.get("element_count").is_some());
         assert_eq!(engine.revision(), before_revision);
         let snapshot = engine.handle(&request("c3", "snapshot", &[]));
-        let nodes = snapshot.get("result").and_then(|r| r.get("nodes")).and_then(|n| n.as_array()).unwrap();
+        let nodes = snapshot
+            .get("result")
+            .and_then(|r| r.get("nodes"))
+            .and_then(|n| n.as_array())
+            .unwrap();
         assert!(nodes.is_empty());
     }
 
@@ -1799,20 +2173,40 @@ mod tests {
     fn set_settings_validates_and_persists() {
         let mut engine = Engine::new();
         engine.handle(&request("c1", "create", &[]));
-        let response = engine.handle(&request("c2", "set_settings", &[
-            ("min_dt_s", num(1e-8)), ("max_dt_s", num(1e-4)), ("adaptive", Value::Bool(true)),
-        ]));
+        let response = engine.handle(&request(
+            "c2",
+            "set_settings",
+            &[
+                ("min_dt_s", num(1e-8)),
+                ("max_dt_s", num(1e-4)),
+                ("adaptive", Value::Bool(true)),
+            ],
+        ));
         assert!(is_ok(&response));
-        assert_eq!(response.get("result").and_then(|r| r.get("min_dt_s")), Some(&num(1e-8)));
-        let bad = engine.handle(&request("c3", "set_settings", &[
-            ("min_dt_s", num(1e-3)), ("max_dt_s", num(1e-4)),
-        ]));
-        assert_eq!(bad.get("error").and_then(|e| e.get("code")), Some(&text("bad_request")));
+        assert_eq!(
+            response.get("result").and_then(|r| r.get("min_dt_s")),
+            Some(&num(1e-8))
+        );
+        let bad = engine.handle(&request(
+            "c3",
+            "set_settings",
+            &[("min_dt_s", num(1e-3)), ("max_dt_s", num(1e-4))],
+        ));
+        assert_eq!(
+            bad.get("error").and_then(|e| e.get("code")),
+            Some(&text("bad_request"))
+        );
         let none = engine.handle(&request("c4", "set_settings", &[]));
-        assert_eq!(none.get("error").and_then(|e| e.get("code")), Some(&text("bad_request")));
+        assert_eq!(
+            none.get("error").and_then(|e| e.get("code")),
+            Some(&text("bad_request"))
+        );
         let snapshot = engine.handle(&request("c5", "snapshot", &[]));
         assert_eq!(
-            snapshot.get("result").and_then(|r| r.get("settings")).and_then(|s| s.get("adaptive")),
+            snapshot
+                .get("result")
+                .and_then(|r| r.get("settings"))
+                .and_then(|s| s.get("adaptive")),
             Some(&Value::Bool(true))
         );
     }
@@ -1822,7 +2216,11 @@ mod tests {
         let mut engine = Engine::new();
         engine.handle(&request("c1", "create", &[]));
         let ops = dc_circuit_ops();
-        let response = engine.handle(&request("c2", "topology_edit", &[("base_revision", num(1.0)), ("ops", ops)]));
+        let response = engine.handle(&request(
+            "c2",
+            "topology_edit",
+            &[("base_revision", num(1.0)), ("ops", ops)],
+        ));
         assert!(is_ok(&response));
         parameter_edit(&mut engine, "c3", "v1", "voltage_v", 10.0);
         parameter_edit(&mut engine, "c4", "r1", "resistance_ohm", 1000.0);
@@ -1832,8 +2230,15 @@ mod tests {
         let result = response.get("result").unwrap();
         assert_eq!(result.get("converged"), Some(&Value::Bool(true)));
         let snapshot = engine.handle(&request("c7", "snapshot", &[]));
-        let nodes = snapshot.get("result").and_then(|r| r.get("nodes")).and_then(|n| n.as_array()).unwrap();
-        let n2 = nodes.iter().find(|n| n.get("id").and_then(|i| i.as_str()) == Some("n2")).unwrap();
+        let nodes = snapshot
+            .get("result")
+            .and_then(|r| r.get("nodes"))
+            .and_then(|n| n.as_array())
+            .unwrap();
+        let n2 = nodes
+            .iter()
+            .find(|n| n.get("id").and_then(|i| i.as_str()) == Some("n2"))
+            .unwrap();
         let voltage = n2.get("voltage_v").and_then(|v| v.as_f64()).unwrap();
         assert!((voltage - 5.0).abs() < 1e-3);
     }
@@ -1843,17 +2248,43 @@ mod tests {
         let mut engine = Engine::new();
         engine.handle(&request("c1", "create", &[]));
         let ops = Value::Array(vec![
-            obj(&[("op", text("add")), ("element_id", text("ground")), ("kind", text("ground")), ("node_ids", Value::Array(vec![text("gnd")]))]),
-            obj(&[("op", text("add")), ("element_id", text("v1")), ("kind", text("voltage_source")), ("node_ids", Value::Array(vec![text("n1"), text("gnd")]))]),
-            obj(&[("op", text("add")), ("element_id", text("v2")), ("kind", text("voltage_source")), ("node_ids", Value::Array(vec![text("n1"), text("gnd")]))]),
+            obj(&[
+                ("op", text("add")),
+                ("element_id", text("ground")),
+                ("kind", text("ground")),
+                ("node_ids", Value::Array(vec![text("gnd")])),
+            ]),
+            obj(&[
+                ("op", text("add")),
+                ("element_id", text("v1")),
+                ("kind", text("voltage_source")),
+                ("node_ids", Value::Array(vec![text("n1"), text("gnd")])),
+            ]),
+            obj(&[
+                ("op", text("add")),
+                ("element_id", text("v2")),
+                ("kind", text("voltage_source")),
+                ("node_ids", Value::Array(vec![text("n1"), text("gnd")])),
+            ]),
         ]);
-        engine.handle(&request("c2", "topology_edit", &[("base_revision", num(1.0)), ("ops", ops)]));
+        engine.handle(&request(
+            "c2",
+            "topology_edit",
+            &[("base_revision", num(1.0)), ("ops", ops)],
+        ));
         parameter_edit(&mut engine, "c3", "v1", "voltage_v", 10.0);
         parameter_edit(&mut engine, "c4", "v2", "voltage_v", 5.0);
         let response = engine.handle(&request("c5", "dc", &[]));
         assert!(!is_ok(&response));
-        let code = response.get("error").and_then(|e| e.get("code")).and_then(|c| c.as_str());
-        assert!(code == Some("dc_singular") || code == Some("dc_failed") || code == Some("dc_nonconvergent"));
+        let code = response
+            .get("error")
+            .and_then(|e| e.get("code"))
+            .and_then(|c| c.as_str());
+        assert!(
+            code == Some("dc_singular")
+                || code == Some("dc_failed")
+                || code == Some("dc_nonconvergent")
+        );
     }
 
     #[test]
@@ -1861,12 +2292,63 @@ mod tests {
         let mut engine = Engine::new();
         engine.handle(&request("c1", "create", &[]));
         let ops = Value::Array(vec![
-            obj(&[("op", text("add")), ("element_id", text("ground")), ("kind", text("ground")), ("node_ids", Value::Array(vec![text("gnd")])), ("geometry", obj(&[("x1", num(0.0)), ("y1", num(0.0)), ("x2", num(0.0)), ("y2", num(0.0))]))]),
-            obj(&[("op", text("add")), ("element_id", text("v1")), ("kind", text("voltage_source")), ("node_ids", Value::Array(vec![text("n1"), text("gnd")])), ("geometry", obj(&[("x1", num(0.0)), ("y1", num(0.0)), ("x2", num(0.0)), ("y2", num(100.0))]))]),
-            obj(&[("op", text("add")), ("element_id", text("r1")), ("kind", text("resistor")), ("node_ids", Value::Array(vec![text("n1"), text("gnd")])), ("geometry", obj(&[("x1", num(0.0)), ("y1", num(100.0)), ("x2", num(0.0)), ("y2", num(200.0))]))]),
-            obj(&[("op", text("add")), ("element_id", text("v2")), ("kind", text("voltage_source")), ("node_ids", Value::Array(vec![text("n1"), text("gnd")]))]),
+            obj(&[
+                ("op", text("add")),
+                ("element_id", text("ground")),
+                ("kind", text("ground")),
+                ("node_ids", Value::Array(vec![text("gnd")])),
+                (
+                    "geometry",
+                    obj(&[
+                        ("x1", num(0.0)),
+                        ("y1", num(0.0)),
+                        ("x2", num(0.0)),
+                        ("y2", num(0.0)),
+                    ]),
+                ),
+            ]),
+            obj(&[
+                ("op", text("add")),
+                ("element_id", text("v1")),
+                ("kind", text("voltage_source")),
+                ("node_ids", Value::Array(vec![text("n1"), text("gnd")])),
+                (
+                    "geometry",
+                    obj(&[
+                        ("x1", num(0.0)),
+                        ("y1", num(0.0)),
+                        ("x2", num(0.0)),
+                        ("y2", num(100.0)),
+                    ]),
+                ),
+            ]),
+            obj(&[
+                ("op", text("add")),
+                ("element_id", text("r1")),
+                ("kind", text("resistor")),
+                ("node_ids", Value::Array(vec![text("n1"), text("gnd")])),
+                (
+                    "geometry",
+                    obj(&[
+                        ("x1", num(0.0)),
+                        ("y1", num(100.0)),
+                        ("x2", num(0.0)),
+                        ("y2", num(200.0)),
+                    ]),
+                ),
+            ]),
+            obj(&[
+                ("op", text("add")),
+                ("element_id", text("v2")),
+                ("kind", text("voltage_source")),
+                ("node_ids", Value::Array(vec![text("n1"), text("gnd")])),
+            ]),
         ]);
-        engine.handle(&request("c2", "topology_edit", &[("base_revision", num(1.0)), ("ops", ops)]));
+        engine.handle(&request(
+            "c2",
+            "topology_edit",
+            &[("base_revision", num(1.0)), ("ops", ops)],
+        ));
         parameter_edit(&mut engine, "c3", "v1", "voltage_v", 10.0);
         parameter_edit(&mut engine, "c4", "r1", "resistance_ohm", 1000.0);
         let response = engine.handle(&request("c5", "export_text", &[]));
@@ -1881,23 +2363,39 @@ mod tests {
         // v2 has no geometry: it is reported, not silently dropped.
         let skipped = result.get("skipped").and_then(|s| s.as_array()).unwrap();
         assert_eq!(skipped.len(), 1);
-        assert_eq!(skipped[0].get("element_id").and_then(|id| id.as_str()), Some("v2"));
-        assert_eq!(skipped[0].get("reason").and_then(|r| r.as_str()), Some("missing geometry"));
+        assert_eq!(
+            skipped[0].get("element_id").and_then(|id| id.as_str()),
+            Some("v2")
+        );
+        assert_eq!(
+            skipped[0].get("reason").and_then(|r| r.as_str()),
+            Some("missing geometry")
+        );
     }
 
     #[test]
     fn settings_changes_export_document_round_trip() {
         let mut engine = Engine::new();
         engine.handle(&request("c1", "create", &[]));
-        engine.handle(&request("c2", "set_settings", &[("min_dt_s", num(1e-9)), ("max_dt_s", num(1e-3)), ("adaptive", Value::Bool(false))]));
+        engine.handle(&request(
+            "c2",
+            "set_settings",
+            &[
+                ("min_dt_s", num(1e-9)),
+                ("max_dt_s", num(1e-3)),
+                ("adaptive", Value::Bool(false)),
+            ],
+        ));
         let response = engine.handle(&request("c3", "export_circuit", &[]));
         assert!(is_ok(&response));
-        let options = response.get("result").and_then(|r| r.get("options")).unwrap();
+        let options = response
+            .get("result")
+            .and_then(|r| r.get("options"))
+            .unwrap();
         assert_eq!(options.get("min_time_step_s"), Some(&num(1e-9)));
         assert_eq!(options.get("max_time_step_s"), Some(&num(1e-3)));
         assert_eq!(options.get("adjust_time_step"), Some(&Value::Bool(false)));
     }
-
 }
 
 #[cfg(test)]
@@ -1967,7 +2465,12 @@ w 112 368 240 368 0
             "load_circuit",
             &[("format", text("electrow-json")), ("dump", text(DOCUMENT))],
         ));
-        let r1 = engine.circuit.elements.iter().find(|e| e.id == "r1").unwrap();
+        let r1 = engine
+            .circuit
+            .elements
+            .iter()
+            .find(|e| e.id == "r1")
+            .unwrap();
         assert_eq!(r1.params.get("resistance_ohm"), Some(&10000.0));
     }
 
@@ -1983,10 +2486,20 @@ w 112 368 240 368 0
         assert_eq!(response.get("ok"), Some(&Value::Bool(true)));
         // v source + 2 resistors + 2 wires
         assert_eq!(engine.circuit.elements.len(), 5);
-        let r1 = engine.circuit.elements.iter().find(|e| e.kind == "resistor").unwrap();
+        let r1 = engine
+            .circuit
+            .elements
+            .iter()
+            .find(|e| e.kind == "resistor")
+            .unwrap();
         assert_eq!(r1.params.get("resistance_ohm"), Some(&10000.0));
         // One node in common between r1 and r2
-        let resistors: Vec<_> = engine.circuit.elements.iter().filter(|e| e.kind == "resistor").collect();
+        let resistors: Vec<_> = engine
+            .circuit
+            .elements
+            .iter()
+            .filter(|e| e.kind == "resistor")
+            .collect();
         assert_eq!(resistors[0].nodes[1], resistors[1].nodes[0]);
     }
 
@@ -2012,8 +2525,15 @@ w 112 368 240 368 0
             &[("kind", text("electrow")), ("payload", text(payload))],
         ));
         assert_eq!(decoded.get("ok"), Some(&Value::Bool(true)));
-        let text_dump = decoded.get("result").and_then(|r| r.get("text")).and_then(Value::as_str).unwrap();
-        assert!(text_dump.starts_with("$ "), "unexpected dump: {text_dump:?}");
+        let text_dump = decoded
+            .get("result")
+            .and_then(|r| r.get("text"))
+            .and_then(Value::as_str)
+            .unwrap();
+        assert!(
+            text_dump.starts_with("$ "),
+            "unexpected dump: {text_dump:?}"
+        );
         assert_eq!(text_dump.lines().count(), 6);
 
         let preview = engine.handle(&request(
@@ -2037,13 +2557,20 @@ w 112 368 240 368 0
             &[("kind", text("ctz")), ("payload", text("CQAgjCAMB0l3BWcMBMcUHYMGZIA4UA2ATmIxAUgpABZsKBTAWjDACgAncDQkPKlDSr8oySGzTkwPPlTAo8s2iADCAGQDSALgCSAOQBqWle0khBwgUJDYUy9dv1GVKCZHIXwNGubyKw3vaauobG2G5SMgE+0rxgxHY+DiHONJzcvCKxXj5y8OnZ0ebWRXlw6Z5FniJl4kA"))],
         ));
         assert_eq!(ctz.get("ok"), Some(&Value::Bool(true)));
-        let decoded = ctz.get("result").and_then(|r| r.get("text")).and_then(Value::as_str).unwrap();
+        let decoded = ctz
+            .get("result")
+            .and_then(|r| r.get("text"))
+            .and_then(Value::as_str)
+            .unwrap();
         assert!(decoded.starts_with("$ "));
 
         let oversized = engine.handle(&request(
             "c2",
             "decode_link",
-            &[("kind", text("electrow")), ("payload", text("A".repeat(40_000)))],
+            &[
+                ("kind", text("electrow")),
+                ("payload", text("A".repeat(40_000))),
+            ],
         ));
         assert_eq!(oversized.get("ok"), Some(&Value::Bool(false)));
         assert_eq!(
@@ -2059,12 +2586,22 @@ w 112 368 240 368 0
         let response = engine.handle(&request(
             "c2",
             "load_circuit",
-            &[("format", text("electrow-json")), ("dump", text("{\"version\": 99}"))],
+            &[
+                ("format", text("electrow-json")),
+                ("dump", text("{\"version\": 99}")),
+            ],
         ));
         assert_eq!(response.get("ok"), Some(&Value::Bool(false)));
         let error = response.get("error").unwrap();
         assert_eq!(error.get("code"), Some(&text("invalid_document")));
-        assert!(error.get("diagnostics").and_then(Value::as_array).unwrap().len() >= 3);
+        assert!(
+            error
+                .get("diagnostics")
+                .and_then(Value::as_array)
+                .unwrap()
+                .len()
+                >= 3
+        );
     }
 
     #[test]
@@ -2087,7 +2624,11 @@ w 112 368 240 368 0
         let result = response.get("result").unwrap();
         assert_eq!(result.get("circuit_id"), Some(&text("built")));
         assert_eq!(
-            result.get("elements").and_then(Value::as_array).unwrap().len(),
+            result
+                .get("elements")
+                .and_then(Value::as_array)
+                .unwrap()
+                .len(),
             1
         );
     }
@@ -2111,12 +2652,15 @@ w 112 368 240 368 0
         assert_eq!(unsupported.len(), 1);
         assert_eq!(unsupported[0].get("type_token"), Some(&text("403")));
     }
-
 }
 
 #[cfg(test)]
 mod atomic_tests {
     use super::*;
+
+    fn is_ok(response: &Value) -> bool {
+        response.get("ok") == Some(&Value::Bool(true))
+    }
 
     fn request(id: &str, cmd: &str, args: &[(&str, Value)]) -> Value {
         obj(&[
@@ -2148,14 +2692,19 @@ mod atomic_tests {
             &[
                 ("base_revision", num(2.0)),
                 ("element_id", text("d1")),
-                ("params", obj(&[
-                    ("emission", num(2.5)),
-                    ("is_a", num(-1.0)),
-                ])),
+                (
+                    "params",
+                    obj(&[("emission", num(2.5)), ("is_a", num(-1.0))]),
+                ),
             ],
         ));
         assert_eq!(bad.get("ok"), Some(&Value::Bool(false)));
-        let element = engine.circuit.elements.iter().find(|e| e.id == "d1").unwrap();
+        let element = engine
+            .circuit
+            .elements
+            .iter()
+            .find(|e| e.id == "d1")
+            .unwrap();
         assert_eq!(element.params.get("emission"), Some(&1.0));
         let good = engine.handle(&request(
             "c4",
@@ -2163,16 +2712,100 @@ mod atomic_tests {
             &[
                 ("base_revision", num(2.0)),
                 ("element_id", text("d1")),
-                ("params", obj(&[
-                    ("emission", num(2.5)),
-                    ("is_a", num(1e-9)),
-                ])),
+                (
+                    "params",
+                    obj(&[("emission", num(2.5)), ("is_a", num(1e-9))]),
+                ),
             ],
         ));
         assert_eq!(good.get("ok"), Some(&Value::Bool(true)));
-        let element = engine.circuit.elements.iter().find(|e| e.id == "d1").unwrap();
+        let element = engine
+            .circuit
+            .elements
+            .iter()
+            .find(|e| e.id == "d1")
+            .unwrap();
         assert_eq!(element.params.get("emission"), Some(&2.5));
         assert_eq!(element.params.get("is_a"), Some(&1e-9));
+    }
+
+    #[test]
+    fn custom_winding_description_edit_is_atomic_and_exported() {
+        let mut engine = Engine::new();
+        engine.handle(&request("c1", "create", &[]));
+        let add = Value::Array(vec![obj(&[
+            ("op", text("add")),
+            ("element_id", text("tx")),
+            ("kind", text("custom_transformer")),
+            (
+                "node_ids",
+                Value::Array(vec![text("p"), text("p2"), text("s"), text("s2")]),
+            ),
+        ])]);
+        let added = engine.handle(&request(
+            "c2",
+            "topology_edit",
+            &[("base_revision", num(1.0)), ("ops", add)],
+        ));
+        assert!(is_ok(&added));
+
+        let invalid = engine.handle(&request(
+            "c3",
+            "winding_description_edit",
+            &[
+                ("base_revision", num(2.0)),
+                ("element_id", text("tx")),
+                ("winding_description", text("1:1:1")),
+                (
+                    "nodes",
+                    Value::Array(vec![
+                        text("a"),
+                        text("b"),
+                        text("c"),
+                        text("d"),
+                        text("e"),
+                        text("f"),
+                    ]),
+                ),
+            ],
+        ));
+        assert!(!is_ok(&invalid));
+        assert_eq!(engine.revision(), 2);
+        assert_eq!(engine.circuit.elements[0].nodes.len(), 4);
+
+        let updated = engine.handle(&request(
+            "c4",
+            "winding_description_edit",
+            &[
+                ("base_revision", num(2.0)),
+                ("element_id", text("tx")),
+                ("winding_description", text("1+1:1")),
+                (
+                    "nodes",
+                    Value::Array(vec![text("a"), text("b"), text("c"), text("d"), text("e")]),
+                ),
+            ],
+        ));
+        assert!(is_ok(&updated), "{updated:?}");
+        let exported = engine.handle(&request("c5", "export_circuit", &[]));
+        let elements = exported
+            .get("result")
+            .and_then(|result| result.get("elements"))
+            .and_then(Value::as_array)
+            .unwrap();
+        let transformer = elements
+            .iter()
+            .find(|element| element.get("id") == Some(&text("tx")))
+            .unwrap();
+        assert_eq!(transformer.get("winding_description"), Some(&text("1+1:1")));
+        assert_eq!(
+            transformer
+                .get("nodes")
+                .and_then(Value::as_array)
+                .unwrap()
+                .len(),
+            5
+        );
     }
 
     #[test]
@@ -2184,12 +2817,15 @@ mod atomic_tests {
             ("element_id", text("r1")),
             ("kind", text("resistor")),
             ("node_ids", Value::Array(vec![text("n0"), text("n1")])),
-            ("geometry", obj(&[
-                ("x1", num(100.0)),
-                ("y1", num(50.0)),
-                ("x2", num(180.0)),
-                ("y2", num(50.0)),
-            ])),
+            (
+                "geometry",
+                obj(&[
+                    ("x1", num(100.0)),
+                    ("y1", num(50.0)),
+                    ("x2", num(180.0)),
+                    ("y2", num(50.0)),
+                ]),
+            ),
         ])]);
         engine.handle(&request(
             "c2",
@@ -2197,8 +2833,15 @@ mod atomic_tests {
             &[("base_revision", num(1.0)), ("ops", add)],
         ));
         let export = engine.handle(&request("c3", "export_circuit", &[]));
-        let elements = export.get("result").and_then(|r| r.get("elements")).and_then(Value::as_array).unwrap();
-        let resistor = elements.iter().find(|e| e.get("id") == Some(&text("r1"))).unwrap();
+        let elements = export
+            .get("result")
+            .and_then(|r| r.get("elements"))
+            .and_then(Value::as_array)
+            .unwrap();
+        let resistor = elements
+            .iter()
+            .find(|e| e.get("id") == Some(&text("r1")))
+            .unwrap();
         let geometry = resistor.get("geometry").unwrap();
         assert_eq!(geometry.get("x1"), Some(&num(100.0)));
         assert_eq!(geometry.get("x2"), Some(&num(180.0)));
@@ -2213,7 +2856,11 @@ mod atomic_tests {
             &[("base_revision", num(2.0)), ("ops", remove)],
         ));
         let export = engine.handle(&request("c5", "export_circuit", &[]));
-        let elements = export.get("result").and_then(|r| r.get("elements")).and_then(Value::as_array).unwrap();
+        let elements = export
+            .get("result")
+            .and_then(|r| r.get("elements"))
+            .and_then(Value::as_array)
+            .unwrap();
         assert!(elements.is_empty());
     }
 
@@ -2222,12 +2869,26 @@ mod atomic_tests {
         let mut engine = Engine::new();
         let response = engine.handle(&request("c1", "model_list", &[]));
         assert_eq!(response.get("ok"), Some(&Value::Bool(true)));
-        let models = response.get("result").and_then(|r| r.get("models")).and_then(Value::as_array).unwrap();
-        let vactrol = models.iter().find(|m| m.get("kind") == Some(&text("vactrol"))).unwrap();
+        let models = response
+            .get("result")
+            .and_then(|r| r.get("models"))
+            .and_then(Value::as_array)
+            .unwrap();
+        let vactrol = models
+            .iter()
+            .find(|m| m.get("kind") == Some(&text("vactrol")))
+            .unwrap();
         assert_eq!(
-            vactrol.get("terminals").and_then(Value::as_array).unwrap().len(),
+            vactrol
+                .get("terminals")
+                .and_then(Value::as_array)
+                .unwrap()
+                .len(),
             4
         );
         let params = vactrol.get("params").and_then(Value::as_array).unwrap();
-        assert!(params.iter().any(|p| p.get("key") == Some(&text("turn_on_s"))));
-    }}
+        assert!(params
+            .iter()
+            .any(|p| p.get("key") == Some(&text("turn_on_s"))));
+    }
+}

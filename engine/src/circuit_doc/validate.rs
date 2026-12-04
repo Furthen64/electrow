@@ -8,7 +8,10 @@ use std::collections::HashSet;
 
 pub fn parse_document_value(value: &Value, diagnostics: &mut Vec<DocDiagnostic>) {
     if !matches!(value, Value::Object(_)) {
-        diagnostics.push(DocDiagnostic::err("invalid_document", "document must be a JSON object"));
+        diagnostics.push(DocDiagnostic::err(
+            "invalid_document",
+            "document must be a JSON object",
+        ));
         return;
     }
 
@@ -27,7 +30,10 @@ pub fn parse_document_value(value: &Value, diagnostics: &mut Vec<DocDiagnostic>)
             "unsupported_version",
             format!("unsupported document version {other} (expected 1)"),
         )),
-        None => diagnostics.push(DocDiagnostic::err("missing_version", "version must be a number")),
+        None => diagnostics.push(DocDiagnostic::err(
+            "missing_version",
+            "version must be a number",
+        )),
     }
 
     match value.get("circuit_id").and_then(Value::as_str) {
@@ -49,7 +55,10 @@ pub fn parse_document_value(value: &Value, diagnostics: &mut Vec<DocDiagnostic>)
                 "invalid_title",
                 format!("title must be at most {MAX_TITLE_LEN} chars"),
             )),
-            None => diagnostics.push(DocDiagnostic::err("invalid_title", "title must be a string")),
+            None => diagnostics.push(DocDiagnostic::err(
+                "invalid_title",
+                "title must be a string",
+            )),
         }
     }
 
@@ -61,7 +70,10 @@ pub fn parse_document_value(value: &Value, diagnostics: &mut Vec<DocDiagnostic>)
             if values.len() > MAX_ELEMENTS {
                 diagnostics.push(DocDiagnostic::err(
                     "too_many_elements",
-                    format!("document has {} elements, limit is {MAX_ELEMENTS}", values.len()),
+                    format!(
+                        "document has {} elements, limit is {MAX_ELEMENTS}",
+                        values.len()
+                    ),
                 ));
             }
             let mut seen = HashSet::new();
@@ -111,7 +123,10 @@ pub fn validate_circuit_options(options: &CircuitOptions) -> Result<(), DocDiagn
 fn validate_options(value: Option<&Value>, diagnostics: &mut Vec<DocDiagnostic>) {
     let Some(value) = value else { return };
     if !matches!(value, Value::Object(_)) {
-        diagnostics.push(DocDiagnostic::err("invalid_options", "options must be an object"));
+        diagnostics.push(DocDiagnostic::err(
+            "invalid_options",
+            "options must be an object",
+        ));
         return;
     }
     for key in [
@@ -147,8 +162,14 @@ fn validate_options(value: Option<&Value>, diagnostics: &mut Vec<DocDiagnostic>)
             ));
         }
     }
-    let max = value.get("max_time_step_s").and_then(Value::as_f64).unwrap_or(5e-6);
-    let min = value.get("min_time_step_s").and_then(Value::as_f64).unwrap_or(50e-12);
+    let max = value
+        .get("max_time_step_s")
+        .and_then(Value::as_f64)
+        .unwrap_or(5e-6);
+    let min = value
+        .get("min_time_step_s")
+        .and_then(Value::as_f64)
+        .unwrap_or(50e-12);
     if !max.is_finite() || max <= 0.0 || max > 1.0 {
         diagnostics.push(DocDiagnostic::err(
             "invalid_options",
@@ -202,7 +223,11 @@ fn validate_element(
     }
 
     let Some(kind) = element.get("kind").and_then(Value::as_str) else {
-        diagnostics.push(DocDiagnostic::for_element("missing_kind", "kind must be a string", id));
+        diagnostics.push(DocDiagnostic::for_element(
+            "missing_kind",
+            "kind must be a string",
+            id,
+        ));
         return;
     };
     let Some(spec) = models::model_spec(kind) else {
@@ -222,12 +247,44 @@ fn validate_element(
         ));
         return;
     };
-    if nodes.len() != spec.terminals.len() {
+    let expected_terminals = if kind == "custom_transformer" {
+        match element.get("winding_description").and_then(Value::as_str) {
+            Some(description) => match models::parse_custom_transformer_description(description) {
+                Ok(parsed) => parsed.node_count,
+                Err(reason) => {
+                    diagnostics.push(DocDiagnostic::for_element(
+                        "invalid_winding_description",
+                        reason,
+                        id,
+                    ));
+                    0
+                }
+            },
+            None => {
+                diagnostics.push(DocDiagnostic::for_element(
+                    "missing_winding_description",
+                    "custom_transformer requires a winding_description string",
+                    id,
+                ));
+                0
+            }
+        }
+    } else {
+        if element.get("winding_description").is_some() {
+            diagnostics.push(DocDiagnostic::for_element(
+                "unexpected_winding_description",
+                "winding_description is only valid for custom_transformer",
+                id,
+            ));
+        }
+        spec.terminals.len()
+    };
+    if nodes.len() != expected_terminals {
         diagnostics.push(DocDiagnostic::for_element(
             "wrong_terminal_count",
             format!(
                 "expected {} terminals for {}, got {}",
-                spec.terminals.len(),
+                expected_terminals,
                 kind,
                 nodes.len()
             ),

@@ -37,6 +37,9 @@ export const TERMINALS = {
   mosfet_body: 4,
   vactrol: 4,
   transformer: 4,
+  tapped_transformer: 5,
+  custom_transformer: 4,
+  transmission_line: 4,
 };
 
 export function transformerPosts(element) {
@@ -64,6 +67,101 @@ export function transformerPosts(element) {
   const reversed = element.params?.reverse_polarity === 1 || (flags & 4) !== 0;
   if (reversed) posts = [posts[0], posts[3], posts[2], posts[1]];
   return posts;
+}
+
+export function parseCustomWindingDescription(description) {
+  const source = String(description || "");
+  if (!source || source.length > 512) return null;
+  const ratios = [];
+  const separators = [];
+  let token = "";
+  const flush = (separator = null) => {
+    const ratio = Number(token.trim());
+    if (!token.trim() || !Number.isFinite(ratio) || ratio === 0 || Math.abs(ratio) > 1e6) return false;
+    ratios.push(ratio);
+    if (separator !== null) separators.push(separator);
+    token = "";
+    return true;
+  };
+  for (const character of source) {
+    if ([",", "+", ":"].includes(character) && !(character === "+" && /[eE]$/.test(token))) {
+      if (!flush(character)) return null;
+    } else {
+      token += character;
+    }
+  }
+  if (!flush() || ratios.length < 2 || ratios.length > 16 || separators.length + 1 !== ratios.length) return null;
+  const colon = separators.indexOf(":");
+  if (colon < 0 || colon !== separators.lastIndexOf(":") || colon >= ratios.length - 1) return null;
+  let nextNode = 0;
+  const windings = ratios.map((ratio, index) => {
+    const nodeA = index > 0 && separators[index - 1] === "+" ? nextNode - 1 : nextNode;
+    const nodeB = nodeA + 1;
+    nextNode = nodeB + 1;
+    return { ratio, nodeA, nodeB, primary: index <= colon };
+  });
+  if (nextNode > 32) return null;
+  return { windings, nodeCount: nextNode, separators };
+}
+
+function offsetPoint(start, end, fraction, offset) {
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const length = Math.hypot(dx, dy) || 1;
+  return {
+    x: Math.floor(start.x * (1 - fraction) + end.x * fraction - dy * offset / length + 0.48),
+    y: Math.floor(start.y * (1 - fraction) + end.y * fraction + dx * offset / length + 0.48),
+  };
+}
+
+export function tappedTransformerPosts(element) {
+  const start = { x: element.x, y: element.y };
+  const end = { x: element.x2, y: element.y2 };
+  const flags = element.geometry?.flags ?? element.flags ?? 0;
+  const flip = (flags & 1) !== 0 ? -1 : 1;
+  return [
+    start,
+    offsetPoint(start, end, 0, 64 * flip),
+    end,
+    offsetPoint(start, end, 1, 32 * flip),
+    offsetPoint(start, end, 1, 64 * flip),
+  ];
+}
+
+export function customTransformerPosts(element) {
+  const parsed = parseCustomWindingDescription(element.winding_description || "1:1");
+  if (!parsed) return [];
+  const points = new Array(parsed.nodeCount);
+  for (const primary of [true, false]) {
+    const windings = parsed.windings.filter((winding) => winding.primary === primary);
+    const groupSeparators = windings.slice(0, -1).map((winding, index) => {
+      const sourceIndex = parsed.windings.indexOf(winding);
+      return parsed.separators[sourceIndex];
+    });
+    const height = windings.length * 32 + groupSeparators.filter((separator) => separator === ",").length * 16;
+    let cursor = (primary ? element.y : element.y2 ?? element.y) - height / 2;
+    const x = primary ? element.x : element.x2;
+    for (let index = 0; index < windings.length; index += 1) {
+      const winding = windings[index];
+      points[winding.nodeA] = { x, y: cursor };
+      points[winding.nodeB] = { x, y: cursor + 32 };
+      const sourceIndex = parsed.windings.indexOf(winding);
+      cursor += parsed.separators[sourceIndex] === "+" ? 32 : 48;
+    }
+  }
+  return points;
+}
+
+export function transmissionLinePosts(element) {
+  const start = { x: element.x, y: element.y };
+  const end = { x: element.x2, y: element.y2 };
+  const width = Math.max(1, Number(element.params?.width ?? 32));
+  return [
+    offsetPoint(start, end, 0, width),
+    offsetPoint(start, end, 1, width),
+    start,
+    end,
+  ];
 }
 
 export function terminalPoints(element) {
@@ -95,6 +193,9 @@ export function terminalPoints(element) {
     ];
   }
   if (kind === "transformer") return transformerPosts(element);
+  if (kind === "tapped_transformer") return tappedTransformerPosts(element);
+  if (kind === "custom_transformer") return customTransformerPosts(element);
+  if (kind === "transmission_line") return transmissionLinePosts(element);
   return [{ x, y }, { x: x2, y: y2 }];
 }
 
@@ -204,6 +305,22 @@ export const DEFAULT_PARAMS = {
     initial_primary_current_a: 0,
     initial_secondary_current_a: 0,
   },
+  tapped_transformer: {
+    inductance_h: 1e-3,
+    turns_ratio: 1,
+    coupling_coefficient: 0.999,
+    backward_euler: 0,
+  },
+  custom_transformer: {
+    inductance_h: 1e-3,
+    coupling_coefficient: 0.999,
+    backward_euler: 0,
+  },
+  transmission_line: {
+    delay_s: 1e-3,
+    characteristic_impedance_ohm: 75,
+    width: 32,
+  },
   vactrol: {
     dark_resistance_ohm: 10e6,
     resistance_at_1ma_ohm: 30e3,
@@ -261,6 +378,8 @@ export const TERMINAL_SWAP_PAIRS = {
   mosfet_body: [[1, 2]],
   vactrol: [[0, 1], [2, 3]],
   transformer: [[0, 2], [1, 3]],
+  tapped_transformer: [[0, 1], [2, 4]],
+  transmission_line: [[0, 2], [1, 3]],
 };
 
 export function elementBox(element) {
@@ -453,6 +572,7 @@ export class CircuitDocument {
         y2: snap(y2),
         nodes: explicitNodes ? [...explicitNodes] : this.nodesFor(kind, x, y, x2, y2),
         params: { ...DEFAULT_PARAMS[kind], ...(defaultOverrides || {}) },
+        ...(kind === "custom_transformer" ? { winding_description: "1:1" } : {}),
       };
       if (explicitNodes && explicitNodes.length) {
         const overrides = {};
@@ -550,6 +670,9 @@ export class CircuitDocument {
           y2: snap(element.y2 + dy),
           nodes: freshNodes,
           params: { ...(element.params || {}) },
+          ...(element.winding_description
+            ? { winding_description: element.winding_description }
+            : {}),
         });
       }
     });
@@ -765,6 +888,19 @@ export class CircuitDocument {
     });
   }
 
+  setWindingDescription(id, description) {
+    const element = this.find(id);
+    if (!element || element.kind !== "custom_transformer") return null;
+    const parsed = parseCustomWindingDescription(description);
+    if (!parsed) return null;
+    if (element.winding_description === description) return null;
+    return this.commit((elements) => {
+      const target = elements.find((candidate) => candidate.id === id);
+      target.winding_description = description;
+      delete target._nodeOverrides;
+    });
+  }
+
   restoreParams(id, params) {
     const element = this.find(id);
     if (!element) return;
@@ -811,6 +947,8 @@ export class CircuitDocument {
     for (const element of this.elements) {
       const previous = before.get(element.id);
       const geometry = geometryOf(element);
+      const windingChanged = element.kind === "custom_transformer" &&
+        previous?.winding_description !== element.winding_description;
       if (!previous) {
         ops.push({
           op: "add",
@@ -826,7 +964,11 @@ export class CircuitDocument {
           previous.y !== element.y ||
           previous.x2 !== element.x2 ||
           previous.y2 !== element.y2;
-        if (nodesChanged || geometryChanged) {
+        if ((nodesChanged || geometryChanged) && windingChanged) {
+          if (geometryChanged) {
+            ops.push({ op: "connect", element_id: element.id, node_ids: [...previous.nodes], geometry });
+          }
+        } else if (nodesChanged || geometryChanged) {
           ops.push({ op: "connect", element_id: element.id, node_ids: [...element.nodes], geometry });
         }
       }
@@ -840,6 +982,7 @@ export class CircuitDocument {
       y2: element.y2,
       nodes: [...element.nodes],
       params: { ...element.params },
+      winding_description: element.winding_description,
     }));
     if (ops.length) {
       const result = await transport.send("topology_edit", {
@@ -854,10 +997,17 @@ export class CircuitDocument {
       }
       baseline = this.elements.map((element) => {
         const previous = before.get(element.id);
+        const windingChanged = element.kind === "custom_transformer" &&
+          previous?.winding_description !== element.winding_description;
         return {
           id: element.id,
           kind: element.kind,
-          nodes: [...element.nodes],
+          nodes: [...(windingChanged && previous ? previous.nodes : element.nodes)],
+          winding_description: !previous
+            ? undefined
+            : windingChanged
+              ? previous.winding_description
+              : element.winding_description,
           params: previous ? { ...previous.params } : {},
         };
       });
@@ -887,6 +1037,26 @@ export class CircuitDocument {
         return result;
       }
       succeededParams.set(element.id, changed);
+    }
+    for (const element of this.elements) {
+      if (element.kind !== "custom_transformer") continue;
+      const previous = baselineMap.get(element.id);
+      if (!previous || previous.winding_description === element.winding_description) continue;
+      const result = await transport.send("winding_description_edit", {
+        base_revision: transport.revision,
+        element_id: element.id,
+        winding_description: element.winding_description,
+        nodes: [...element.nodes],
+      });
+      if (!result.ok) {
+        this.synced = baseline.map((item) => {
+          const succeeded = succeededParams.get(item.id);
+          return succeeded ? { ...item, params: { ...item.params, ...succeeded } } : item;
+        });
+        return result;
+      }
+      previous.nodes = [...element.nodes];
+      previous.winding_description = element.winding_description;
     }
     this.synced = clone(this.elements);
     return { ok: true };

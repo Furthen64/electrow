@@ -1,4 +1,10 @@
-import { CircuitDocument, terminalPoints, TERMINAL_SWAP_PAIRS, GRID } from "../web/js/circuit.js";
+import {
+  CircuitDocument,
+  parseCustomWindingDescription,
+  terminalPoints,
+  TERMINAL_SWAP_PAIRS,
+  GRID,
+} from "../web/js/circuit.js";
 
 let failures = 0;
 function check(name, cond, detail = "") {
@@ -170,6 +176,35 @@ check("insertCopies originals intact", doc.find(r).x === 100 && doc.find(r).y ==
   const r4 = d4.add("resistor", 100, 100, 200, 100, null, null, ["nA", "nB"]);
   d4.moveSelection([r4], 60, 40);
   check("plain move keeps logical nodes", JSON.stringify(d4.find(r4).nodes) === JSON.stringify(["nA", "nB"]));
+}
+
+{
+  const d5 = new CircuitDocument();
+  const custom = d5.add("custom_transformer", 100, 100, 200, 100);
+  check("custom transformer default winding parses", parseCustomWindingDescription("1:1")?.nodeCount === 4);
+  check("custom transformer default posts", terminalPoints(d5.find(custom)).length === 4);
+  d5.setWindingDescription(custom, "1+1:1");
+  check("custom transformer tap changes terminal count", d5.find(custom).nodes.length === 5);
+  check("custom transformer invalid description rejected", !d5.setWindingDescription(custom, "1:1:1"));
+
+  const commands = [];
+  const transport = {
+    revision: 0,
+    async send(command, args) {
+      commands.push({ command, args });
+      this.revision += 1;
+      return { ok: true };
+    },
+  };
+  await d5.sync(transport);
+  commands.length = 0;
+  d5.setWindingDescription(custom, "1:1");
+  await d5.sync(transport);
+  check(
+    "winding edit is sent atomically without topology connect",
+    commands.length === 1 && commands[0].command === "winding_description_edit",
+  );
+  check("winding edit carries new terminal list", commands[0]?.args.nodes.length === 4);
 }
 
 console.log(failures ? `${failures} FAILURES` : "ALL OK");

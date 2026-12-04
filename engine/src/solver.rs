@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
 use crate::json::Value;
@@ -6,6 +6,7 @@ use crate::models;
 
 pub const DEFAULT_DT_S: f64 = 5e-6;
 const MAX_STEP_DIAGNOSTICS: usize = 16;
+const MAX_TRANSMISSION_HISTORY_SAMPLES: usize = 1_000_000;
 const PIVOT_EPSILON: f64 = 1e-12;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -105,6 +106,7 @@ pub struct Element {
     pub kind: String,
     pub nodes: Vec<String>,
     pub params: HashMap<String, f64>,
+    pub winding_description: Option<String>,
 }
 
 impl Element {
@@ -112,11 +114,15 @@ impl Element {
         let params = models::model_spec(&kind)
             .map(|spec| spec.default_params())
             .unwrap_or_default();
+        let winding_description = (kind == "custom_transformer")
+            .then(|| models::default_custom_transformer_description(nodes.len()))
+            .flatten();
         Self {
             id,
             kind,
             nodes,
             params,
+            winding_description,
         }
     }
 
@@ -125,7 +131,24 @@ impl Element {
             element_id: self.id.clone(),
             parameter: "kind".to_string(),
         })?;
-        if self.nodes.len() != spec.terminals.len() {
+        let expected_terminals = if self.kind == "custom_transformer" {
+            let description =
+                self.winding_description
+                    .as_deref()
+                    .ok_or_else(|| Diagnostic::InvalidValue {
+                        element_id: self.id.clone(),
+                        parameter: "winding_description".to_string(),
+                    })?;
+            models::parse_custom_transformer_description(description)
+                .map_err(|_| Diagnostic::InvalidValue {
+                    element_id: self.id.clone(),
+                    parameter: "winding_description".to_string(),
+                })?
+                .node_count
+        } else {
+            spec.terminals.len()
+        };
+        if self.nodes.len() != expected_terminals {
             return Err(Diagnostic::InvalidValue {
                 element_id: self.id.clone(),
                 parameter: "nodes".to_string(),
@@ -172,6 +195,8 @@ pub struct ElementState {
     pub g: f64,
     pub v4: f64,
     pub v5: f64,
+    pub coil_i: Vec<f64>,
+    pub coil_v: Vec<f64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -343,7 +368,27 @@ enum ElementMeta {
         source1: f64,
         source2: f64,
     },
+    MultiCoupledInductor {
+        pairs: Vec<(usize, usize)>,
+        coefficients: Vec<Vec<f64>>,
+        sources: Vec<f64>,
+    },
+    TransmissionLine {
+        left: (usize, usize),
+        right: (usize, usize),
+        impedance: f64,
+        delay_s: f64,
+        delayed_left: f64,
+        delayed_right: f64,
+    },
     None,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct WaveSample {
+    time_s: f64,
+    left: f64,
+    right: f64,
 }
 
 struct Assembly {
@@ -367,6 +412,7 @@ pub struct Circuit {
     node_index: HashMap<String, usize>,
     voltage_sources: Vec<String>,
     state: State,
+    transmission_history: HashMap<String, VecDeque<WaveSample>>,
     pub time_s: f64,
     pub current_dt: f64,
     pub settings: SolverSettings,
@@ -418,12 +464,7 @@ fn is_driving_source(kind: &str) -> bool {
 
 fn is_voltage_limited_current(element: &Element) -> bool {
     element.kind == "current_source"
-        && element
-            .params
-            .get("max_voltage_v")
-            .copied()
-            .unwrap_or(0.0)
-            > 0.0
+        && element.params.get("max_voltage_v").copied().unwrap_or(0.0) > 0.0
 }
 
 pub fn waveform_voltage(kind: &str, params: &HashMap<String, f64>, time_s: f64) -> f64 {
@@ -499,10 +540,7 @@ pub fn waveform_voltage(kind: &str, params: &HashMap<String, f64>, time_s: f64) 
                 .copied()
                 .unwrap_or(1000.0)
                 .max(1e-12);
-            let signal = params
-                .get("signal_frequency_hz")
-                .copied()
-                .unwrap_or(40.0);
+            let signal = params.get("signal_frequency_hz").copied().unwrap_or(40.0);
             if !amplitude.is_finite() || !carrier.is_finite() || !signal.is_finite() {
                 return 0.0;
             }
@@ -516,10 +554,7 @@ pub fn waveform_voltage(kind: &str, params: &HashMap<String, f64>, time_s: f64) 
                 .copied()
                 .unwrap_or(800.0)
                 .max(1e-12);
-            let signal = params
-                .get("signal_frequency_hz")
-                .copied()
-                .unwrap_or(40.0);
+            let signal = params.get("signal_frequency_hz").copied().unwrap_or(40.0);
             let deviation = params.get("deviation_hz").copied().unwrap_or(200.0);
             if !amplitude.is_finite()
                 || !carrier.is_finite()
@@ -577,11 +612,7 @@ fn transformer_coefficients(
         element_id: element.id.clone(),
         parameter: parameter.to_string(),
     };
-    let l1 = element
-        .params
-        .get("inductance_h")
-        .copied()
-        .unwrap_or(1e-3);
+    let l1 = element.params.get("inductance_h").copied().unwrap_or(1e-3);
     let ratio = element.params.get("turns_ratio").copied().unwrap_or(1.0);
     let coupling = element
         .params
@@ -614,19 +645,117 @@ fn transformer_coefficients(
     if !determinant.is_finite() || determinant <= 0.0 {
         return Err(invalid("coupling_coefficient"));
     }
-    let ts = if element
-        .params
-        .get("backward_euler")
-        .copied()
-        .unwrap_or(0.0)
-        == 1.0
-    {
+    let ts = if element.params.get("backward_euler").copied().unwrap_or(0.0) == 1.0 {
         dt
     } else {
         dt * 0.5
     };
     let deti = 1.0 / determinant;
-    Ok((l2 * deti * ts, -m * deti * ts, -m * deti * ts, l1 * deti * ts))
+    Ok((
+        l2 * deti * ts,
+        -m * deti * ts,
+        -m * deti * ts,
+        l1 * deti * ts,
+    ))
+}
+
+fn multi_transformer_windings(
+    element: &Element,
+) -> Result<(Vec<(usize, usize)>, Vec<f64>), Diagnostic> {
+    let invalid = |parameter: &'static str| Diagnostic::InvalidValue {
+        element_id: element.id.clone(),
+        parameter: parameter.to_string(),
+    };
+    match element.kind.as_str() {
+        "tapped_transformer" => {
+            let ratio = element.params.get("turns_ratio").copied().unwrap_or(1.0);
+            if !ratio.is_finite() || ratio <= 0.0 {
+                return Err(invalid("turns_ratio"));
+            }
+            Ok((
+                vec![(0, 1), (2, 3), (3, 4)],
+                vec![1.0, ratio * 0.5, ratio * 0.5],
+            ))
+        }
+        "custom_transformer" => {
+            let description = element
+                .winding_description
+                .as_deref()
+                .ok_or_else(|| invalid("winding_description"))?;
+            let parsed = models::parse_custom_transformer_description(description)
+                .map_err(|_| invalid("winding_description"))?;
+            Ok((
+                parsed
+                    .windings
+                    .iter()
+                    .map(|winding| (winding.node_a, winding.node_b))
+                    .collect(),
+                parsed
+                    .windings
+                    .iter()
+                    .map(|winding| winding.ratio)
+                    .collect(),
+            ))
+        }
+        _ => Err(invalid("kind")),
+    }
+}
+
+fn multi_transformer_coefficients(
+    element: &Element,
+    dt: f64,
+) -> Result<(Vec<(usize, usize)>, Vec<Vec<f64>>), Diagnostic> {
+    let invalid = |parameter: &'static str| Diagnostic::InvalidValue {
+        element_id: element.id.clone(),
+        parameter: parameter.to_string(),
+    };
+    let base_inductance = element.params.get("inductance_h").copied().unwrap_or(1e-3);
+    let coupling = element
+        .params
+        .get("coupling_coefficient")
+        .copied()
+        .unwrap_or(0.999);
+    if !base_inductance.is_finite() || base_inductance <= 0.0 {
+        return Err(invalid("inductance_h"));
+    }
+    if !coupling.is_finite() || coupling <= 0.0 || coupling >= 1.0 {
+        return Err(invalid("coupling_coefficient"));
+    }
+    let (pairs, ratios) = multi_transformer_windings(element)?;
+    let mut inductance = vec![vec![0.0; ratios.len()]; ratios.len()];
+    for (index, ratio) in ratios.iter().enumerate() {
+        inductance[index][index] = base_inductance * ratio * ratio;
+    }
+    for row in 0..ratios.len() {
+        for column in 0..row {
+            let polarity = ratios[row].signum() * ratios[column].signum();
+            let mutual =
+                coupling * (inductance[row][row] * inductance[column][column]).sqrt() * polarity;
+            inductance[row][column] = mutual;
+            inductance[column][row] = mutual;
+        }
+    }
+    if inductance.iter().flatten().any(|value| !value.is_finite()) {
+        return Err(invalid("inductance_h"));
+    }
+
+    let scale = if element.params.get("backward_euler").copied().unwrap_or(0.0) == 1.0 {
+        dt
+    } else {
+        dt * 0.5
+    };
+    let size = inductance.len();
+    let mut coefficients = vec![vec![0.0; size]; size];
+    for column in 0..size {
+        let mut matrix = inductance.clone();
+        let mut rhs = vec![0.0; size];
+        rhs[column] = 1.0;
+        let inverse_column = lu_solve_in_place(&mut matrix, &mut rhs)?;
+        for row in 0..size {
+            coefficients[row][column] = inverse_column[row] * scale;
+        }
+    }
+    Ok((pairs, coefficients))
 }
 
 fn clamp_compliance_vd(previous_vd: f64, vd: f64, max_voltage_v: f64) -> f64 {
@@ -774,6 +903,7 @@ impl Circuit {
             node_index: HashMap::new(),
             voltage_sources: Vec::new(),
             state: State::default(),
+            transmission_history: HashMap::new(),
             time_s: 0.0,
             current_dt: DEFAULT_DT_S,
             settings: SolverSettings::default(),
@@ -816,6 +946,8 @@ impl Circuit {
                                 g: 0.0,
                                 v4: 0.0,
                                 v5: 0.0,
+                                coil_i: Vec::new(),
+                                coil_v: Vec::new(),
                             },
                         );
                     }
@@ -837,6 +969,8 @@ impl Circuit {
                                 g: 0.0,
                                 v4: 0.0,
                                 v5: 0.0,
+                                coil_i: Vec::new(),
+                                coil_v: Vec::new(),
                             },
                         );
                     }
@@ -861,10 +995,16 @@ impl Circuit {
                                 v: 0.0,
                                 i: if primary.is_finite() { primary } else { 0.0 },
                                 v2: 0.0,
-                                v3: if secondary.is_finite() { secondary } else { 0.0 },
+                                v3: if secondary.is_finite() {
+                                    secondary
+                                } else {
+                                    0.0
+                                },
                                 g: 0.0,
                                 v4: 0.0,
                                 v5: 0.0,
+                                coil_i: Vec::new(),
+                                coil_v: Vec::new(),
                             },
                         );
                     }
@@ -966,7 +1106,12 @@ impl Circuit {
                     .get(&element.nodes[2])
                     .copied()
                     .unwrap_or(0.0);
-                let state = self.state.elements.get(&element.id).cloned().unwrap_or_default();
+                let state = self
+                    .state
+                    .elements
+                    .get(&element.id)
+                    .cloned()
+                    .unwrap_or_default();
                 let drain_current = Self::mosfet_drain_current(element, state.i, &state);
                 Some((
                     element.id.clone(),
@@ -1012,6 +1157,67 @@ impl Circuit {
                 _ => None,
             };
         }
+        if element.kind == "tapped_transformer" {
+            let state = self.state.elements.get(element_id);
+            return match quantity {
+                "voltage" | "primary_voltage" => Some(state.map(|entry| entry.v).unwrap_or(0.0)),
+                "secondary_voltage" => Some(state.map(|entry| entry.v2 + entry.v4).unwrap_or(0.0)),
+                "secondary_half_a_voltage" => Some(state.map(|entry| entry.v2).unwrap_or(0.0)),
+                "secondary_half_b_voltage" => Some(state.map(|entry| entry.v4).unwrap_or(0.0)),
+                "current" | "primary_current" => Some(state.map(|entry| entry.i).unwrap_or(0.0)),
+                "secondary_current" | "secondary_half_a_current" => {
+                    Some(state.map(|entry| entry.v3).unwrap_or(0.0))
+                }
+                "secondary_half_b_current" => Some(state.map(|entry| entry.v5).unwrap_or(0.0)),
+                _ => None,
+            };
+        }
+        if element.kind == "custom_transformer" {
+            let state = self.state.elements.get(element_id);
+            let values = |voltage: bool| {
+                let entry = state?;
+                let values = if voltage {
+                    &entry.coil_v
+                } else {
+                    &entry.coil_i
+                };
+                values.first().copied()
+            };
+            if matches!(quantity, "voltage" | "primary_voltage") {
+                return Some(values(true).unwrap_or(0.0));
+            }
+            if matches!(quantity, "current" | "primary_current") {
+                return Some(values(false).unwrap_or(0.0));
+            }
+            for (prefix, voltage) in [("winding_", true), ("winding_", false)] {
+                let suffix = if voltage { "_voltage" } else { "_current" };
+                if let Some(index) = quantity
+                    .strip_prefix(prefix)
+                    .and_then(|value| value.strip_suffix(suffix))
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .filter(|index| *index > 0)
+                {
+                    let entry = state?;
+                    let values = if voltage {
+                        &entry.coil_v
+                    } else {
+                        &entry.coil_i
+                    };
+                    return values.get(index - 1).copied();
+                }
+            }
+            return None;
+        }
+        if element.kind == "transmission_line" {
+            let state = self.state.elements.get(element_id);
+            return match quantity {
+                "voltage" | "port1_voltage" => Some(state.map(|entry| entry.v).unwrap_or(0.0)),
+                "port2_voltage" => Some(state.map(|entry| entry.v2).unwrap_or(0.0)),
+                "current" | "port1_current" => Some(state.map(|entry| entry.i).unwrap_or(0.0)),
+                "port2_current" => Some(state.map(|entry| entry.v3).unwrap_or(0.0)),
+                _ => None,
+            };
+        }
         if element.nodes.len() < 2 && !is_single_terminal_source(&element.kind) {
             return None;
         }
@@ -1022,12 +1228,7 @@ impl Circuit {
             .copied()
             .unwrap_or(0.0);
         let b_node = element.nodes.get(1).or_else(|| self.node_ids.first())?;
-        let b = self
-            .state
-            .node_voltages
-            .get(b_node)
-            .copied()
-            .unwrap_or(0.0);
+        let b = self.state.node_voltages.get(b_node).copied().unwrap_or(0.0);
         let voltage = a - b;
         if quantity == "voltage" {
             return match element.kind.as_str() {
@@ -1097,7 +1298,9 @@ impl Circuit {
                             .elements
                             .get(element_id)
                             .map(|state| state.i)
-                            .unwrap_or_else(|| element.params.get("current_a").copied().unwrap_or(0.0)),
+                            .unwrap_or_else(|| {
+                                element.params.get("current_a").copied().unwrap_or(0.0)
+                            }),
                     )
                 } else {
                     Some(element.params.get("current_a").copied()?)
@@ -1213,6 +1416,7 @@ impl Circuit {
                     }
                     self.elements.retain(|e| e.id != id);
                     self.state.elements.remove(&id);
+                    self.transmission_history.remove(&id);
                     self.raw_nodes.remove(&id);
                 }
                 Operation::Connect { id, nodes } => {
@@ -1276,6 +1480,39 @@ impl Circuit {
         element.params.insert(key.to_string(), value);
         element.validate()?;
         self.refresh_diagnostics();
+        Ok(())
+    }
+
+    pub fn set_winding_description(
+        &mut self,
+        element_id: &str,
+        description: String,
+        nodes: Vec<String>,
+    ) -> Result<(), Diagnostic> {
+        let Some(index) = self
+            .elements
+            .iter()
+            .position(|element| element.id == element_id)
+        else {
+            return Err(Diagnostic::InvalidValue {
+                element_id: element_id.to_string(),
+                parameter: "id".to_string(),
+            });
+        };
+        let mut candidate = self.elements[index].clone();
+        if candidate.kind != "custom_transformer" {
+            return Err(Diagnostic::InvalidValue {
+                element_id: element_id.to_string(),
+                parameter: "winding_description".to_string(),
+            });
+        }
+        candidate.winding_description = Some(description);
+        candidate.nodes = nodes.clone();
+        candidate.validate()?;
+        self.elements[index] = candidate;
+        self.raw_nodes.insert(element_id.to_string(), nodes);
+        self.state.elements.remove(element_id);
+        self.analyze();
         Ok(())
     }
 
@@ -1396,8 +1633,14 @@ impl Circuit {
             if is_single_terminal_source(&element.kind) && element.nodes.len() == 1 {
                 if let Some(reference) = self.node_ids.first() {
                     let output = &element.nodes[0];
-                    adjacency.entry(output.clone()).or_default().push(reference.clone());
-                    adjacency.entry(reference.clone()).or_default().push(output.clone());
+                    adjacency
+                        .entry(output.clone())
+                        .or_default()
+                        .push(reference.clone());
+                    adjacency
+                        .entry(reference.clone())
+                        .or_default()
+                        .push(output.clone());
                 }
             }
         }
@@ -1431,11 +1674,7 @@ impl Circuit {
                         nodes.push(reference.clone());
                     }
                 }
-                (
-                    element.id.clone(),
-                    element.kind.clone(),
-                    nodes,
-                )
+                (element.id.clone(), element.kind.clone(), nodes)
             })
             .collect();
         if !conductors.is_empty()
@@ -1533,6 +1772,7 @@ impl Circuit {
 
     pub fn reset(&mut self) {
         self.state = State::default();
+        self.transmission_history.clear();
         self.time_s = 0.0;
         self.current_dt = DEFAULT_DT_S;
         self.good_steps = 0;
@@ -1745,6 +1985,40 @@ impl Circuit {
         conductance + (target - conductance) * (1.0 - (-dt / time_constant).exp())
     }
 
+    fn delayed_wave(&self, element_id: &str, time_s: f64, left: bool) -> f64 {
+        if time_s < 0.0 {
+            return 0.0;
+        }
+        let Some(samples) = self.transmission_history.get(element_id) else {
+            return 0.0;
+        };
+        if samples.is_empty() || time_s < samples[0].time_s {
+            return 0.0;
+        }
+        let mut low = 0usize;
+        let mut high = samples.len();
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if samples[middle].time_s <= time_s {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        let before = samples[low.saturating_sub(1)];
+        let value = |sample: WaveSample| if left { sample.left } else { sample.right };
+        if low >= samples.len() {
+            return value(before);
+        }
+        let after = samples[low];
+        let span = after.time_s - before.time_s;
+        if span <= 0.0 {
+            return value(before);
+        }
+        let fraction = (time_s - before.time_s) / span;
+        value(before) + (value(after) - value(before)) * fraction
+    }
+
     fn assemble(
         &self,
         matrix: &mut Matrix,
@@ -1860,11 +2134,7 @@ impl Circuit {
                 }
                 "current_source" => {
                     let current = element.params.get("current_a").copied().unwrap_or(0.0);
-                    let max_voltage = element
-                        .params
-                        .get("max_voltage_v")
-                        .copied()
-                        .unwrap_or(0.0);
+                    let max_voltage = element.params.get("max_voltage_v").copied().unwrap_or(0.0);
                     if max_voltage > 0.0 {
                         let previous_vd = state
                             .elements
@@ -1943,12 +2213,8 @@ impl Circuit {
                     }
                     let (a1, a2, a3, a4) = transformer_coefficients(element, dt)?;
                     let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
-                    let backward = element
-                        .params
-                        .get("backward_euler")
-                        .copied()
-                        .unwrap_or(0.0)
-                        == 1.0;
+                    let backward =
+                        element.params.get("backward_euler").copied().unwrap_or(0.0) == 1.0;
                     let (source1, source2) = if backward {
                         (previous.i, previous.v3)
                     } else {
@@ -1972,6 +2238,107 @@ impl Circuit {
                             a4,
                             source1,
                             source2,
+                        },
+                    );
+                }
+                "tapped_transformer" | "custom_transformer" => {
+                    let (pairs, coefficients) = if dc {
+                        let (pairs, _) = multi_transformer_windings(element)?;
+                        let mut conductances = vec![vec![0.0; pairs.len()]; pairs.len()];
+                        for (index, row) in conductances.iter_mut().enumerate() {
+                            row[index] = 1e9;
+                        }
+                        (pairs, conductances)
+                    } else {
+                        multi_transformer_coefficients(element, dt)?
+                    };
+                    let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
+                    let mut sources = vec![0.0; pairs.len()];
+                    if !dc {
+                        let backward =
+                            element.params.get("backward_euler").copied().unwrap_or(0.0) == 1.0;
+                        for row in 0..pairs.len() {
+                            sources[row] = previous.coil_i.get(row).copied().unwrap_or(0.0);
+                            if !backward {
+                                for column in 0..pairs.len() {
+                                    sources[row] += coefficients[row][column]
+                                        * previous.coil_v.get(column).copied().unwrap_or(0.0);
+                                }
+                            }
+                        }
+                    }
+                    for row in 0..pairs.len() {
+                        let (from_a, from_b) = pairs[row];
+                        for column in 0..pairs.len() {
+                            let conductance = coefficients[row][column];
+                            if row == column {
+                                matrix.stamp_conductance(idxs[from_a], idxs[from_b], conductance);
+                            } else {
+                                let (to_a, to_b) = pairs[column];
+                                matrix.stamp_vccs(
+                                    idxs[from_a],
+                                    idxs[from_b],
+                                    idxs[to_a],
+                                    idxs[to_b],
+                                    conductance,
+                                );
+                            }
+                        }
+                        matrix.stamp_current(idxs[from_a], idxs[from_b], sources[row]);
+                    }
+                    meta.insert(
+                        element.id.clone(),
+                        ElementMeta::MultiCoupledInductor {
+                            pairs: pairs
+                                .iter()
+                                .map(|(from, to)| (idxs[*from], idxs[*to]))
+                                .collect(),
+                            coefficients,
+                            sources,
+                        },
+                    );
+                }
+                "transmission_line" => {
+                    let impedance = element
+                        .params
+                        .get("characteristic_impedance_ohm")
+                        .copied()
+                        .unwrap_or(75.0);
+                    let delay_s = element.params.get("delay_s").copied().unwrap_or(1e-3);
+                    if !impedance.is_finite() || impedance <= 0.0 {
+                        return Err(Diagnostic::InvalidValue {
+                            element_id: element.id.clone(),
+                            parameter: "characteristic_impedance_ohm".to_string(),
+                        });
+                    }
+                    if !delay_s.is_finite() || delay_s <= 0.0 {
+                        return Err(Diagnostic::InvalidValue {
+                            element_id: element.id.clone(),
+                            parameter: "delay_s".to_string(),
+                        });
+                    }
+                    if dc {
+                        matrix.stamp_conductance(idxs[0], idxs[1], 1e9);
+                        matrix.stamp_conductance(idxs[2], idxs[3], 1e9);
+                        meta.insert(element.id.clone(), ElementMeta::None);
+                        continue;
+                    }
+                    let delayed_left = self.delayed_wave(&element.id, self.time_s - delay_s, false);
+                    let delayed_right = self.delayed_wave(&element.id, self.time_s - delay_s, true);
+                    let conductance = 1.0 / impedance;
+                    matrix.stamp_conductance(idxs[0], idxs[2], conductance);
+                    matrix.stamp_current(idxs[0], idxs[2], -delayed_left * conductance);
+                    matrix.stamp_conductance(idxs[1], idxs[3], conductance);
+                    matrix.stamp_current(idxs[1], idxs[3], -delayed_right * conductance);
+                    meta.insert(
+                        element.id.clone(),
+                        ElementMeta::TransmissionLine {
+                            left: (idxs[0], idxs[2]),
+                            right: (idxs[1], idxs[3]),
+                            impedance,
+                            delay_s,
+                            delayed_left,
+                            delayed_right,
                         },
                     );
                 }
@@ -2148,6 +2515,7 @@ impl Circuit {
                 .insert(node.clone(), voltages.get(index).copied().unwrap_or(0.0));
         }
         let unknown_offset = self.node_ids.len().saturating_sub(1);
+        let mut pending_wave_samples = Vec::new();
         for element in &self.elements {
             if element.nodes.len() < 2
                 && !(is_single_terminal_source(&element.kind) && element.nodes.len() == 1)
@@ -2205,21 +2573,9 @@ impl Circuit {
                     source1,
                     source2,
                 }) => {
-                    let primary_b = self
-                        .node_index
-                        .get(&element.nodes[2])
-                        .copied()
-                        .unwrap_or(0);
-                    let secondary_a = self
-                        .node_index
-                        .get(&element.nodes[1])
-                        .copied()
-                        .unwrap_or(0);
-                    let secondary_b = self
-                        .node_index
-                        .get(&element.nodes[3])
-                        .copied()
-                        .unwrap_or(0);
+                    let primary_b = self.node_index.get(&element.nodes[2]).copied().unwrap_or(0);
+                    let secondary_a = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
+                    let secondary_b = self.node_index.get(&element.nodes[3]).copied().unwrap_or(0);
                     let primary_voltage = voltages.get(a).copied().unwrap_or(0.0)
                         - voltages.get(primary_b).copied().unwrap_or(0.0);
                     let secondary_voltage = voltages.get(secondary_a).copied().unwrap_or(0.0)
@@ -2228,6 +2584,69 @@ impl Circuit {
                     entry.v2 = secondary_voltage;
                     entry.i = a1 * primary_voltage + a2 * secondary_voltage + source1;
                     entry.v3 = a3 * primary_voltage + a4 * secondary_voltage + source2;
+                }
+                Some(ElementMeta::MultiCoupledInductor {
+                    pairs,
+                    coefficients,
+                    sources,
+                }) => {
+                    let coil_voltages: Vec<f64> = pairs
+                        .iter()
+                        .map(|(from, to)| {
+                            voltages.get(*from).copied().unwrap_or(0.0)
+                                - voltages.get(*to).copied().unwrap_or(0.0)
+                        })
+                        .collect();
+                    let coil_currents: Vec<f64> = pairs
+                        .iter()
+                        .enumerate()
+                        .map(|(row, _)| {
+                            sources.get(row).copied().unwrap_or(0.0)
+                                + coefficients[row]
+                                    .iter()
+                                    .zip(&coil_voltages)
+                                    .map(|(coefficient, voltage)| coefficient * voltage)
+                                    .sum::<f64>()
+                        })
+                        .collect();
+                    entry.v = coil_voltages.first().copied().unwrap_or(0.0);
+                    entry.i = coil_currents.first().copied().unwrap_or(0.0);
+                    entry.v2 = coil_voltages.get(1).copied().unwrap_or(0.0);
+                    entry.v3 = coil_currents.get(1).copied().unwrap_or(0.0);
+                    entry.v4 = coil_voltages.get(2).copied().unwrap_or(0.0);
+                    entry.v5 = coil_currents.get(2).copied().unwrap_or(0.0);
+                    entry.coil_v = coil_voltages;
+                    entry.coil_i = coil_currents;
+                }
+                Some(ElementMeta::TransmissionLine {
+                    left,
+                    right,
+                    impedance,
+                    delay_s,
+                    delayed_left,
+                    delayed_right,
+                }) => {
+                    let left_voltage = voltages.get(left.0).copied().unwrap_or(0.0)
+                        - voltages.get(left.1).copied().unwrap_or(0.0);
+                    let right_voltage = voltages.get(right.0).copied().unwrap_or(0.0)
+                        - voltages.get(right.1).copied().unwrap_or(0.0);
+                    let left_current = (left_voltage - delayed_left) / impedance;
+                    let right_current = (right_voltage - delayed_right) / impedance;
+                    entry.v = left_voltage;
+                    entry.i = left_current;
+                    entry.v2 = right_voltage;
+                    entry.v3 = right_current;
+                    if dt > 0.0 {
+                        pending_wave_samples.push((
+                            element.id.clone(),
+                            *delay_s,
+                            WaveSample {
+                                time_s: self.time_s + dt,
+                                left: 2.0 * left_voltage - delayed_left,
+                                right: 2.0 * right_voltage - delayed_right,
+                            },
+                        ));
+                    }
                 }
                 _ => match element.kind.as_str() {
                     "bjt" => {
@@ -2300,11 +2719,8 @@ impl Circuit {
                     "current_source" => {
                         entry.v = voltage;
                         if is_voltage_limited_current(element) {
-                            let max_voltage = element
-                                .params
-                                .get("max_voltage_v")
-                                .copied()
-                                .unwrap_or(0.0);
+                            let max_voltage =
+                                element.params.get("max_voltage_v").copied().unwrap_or(0.0);
                             let vd = -voltage;
                             entry.v4 = vd;
                             entry.i = voltage_limited_current(
@@ -2333,6 +2749,32 @@ impl Circuit {
                 entry.v2 = sample;
                 entry.v3 = noise_voltage(&element.params, sample as u64);
             }
+        }
+        for (element_id, delay_s, sample) in &pending_wave_samples {
+            let cutoff = sample.time_s - delay_s;
+            let history = self.transmission_history.get(element_id);
+            let mut drop_count = 0usize;
+            if let Some(history) = history {
+                while history.len().saturating_sub(drop_count) > 1
+                    && history[drop_count + 1].time_s < cutoff
+                {
+                    drop_count += 1;
+                }
+            }
+            if history.map_or(0, VecDeque::len) - drop_count >= MAX_TRANSMISSION_HISTORY_SAMPLES {
+                return Err(Diagnostic::InvalidValue {
+                    element_id: element_id.clone(),
+                    parameter: "delay_s".to_string(),
+                });
+            }
+        }
+        for (element_id, delay_s, sample) in pending_wave_samples {
+            let history = self.transmission_history.entry(element_id).or_default();
+            let cutoff = sample.time_s - delay_s;
+            while history.len() > 1 && history.get(1).is_some_and(|next| next.time_s < cutoff) {
+                history.pop_front();
+            }
+            history.push_back(sample);
         }
         self.state = state;
         self.time_s += dt;
@@ -2886,8 +3328,9 @@ mod tests {
             ("amplitude_v", 2.0),
         ]);
         let expected = |t: f64| {
-            let cycles = 100.0 * t + 50.0 / (std::f64::consts::TAU * 10.0)
-                * (1.0 - (std::f64::consts::TAU * 10.0 * t).cos());
+            let cycles = 100.0 * t
+                + 50.0 / (std::f64::consts::TAU * 10.0)
+                    * (1.0 - (std::f64::consts::TAU * 10.0 * t).cos());
             2.0 * (std::f64::consts::TAU * cycles).sin()
         };
         for t in [0.0, 0.005, 0.0125, 0.025, 0.05, 0.1] {
@@ -2900,11 +3343,7 @@ mod tests {
 
     #[test]
     fn seeded_noise_is_bounded_and_reproducible() {
-        let p = params(&[
-            ("amplitude_v", 2.0),
-            ("bias_v", 1.0),
-            ("noise_seed", 7.0),
-        ]);
+        let p = params(&[("amplitude_v", 2.0), ("bias_v", 1.0), ("noise_seed", 7.0)]);
         for index in 1..64 {
             let sample = noise_voltage(&p, index);
             assert!(sample >= -1.0 && sample <= 3.0);
@@ -3394,7 +3833,12 @@ mod tests {
         let mut circuit = transformer_circuit(0.0, 100.0);
         let mut forward = Vec::new();
         for _ in 0..2000 {
-            assert!(!circuit.step(2e-6, 1).failed);
+            let outcome = circuit.step(2e-6, 1);
+            assert!(
+                !outcome.failed,
+                "{outcome:?}; diagnostics={:?}",
+                circuit.diagnostics
+            );
             forward.push((
                 circuit.measurement("tx", "voltage").unwrap(),
                 circuit.measurement("tx", "secondary_voltage").unwrap(),
@@ -3403,8 +3847,12 @@ mod tests {
             ));
         }
         let window = &forward[forward.len() - 500..];
-        let primary_peak = window.iter().fold(0.0f64, |peak, sample| peak.max(sample.0.abs()));
-        let secondary_peak = window.iter().fold(0.0f64, |peak, sample| peak.max(sample.1.abs()));
+        let primary_peak = window
+            .iter()
+            .fold(0.0f64, |peak, sample| peak.max(sample.0.abs()));
+        let secondary_peak = window
+            .iter()
+            .fold(0.0f64, |peak, sample| peak.max(sample.1.abs()));
         assert!((primary_peak - 10.0).abs() < 1e-6);
         assert!(
             secondary_peak > 17.0 && secondary_peak < 20.0,
@@ -3423,7 +3871,9 @@ mod tests {
             assert!(!reversed.step(2e-6, 1).failed);
             reverse.push(reversed.measurement("tx", "secondary_voltage").unwrap());
         }
-        for ((_, voltage, _, _), inverted) in window.iter().zip(reverse[reverse.len() - 500..].iter()) {
+        for ((_, voltage, _, _), inverted) in
+            window.iter().zip(reverse[reverse.len() - 500..].iter())
+        {
             assert!(
                 (voltage + inverted).abs() < 0.2,
                 "reversed polarity should invert secondary: {voltage} vs {inverted}"
@@ -3439,6 +3889,159 @@ mod tests {
         circuit.reset();
         assert!((circuit.measurement("tx", "current").unwrap() - 0.25).abs() < 1e-12);
         assert!((circuit.measurement("tx", "secondary_current").unwrap() + 0.1).abs() < 1e-12);
+    }
+
+    #[test]
+    fn tapped_transformer_reports_total_secondary_ratio() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("gnd", "ground", &["gnd"]),
+                op_add("src", "sine_source", &["p", "gnd"]),
+                op_add(
+                    "tx",
+                    "tapped_transformer",
+                    &["p", "gnd", "s_top", "gnd", "s_bottom"],
+                ),
+                op_add("load", "resistor", &["s_top", "s_bottom"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "src", "amplitude_v", 10.0);
+        param(&mut circuit, "src", "frequency_hz", 1000.0);
+        param(&mut circuit, "tx", "inductance_h", 0.01);
+        param(&mut circuit, "tx", "turns_ratio", 2.0);
+        param(&mut circuit, "tx", "coupling_coefficient", 0.999);
+        param(&mut circuit, "load", OHM, 100.0);
+        circuit.settings.adaptive = false;
+        circuit.settings.min_dt_s = 2e-6;
+        circuit.settings.max_dt_s = 2e-6;
+
+        let mut primary_peak = 0.0f64;
+        let mut secondary_peak = 0.0f64;
+        for _ in 0..2000 {
+            let outcome = circuit.step(2e-6, 1);
+            assert!(
+                !outcome.failed,
+                "{outcome:?}; diagnostics={:?}",
+                circuit.diagnostics
+            );
+            primary_peak = primary_peak.max(circuit.measurement("tx", "voltage").unwrap().abs());
+            secondary_peak = secondary_peak.max(
+                circuit
+                    .measurement("tx", "secondary_voltage")
+                    .unwrap()
+                    .abs(),
+            );
+        }
+        assert!((primary_peak - 10.0).abs() < 1e-6);
+        assert!(
+            secondary_peak > 17.0 && secondary_peak < 20.0,
+            "tapped secondary peak was {secondary_peak}"
+        );
+    }
+
+    #[test]
+    fn custom_transformer_tapped_primary_preserves_ratio() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("gnd", "ground", &["gnd"]),
+                op_add("src", "sine_source", &["p", "gnd"]),
+                op_add("tx", "custom_transformer", &["p", "mid", "gnd", "s", "gnd"]),
+                op_add("load", "resistor", &["s", "gnd"]),
+            ])
+            .unwrap();
+        circuit
+            .set_winding_description(
+                "tx",
+                "1+1:1".to_string(),
+                ["p", "mid", "gnd", "s", "gnd"]
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect(),
+            )
+            .unwrap();
+        param(&mut circuit, "src", "amplitude_v", 10.0);
+        param(&mut circuit, "src", "frequency_hz", 1000.0);
+        param(&mut circuit, "tx", "inductance_h", 0.01);
+        param(&mut circuit, "tx", "coupling_coefficient", 0.999);
+        param(&mut circuit, "load", OHM, 100.0);
+        circuit.settings.adaptive = false;
+        circuit.settings.min_dt_s = 2e-6;
+        circuit.settings.max_dt_s = 2e-6;
+
+        let mut primary_peak = 0.0f64;
+        let mut secondary_peak = 0.0f64;
+        for _ in 0..2000 {
+            assert!(!circuit.step(2e-6, 1).failed);
+            primary_peak = primary_peak.max(circuit.measurement("src", "voltage").unwrap().abs());
+            secondary_peak = secondary_peak.max(
+                circuit
+                    .measurement("tx", "winding_3_voltage")
+                    .unwrap()
+                    .abs(),
+            );
+        }
+        assert!((primary_peak - 10.0).abs() < 1e-6);
+        assert!(
+            secondary_peak > 4.0 && secondary_peak < 5.2,
+            "custom secondary peak was {secondary_peak}"
+        );
+    }
+
+    #[test]
+    fn transmission_line_delays_matched_step_without_reflection() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("gnd", "ground", &["gnd"]),
+                op_add("src", "voltage_source", &["src_v", "gnd"]),
+                op_add("series", "resistor", &["src_v", "left_a"]),
+                op_add(
+                    "line",
+                    "transmission_line",
+                    &["left_a", "right_a", "gnd", "gnd"],
+                ),
+                op_add("load", "resistor", &["right_a", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "src", VOLT, 2.0);
+        param(&mut circuit, "series", OHM, 75.0);
+        param(&mut circuit, "line", "delay_s", 1e-3);
+        param(&mut circuit, "line", "characteristic_impedance_ohm", 75.0);
+        param(&mut circuit, "load", OHM, 75.0);
+        circuit.settings.adaptive = false;
+        circuit.settings.min_dt_s = 1e-4;
+        circuit.settings.max_dt_s = 1e-4;
+
+        let mut before_arrival = 0.0f64;
+        for _ in 0..9 {
+            let outcome = circuit.step(1e-4, 1);
+            assert!(
+                !outcome.failed,
+                "{outcome:?}; diagnostics={:?}",
+                circuit.diagnostics
+            );
+            before_arrival = circuit.measurement("line", "port2_voltage").unwrap();
+        }
+        assert!(
+            before_arrival.abs() < 1e-9,
+            "early output was {before_arrival}"
+        );
+        for _ in 0..5 {
+            let outcome = circuit.step(1e-4, 1);
+            assert!(
+                !outcome.failed,
+                "{outcome:?}; diagnostics={:?}",
+                circuit.diagnostics
+            );
+        }
+        let arrived = circuit.measurement("line", "port2_voltage").unwrap();
+        assert!((arrived - 1.0).abs() < 0.1, "arrived output was {arrived}");
+        circuit.reset();
+        assert_eq!(circuit.time_s(), 0.0);
+        assert_eq!(circuit.measurement("line", "port2_voltage"), Some(0.0));
+        assert!(!circuit.transmission_history.contains_key("line"));
     }
 
     fn sweep_source_circuit() -> Circuit {
@@ -3529,11 +4132,7 @@ mod tests {
         circuit.settings.adaptive = false;
         circuit.settings.min_dt_s = 1e-3;
         circuit.settings.max_dt_s = 1e-3;
-        let noise_params = params(&[
-            ("amplitude_v", 2.0),
-            ("bias_v", 1.0),
-            ("noise_seed", 7.0),
-        ]);
+        let noise_params = params(&[("amplitude_v", 2.0), ("bias_v", 1.0), ("noise_seed", 7.0)]);
         let mut first = Vec::new();
         for index in 1..=6 {
             assert!(!circuit.step(1e-3, 1).failed);
@@ -3585,11 +4184,10 @@ mod tests {
         assert!(!circuit.step(1e-3, 1).failed);
         assert_eq!(
             voltage(&circuit, "out"),
-            noise_voltage(&params(&[
-                ("amplitude_v", 2.0),
-                ("bias_v", 0.0),
-                ("noise_seed", 7.0),
-            ]), 1)
+            noise_voltage(
+                &params(&[("amplitude_v", 2.0), ("bias_v", 0.0), ("noise_seed", 7.0),]),
+                1
+            )
         );
     }
 
@@ -4247,7 +4845,11 @@ mod tests {
         param(&mut circuit, "m1", "max_id_a", 0.2);
 
         let outcome = circuit.step(5e-6, 1);
-        assert!(!outcome.failed, "rating warnings must not stop simulation: {:?}", outcome.diagnostics);
+        assert!(
+            !outcome.failed,
+            "rating warnings must not stop simulation: {:?}",
+            outcome.diagnostics
+        );
         assert!(circuit.closed_loop());
         let diagnostics = circuit.all_diagnostics();
         assert!(diagnostics.iter().any(|diagnostic| matches!(

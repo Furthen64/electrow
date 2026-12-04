@@ -109,10 +109,13 @@ pub(crate) fn parse_element_line(
         ));
     }
     if type_token != "162"
+        && type_token != "169"
+        && type_token != "171"
         && type_token != "170"
         && type_token != "172"
         && type_token != "200"
         && type_token != "201"
+        && type_token != "406"
         && token_is_header_type(&type_token)
     {
         // Numeric type id: either a scope (403) or other unsupported ids.
@@ -156,4 +159,3 @@ pub(crate) fn parse_element_line(
         tokens: tokens[6..].to_vec(),
     }))
 }
-

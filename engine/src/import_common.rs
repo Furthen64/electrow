@@ -131,7 +131,11 @@ fn transformer_posts(geometry: &Geometry, reverse: bool) -> Vec<(i64, i64)> {
     } else {
         (geometry.y2 - geometry.y1).saturating_abs().max(32)
     };
-    let width = if vertical { -magnitude as f64 } else { magnitude as f64 };
+    let width = if vertical {
+        -magnitude as f64
+    } else {
+        magnitude as f64
+    };
     let offset = -(dsign as f64) * width * flip;
     let mut posts = vec![
         first,
@@ -143,6 +147,77 @@ fn transformer_posts(geometry: &Geometry, reverse: bool) -> Vec<(i64, i64)> {
         posts.swap(1, 3);
     }
     posts
+}
+
+fn offset_point(start: (i64, i64), end: (i64, i64), fraction: f64, offset: f64) -> (i64, i64) {
+    interp_point2(start, end, fraction, -offset)[0]
+}
+
+fn tapped_transformer_posts(geometry: &Geometry) -> Vec<(i64, i64)> {
+    let start = (geometry.x1, geometry.y1);
+    let end = (geometry.x2, geometry.y2);
+    if start == end {
+        return Vec::new();
+    }
+    let flip = if geometry.flags & 1 != 0 { -1.0 } else { 1.0 };
+    vec![
+        start,
+        offset_point(start, end, 0.0, 64.0 * flip),
+        end,
+        offset_point(start, end, 1.0, 32.0 * flip),
+        offset_point(start, end, 1.0, 64.0 * flip),
+    ]
+}
+
+fn custom_transformer_posts(element: &CircuitElement, geometry: &Geometry) -> Vec<(i64, i64)> {
+    let Some(description) = element.winding_description.as_deref() else {
+        return Vec::new();
+    };
+    let Ok(parsed) = crate::models::parse_custom_transformer_description(description) else {
+        return Vec::new();
+    };
+    let start = (geometry.x1, geometry.y1);
+    let end = (geometry.x2, geometry.y2);
+    if start == end {
+        return Vec::new();
+    }
+    let primary_count = parsed
+        .windings
+        .iter()
+        .take_while(|winding| winding.primary)
+        .count();
+    let mut points = vec![None; parsed.node_count];
+    for primary in [true, false] {
+        let group: Vec<_> = parsed
+            .windings
+            .iter()
+            .enumerate()
+            .filter(|(_, winding)| winding.primary == primary)
+            .collect();
+        let height = group.len() as f64 * 32.0
+            + group
+                .iter()
+                .take(group.len().saturating_sub(1))
+                .filter(|(index, _)| parsed.separators[*index] == ',')
+                .count() as f64
+                * 16.0;
+        let center_y = if primary { geometry.y1 } else { geometry.y2 };
+        let mut cursor = center_y as f64 - height / 2.0;
+        let x = if primary { geometry.x1 } else { geometry.x2 };
+        for (index, winding) in group {
+            points[winding.node_a] = Some((x, (cursor + 0.48).floor() as i64));
+            points[winding.node_b] = Some((x, (cursor + 32.0 + 0.48).floor() as i64));
+            cursor += if parsed.separators.get(index) == Some(&'+') {
+                32.0
+            } else {
+                48.0
+            };
+        }
+    }
+    if primary_count == 0 || points.iter().any(Option::is_none) {
+        return Vec::new();
+    }
+    points.into_iter().flatten().collect()
 }
 
 fn post_points(element: &CircuitElement) -> Result<Vec<(i64, i64)>, String> {
@@ -160,8 +235,14 @@ fn post_points(element: &CircuitElement) -> Result<Vec<(i64, i64)>, String> {
             } else {
                 1
             };
-            let posts =
-                bjt_posts(geometry.x1, geometry.y1, geometry.x2, geometry.y2, geometry.flags, pnp);
+            let posts = bjt_posts(
+                geometry.x1,
+                geometry.y1,
+                geometry.x2,
+                geometry.y2,
+                geometry.flags,
+                pnp,
+            );
             if posts.is_empty() {
                 return Err("zero-length BJT".to_string());
             }
@@ -191,22 +272,53 @@ fn post_points(element: &CircuitElement) -> Result<Vec<(i64, i64)>, String> {
             Ok(posts)
         }
         "transformer" => {
-            let reverse = element.params.get("reverse_polarity").copied().unwrap_or(0.0) == 1.0;
+            let reverse = element
+                .params
+                .get("reverse_polarity")
+                .copied()
+                .unwrap_or(0.0)
+                == 1.0;
             let posts = transformer_posts(geometry, reverse);
             if posts.is_empty() {
                 return Err("zero-length transformer".to_string());
             }
             Ok(posts)
         }
-        "ground"
-        | "voltage_rail"
-        | "variable_rail"
-        | "clock_source"
-        | "sweep_source"
-        | "am_source"
-        | "fm_source"
-        | "noise_source" => {
-            if element.kind != "ground" && geometry.x1 == geometry.x2 && geometry.y1 == geometry.y2 {
+        "tapped_transformer" => {
+            let posts = tapped_transformer_posts(geometry);
+            if posts.is_empty() {
+                return Err("zero-length tapped transformer".to_string());
+            }
+            Ok(posts)
+        }
+        "custom_transformer" => {
+            let posts = custom_transformer_posts(element, geometry);
+            if posts.is_empty() {
+                return Err("invalid or zero-length custom transformer".to_string());
+            }
+            Ok(posts)
+        }
+        "transmission_line" => {
+            let start = (geometry.x1, geometry.y1);
+            let end = (geometry.x2, geometry.y2);
+            if start == end {
+                return Err("zero-length transmission line".to_string());
+            }
+            let width = element.params.get("width").copied().unwrap_or(32.0);
+            if !width.is_finite() || width <= 0.0 || width > 1e6 {
+                return Err("invalid transmission-line width".to_string());
+            }
+            Ok(vec![
+                offset_point(start, end, 0.0, width),
+                offset_point(start, end, 1.0, width),
+                start,
+                end,
+            ])
+        }
+        "ground" | "voltage_rail" | "variable_rail" | "clock_source" | "sweep_source"
+        | "am_source" | "fm_source" | "noise_source" => {
+            if element.kind != "ground" && geometry.x1 == geometry.x2 && geometry.y1 == geometry.y2
+            {
                 return Err(format!("zero-length {}", element.kind));
             }
             Ok(vec![(geometry.x1, geometry.y1)])
@@ -239,7 +351,9 @@ fn node_for(
 /// rail sources expose their single output post).
 /// Elements whose geometry is degenerate fail as `GeometryFailure` and must
 /// be reported as unsupported records, never silently merged.
-pub(crate) fn assign_nodes(pending: Vec<PendingRecord>) -> (Vec<CircuitElement>, Vec<GeometryFailure>) {
+pub(crate) fn assign_nodes(
+    pending: Vec<PendingRecord>,
+) -> (Vec<CircuitElement>, Vec<GeometryFailure>) {
     let mut node_ids: HashMap<(i64, i64), String> = HashMap::new();
     let mut next_index = 1usize;
     let mut elements = Vec::new();
