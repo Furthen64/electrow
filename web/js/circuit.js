@@ -13,11 +13,18 @@ export const TERMINALS = {
   ground: 1,
   resistor: 2,
   voltage_source: 2,
+  voltage_rail: 1,
+  variable_rail: 1,
+  clock_source: 1,
   sine_source: 2,
   square_source: 2,
   triangle_source: 2,
   sawtooth_source: 2,
   pulse_source: 2,
+  sweep_source: 1,
+  am_source: 1,
+  fm_source: 1,
+  noise_source: 1,
   current_source: 2,
   capacitor: 2,
   inductor: 2,
@@ -34,6 +41,12 @@ export const TERMINALS = {
 export function terminalPoints(element) {
   const { kind, x, y, x2, y2 } = element;
   if (kind === "ground") return [{ x, y }];
+  if (
+    kind === "voltage_rail" || kind === "variable_rail" || kind === "clock_source" ||
+    kind === "sweep_source" || kind === "am_source" || kind === "fm_source" || kind === "noise_source"
+  ) {
+    return [{ x, y }];
+  }
   if (kind === "bjt" || kind === "mosfet") {
     return [{ x, y }, { x: x2, y: y2 }, { x: x2, y: y2 + GRID * 2 }];
   }
@@ -63,6 +76,7 @@ export const ENGINEERING_MULTIPLIERS = {
 
 export const UNIT_ALIASES = {
   ohm: ["ohm", "ohms", "Ω", "ω"],
+  hz: ["hz", "hertz"],
   v: ["v", "volt", "volts"],
   a: ["a", "amp", "amps", "ampere", "amperes"],
   f: ["f", "farad", "farads"],
@@ -130,12 +144,19 @@ export const DEFAULT_PARAMS = {
   ground: {},
   resistor: { resistance_ohm: 1000 },
   voltage_source: { voltage_v: 5 },
+  voltage_rail: { voltage_v: 5 },
+  variable_rail: { min_voltage_v: 0, max_voltage_v: 5, voltage_v: 5 },
+  clock_source: { amplitude_v: 2.5, frequency_hz: 100, bias_v: 2.5, phase_rad: 0, duty_cycle: 0.5 },
   sine_source: { amplitude_v: 5, frequency_hz: 100, bias_v: 0, phase_rad: 0 },
   square_source: { amplitude_v: 5, frequency_hz: 100, bias_v: 0, phase_rad: 0, duty_cycle: 0.5 },
   triangle_source: { amplitude_v: 5, frequency_hz: 100, bias_v: 0, phase_rad: 0 },
   sawtooth_source: { amplitude_v: 5, frequency_hz: 100, bias_v: 0, phase_rad: 0 },
   pulse_source: { amplitude_v: 5, frequency_hz: 1000, bias_v: 0, phase_rad: 0, pulse_width_s: 0.0005 },
-  current_source: { current_a: 0.001 },
+  sweep_source: { min_frequency_hz: 20, max_frequency_hz: 4000, amplitude_v: 5, sweep_time_s: 0.1, logarithmic: 0, bidirectional: 1 },
+  am_source: { carrier_frequency_hz: 1000, signal_frequency_hz: 40, amplitude_v: 5 },
+  fm_source: { carrier_frequency_hz: 800, signal_frequency_hz: 40, amplitude_v: 5, deviation_hz: 200 },
+  noise_source: { amplitude_v: 5, bias_v: 0, noise_seed: 1 },
+  current_source: { current_a: 0.001, max_voltage_v: 0 },
   capacitor: { capacitance_f: 1e-6 },
   inductor: { inductance_h: 1e-3 },
   diode: { is_a: 1e-12, emission: 1 },

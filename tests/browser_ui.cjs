@@ -179,7 +179,7 @@ async function main() {
     JSON.stringify(firstLoad)));
 
   const paletteLabels = await evaluate("[...document.querySelectorAll('#palette button')].map(b => b.textContent.trim())");
-  const expectedPalette = ["NPN", "PNP", "NMOS", "PMOS", "Vactrol", "Resistor", "Diode", "LED", "Zener", "Switch", "Ground"];
+  const expectedPalette = ["NPN", "PNP", "NMOS", "PMOS", "Vactrol", "Resistor", "Sweep source", "Diode", "LED", "Zener", "Switch", "Ground"];
   const palette = paletteLabels.length;
   results.push(report("palette renders NPN/PNP/NMOS/PMOS/Vactrol and existing components",
     expectedPalette.every((label) => paletteLabels.includes(label)), paletteLabels.join("|")));
@@ -845,10 +845,12 @@ async function main() {
   const channels = await evaluate(`(async () => {
     const s = window.__electrow.scope;
     const d = window.__electrow.documentModel;
-    d.add('voltage_source', 100, 300, 100, 400, 'vs', null, ['nA', 'nB']);
+    for (const element of [...d.elements]) d.remove(element.id);
+    await window.__electrow.editor.sync();
+    d.add('voltage_source', 100, 300, 100, 400, 'vs', null, ['nC', 'nD']);
     d.elements.find(x => x.id === 'vs').params.voltage_v = 5;
-    d.add('ground', 100, 400, 100, 400, 'g', null, ['nB']);
-    d.add('resistor', 100, 300, 300, 300, 'r', null, ['nA', 'nB']);
+    d.add('ground', 100, 400, 100, 400, 'g', null, ['nD']);
+    d.add('resistor', 100, 300, 300, 300, 'r', null, ['nC', 'nD']);
     await window.__electrow.editor.sync();
     const id = d.elements[0].id;
     document.getElementById('signal-id').value = id;
@@ -1020,6 +1022,121 @@ async function main() {
     Boolean(acSource.id) && acSource.count === 1 && acSource.ok,
     JSON.stringify(acSource)
   ));
+
+  const sweepSource = await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    const d = e.document;
+    const id = d.add('sweep_source', 100, 100, 100, 200);
+    await e.sync();
+    e.selected = id;
+    e.view.selected = id;
+    e.openProperties();
+    const input = [...document.querySelectorAll('#properties-panel .prop-input')]
+      .find((field) => field.dataset.key === 'max_frequency_hz');
+    const unit = input?.parentElement.querySelector('.prop-unit')?.textContent;
+    if (input) {
+      input.value = '2kHz';
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+    const result = {
+      id,
+      nodeCount: d.find(id)?.nodes.length || 0,
+      value: d.find(id)?.params.max_frequency_hz,
+      unit,
+      hasSweepTime: Boolean([...document.querySelectorAll('#properties-panel .prop-input')]
+        .find((field) => field.dataset.key === 'sweep_time_s'))
+    };
+    d.remove(id);
+    await e.sync();
+    return result;
+  })()`);
+  results.push(report(
+    "sweep source exposes single output and unit-aware sweep properties",
+    Boolean(sweepSource.id) && sweepSource.nodeCount === 1 &&
+      sweepSource.value === 2000 && sweepSource.unit === "Hz" && sweepSource.hasSweepTime,
+    JSON.stringify(sweepSource)
+  ));
+
+  const modulatedSources = await evaluate(`(async () => {
+    await window.__electrow.editor.newCircuit();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const e = window.__electrow.editor;
+    const d = e.document;
+    const result = {};
+    for (const [kind, keys] of [
+      ['am_source', ['carrier_frequency_hz', 'signal_frequency_hz', 'amplitude_v']],
+      ['fm_source', ['carrier_frequency_hz', 'signal_frequency_hz', 'amplitude_v', 'deviation_hz']],
+      ['noise_source', ['amplitude_v', 'bias_v', 'noise_seed']]
+    ]) {
+      const id = d.add(kind, 100, 100, 100, 200);
+      await e.sync();
+      e.selected = id;
+      e.view.selected = id;
+      e.openProperties();
+      const fields = [...document.querySelectorAll('#properties-panel .prop-input')];
+      result[kind] = {
+        nodeCount: d.find(id)?.nodes.length || 0,
+        keys: keys.every((key) => fields.some((field) => field.dataset.key === key)),
+        units: fields.map((field) => field.parentElement.querySelector('.prop-unit')?.textContent)
+      };
+      d.remove(id);
+      await e.sync();
+    }
+    return result;
+  })()`);
+  results.push(report(
+    "AM/FM/noise sources place as single-terminal units-aware properties",
+    ['am_source', 'fm_source', 'noise_source'].every((kind) =>
+      modulatedSources[kind]?.nodeCount === 1 && modulatedSources[kind]?.keys &&
+      modulatedSources[kind]?.units.includes('V')) &&
+    modulatedSources.am_source?.units.includes('Hz') &&
+    modulatedSources.fm_source?.units.includes('Hz'),
+    JSON.stringify(modulatedSources)
+  ));
+
+  const variableRail = await evaluate(`(async () => {
+    await window.__electrow.editor.newCircuit();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const e = window.__electrow.editor;
+    const d = e.document;
+    const id = d.add('variable_rail', 100, 100, 100, 200);
+    const load = d.add('resistor', 100, 100, 300, 100);
+    d.add('ground', 300, 100, 300, 100);
+    d.setParam(load, 'resistance_ohm', 1000);
+    await e.sync();
+    document.getElementById('btn-run').click();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const runningBeforeEdit = window.__electrow.view.snapshot?.running;
+    e.selected = id;
+    e.view.selected = id;
+    e.openProperties();
+    const slider = document.querySelector('.rail-slider-row input[type="range"]');
+    const presetNames = [...document.querySelectorAll('#prop-preset option')].map((option) => option.value);
+    if (slider) {
+      slider.value = '2.75';
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+      slider.dispatchEvent(new Event('change', { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    }
+    return {
+      id,
+      nodeCount: d.find(id)?.nodes.length || 0,
+      slider: Boolean(slider),
+      voltage: d.find(id)?.params.voltage_v,
+      hasRailPresets: presetNames.includes('variable-0-to-5v'),
+      status: document.getElementById('editor-status').textContent,
+      runningBeforeEdit
+    };
+  })()`);
+  results.push(report(
+    "variable rail exposes presets and changes output from its live slider",
+    Boolean(variableRail.id) && variableRail.nodeCount === 1 && variableRail.slider &&
+      variableRail.voltage === 2.75 && variableRail.hasRailPresets &&
+      variableRail.status.includes("2.75 V") && variableRail.runningBeforeEdit === true,
+    JSON.stringify(variableRail)
+  ));
+  await evaluate("document.getElementById('btn-pause').click()");
 
   const bounded = await evaluate(`(async () => {
     try {

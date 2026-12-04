@@ -42,18 +42,24 @@ Oracle: `ref_Vactrol/src/com/lushprojects/circuitjs1/client/CircuitLoader.java` 
 - Options header (optional, only if first line starts with `$`):
   `$ <flags> <maxTimeStep> <speed> <currentBar> <voltageRange> [powerBar [minTimeStep]]`
   - flags: bit 0 dots, bit 1 smallGrid, bit 2 hide volts (inverse), bit 3 power on, bit 4 hide values (inverse), bit 6 adjustTimeStep, bit 7 autoDCOnReset. We import flags intact plus derive `adjust_time_step`/`auto_dc_on_reset`; speed and currentBar are UI scales and are not stored.
-- Element lines: `<type> <x1> <y1> <x2> <y2> <flags> [params...]`, one per line. Type is a single character or numeric id; numeric ids are not supported (scopes = 403, models = 32/34/38, etc.) and are reported.
+- Element lines: `<type> <x1> <y1> <x2> <y2> <flags> [params...]`, one per line. Type is a single character or numeric id; numeric ids not listed in the supported table (scopes = 403, models = 32/34/38, etc.) are reported unsupported.
 - Special lines: `!`, `%`, `?`, `B` are ignored (afilter bookkeeping); `h` (hint), `o` (scope) and `.` (custom composite) are reported unsupported.
 
-Supported single-character ids in this slice and the parameter mapping:
+Supported Falstad ids in this slice and the parameter mapping:
 
 | id | Kind | Params (SI) | Notes |
 |---|---|---|---|
 | `w` | wire | — | |
 | `g` | ground | — | optional cosmetic symbolType token ignored |
 | `r` | resistor | `resistance_ohm` | |
-| `v` | voltage_source | `voltage_v = maxVoltage + bias` | only DC (waveform 0); legacy 4-token form supported |
-| `i` | current_source | `current_a` | voltage-limited (maxVoltage > 0) reported unsupported; 0 → 0.01 (reference behavior) |
+| `R` | voltage_rail / clock_source | rail: `voltage_v = maxVoltage + bias`; clock: `amplitude_v`, `frequency_hz`, `bias_v`, `phase_rad`, `duty_cycle` | DC rail uses waveform 0; clock uses waveform 2 with flag bit 0 set |
+| `172` | variable_rail | `voltage_v`, `max_voltage_v`, `min_voltage_v` | waveform 7; text import/export supported |
+| `v` | voltage_source / sine_source / square_source / triangle_source / sawtooth_source / pulse_source | DC: `voltage_v = maxVoltage + bias`; waveform: `amplitude_v`, `frequency_hz`, `bias_v`, `phase_rad`, optional `duty_cycle` | waveform 0 is DC; waveforms 1–5 map to the listed AC kinds; legacy 4-token DC form supported |
+| `170` | sweep_source | `min_frequency_hz`, `max_frequency_hz`, `amplitude_v`, `sweep_time_s` | Tokens follow flags in that order; flag bit 0 selects logarithmic sweep and bit 1 selects bidirectional sweep. One sweep time is the min-to-max ramp duration. XML `<sw>` imports attributes `mi`, `ma`, `mv`, and `sw`. |
+| `200` | am_source | `carrier_frequency_hz`, `signal_frequency_hz`, `amplitude_v` | Tokens: carrier, signal, peak voltage. XML `<AM>` uses `cf`, `sf`, `mv`. |
+| `201` | fm_source | `carrier_frequency_hz`, `signal_frequency_hz`, `amplitude_v`, `deviation_hz` | Tokens: carrier, signal, peak voltage, deviation. XML `<FM>` uses `cf`, `sf`, `mv`, `dv`. |
+| `n`, `R` (wf 6), `v` (wf 6) | noise_source | `amplitude_v`, `bias_v`, `noise_seed` | Seed is a no-op in the reference; Electrow stores it in the `n` phase token or XML `seed` attribute. Samples are drawn once per accepted step and repeat after reset. |
+| `i` | current_source | `current_a`, optional `max_voltage_v` | Compliance voltage > 0 enables a smooth tanh saturation companion model; 0 → 0.01 (reference behavior). XML `<i mv>` maps to `max_voltage_v`. |
 | `c` | capacitor | `capacitance_f` | initial state/series resistance reported as warnings (not stored) |
 | `l` | inductor | `inductance_h` | initial state/saturation reported as warnings |
 | `d` | diode | none (default model) | custom model names reported unsupported; fwdrop reported as warning |
@@ -71,7 +77,7 @@ Supported single-character ids in this slice and the parameter mapping:
 
 ## Limitations / follow-ups
 
-- Reference-format XML import (`<circuit>` root; elements `w g r v i c l d s t f` with attributes matching the reference's `XMLSerializer.dumpAttr`; options `f ts ic cb vr pb mts st`) — supported. Scope records, hint lines, models, adjustables, subcircuits, tests, test scopes, custom logic/composite and unknown tags are reported unsupported.
+- Reference-format XML import (`<circuit>` root; elements `w g R r v i c l d s t f sw AM FM` with attributes matching the reference's `XMLSerializer.dumpAttr`; options `f ts ic cb vr pb mts st`) — supported. `R` supports DC rails, flagged clock sources and waveform-6 noise; `sw` imports sweep sources; `AM`/`FM` import modulated sources; the numeric `172` variable-rail record is supported in text dumps only. Scope records, hint lines, models, adjustables, subcircuits, tests, test scopes, custom logic/composite and unknown tags are reported unsupported.
 - Reference comparison: text and XML imports of the same circuit produce identical documents (verified by `xml_matches_text_import_for_divider`).
 - Scope records, controlled sources, op-amps and digital gates remain unsupported and are reported, not substituted.
 - Initial transient state (capacitor voltages, inductor currents, BJT vbe/vbc) is not imported and is reported as a warning; the imported circuit starts from zero state.
@@ -93,8 +99,9 @@ Terminal order (engine `model_list`, browser properties panel, canvas drawing an
 
 | kind | post order (index 0 first) |
 |---|---|
-| wire / resistor / voltage_source / current_source / capacitor / inductor / diode / switch | `a`, `b` |
+| wire / resistor / voltage_source / current_source / capacitor / inductor / diode / switch / sine_source / square_source / triangle_source / sawtooth_source / pulse_source | `a`, `b` |
 | ground | `gnd` (single post) |
+| voltage_rail / variable_rail / clock_source / sweep_source / am_source / fm_source / noise_source | `out` (single post, referenced to `gnd`) |
 | bjt | `base`, `collector`, `emitter` |
 | mosfet | `gate`, `source`, `drain` |
 | mosfet_body | `gate`, `source`, `drain`, `body` |
@@ -105,7 +112,7 @@ Post coordinates are layout-only and are derived the same way in the browser:
 | kind | post positions |
 |---|---|
 | 2-post kinds | post 0 = `(x, y)`, post 1 = `(x2, y2)` |
-| ground | post 0 = `(x, y)` |
+| ground / voltage_rail / variable_rail / clock_source / sweep_source / am_source / fm_source / noise_source | post 0 = `(x, y)` |
 | bjt / mosfet | post 0 = `(x, y)`, post 1 = `(x2, y2)`, post 2 = `(x2, y2 + 2 × GRID)` |
 | mosfet_body | same first three posts; browser post 3 is `(x2 + GRID, y2 + GRID)`; Falstad import derives post 3 as the midpoint of the computed source/drain posts |
 | vactrol | post 0 = `(x, y)`, post 1 = `(x, y + 2 × GRID)`, post 2 = `(x2, y2)`, post 3 = `(x2, y2 + 2 × GRID)` |
@@ -116,6 +123,7 @@ Connectivity rules:
 - When the browser places a 2-post element, nodes are position-derived (`nodeId(post.x, post.y)`) unless an explicit node id is given. Multi-post elements and imported circuits keep their explicit node ids.
 - In the editor, a wire endpoint snaps to the nearest terminal post within 14 px; on snap, the wire's node id is that post's node id (this is what makes a wire join to a transistor base post). Snap using the snapped coordinates, but connectivity comes from the post's node id, not from recomputing nodes from the wire's endpoint.
 - Import is the one place where geometry meets connectivity: post geometry is computed using Falstad integer math for BJT/MOSFET terminals, including the derived MOSFET bulk post, and exact coordinate matches merge nodes; disconnected posts get fresh ids. Geometry in the stored document is display/import normalization and is not used to compute nodes at runtime.
+- CircuitJS XML `<sw>` records use attributes `mi`, `ma`, `mv`, and `sw` for minimum frequency, maximum frequency, peak voltage, and sweep time, with the same flag bits as the `170` text record. XML import is supported; export currently targets Falstad text only.
 - Engine export emits `geometry` (x1, y1, x2, y2) whenever the engine tracks it: imported circuits from their loaded document, browser-drawn circuits from the layout map updated by `topology_edit`. Documents without geometry (older files) load with the browser auto-layout fallback and are usable as-is.
 
 Invariants that every editor path must preserve:

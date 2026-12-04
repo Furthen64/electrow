@@ -20,11 +20,18 @@ export const PALETTE = [
   { label: "Vactrol", kind: "vactrol", defaults: {} },
   { label: "Resistor", kind: "resistor", defaults: {} },
   { label: "Voltage source", kind: "voltage_source", defaults: {} },
+  { label: "Voltage rail", kind: "voltage_rail", defaults: {} },
+  { label: "Variable rail", kind: "variable_rail", defaults: {} },
+  { label: "Clock", kind: "clock_source", defaults: {} },
   { label: "Sine source", kind: "sine_source", defaults: {} },
   { label: "Square source", kind: "square_source", defaults: {} },
   { label: "Triangle source", kind: "triangle_source", defaults: {} },
   { label: "Sawtooth source", kind: "sawtooth_source", defaults: {} },
   { label: "Pulse source", kind: "pulse_source", defaults: {} },
+  { label: "Sweep source", kind: "sweep_source", defaults: {} },
+  { label: "AM source", kind: "am_source", defaults: {} },
+  { label: "FM source", kind: "fm_source", defaults: {} },
+  { label: "Noise source", kind: "noise_source", defaults: {} },
   { label: "Current source", kind: "current_source", defaults: {} },
   { label: "Capacitor", kind: "capacitor", defaults: {} },
   { label: "Inductor", kind: "inductor", defaults: {} },
@@ -762,6 +769,32 @@ export class Editor {
           }
         });
       }
+      if (element.kind === "variable_rail") {
+        const min = element.params.min_voltage_v ?? 0;
+        const max = element.params.max_voltage_v ?? 5;
+        const row = document.createElement("label");
+        row.className = "rail-slider-row";
+        const label = document.createElement("span");
+        label.textContent = "Live output";
+        const slider = document.createElement("input");
+        slider.type = "range";
+        slider.min = String(min);
+        slider.max = String(max);
+        slider.step = "any";
+        slider.disabled = !Number.isFinite(min) || !Number.isFinite(max) || max <= min;
+        const voltage = element.params.voltage_v ?? 5;
+        slider.value = String(Math.max(min, Math.min(max, voltage)));
+        const value = document.createElement("output");
+        value.textContent = `${formatEngineering(Number(slider.value))} V`;
+        slider.addEventListener("input", () => {
+          value.textContent = `${formatEngineering(Number(slider.value))} V`;
+        });
+        slider.addEventListener("change", () => {
+          void this.applyVariableRailVoltage(element.id, Number(slider.value));
+        });
+        row.append(label, slider, value);
+        fields.append(row);
+      }
       this._pendingValues = previousValues;
     }
     const toggleBtn = panel.querySelector("[data-toggle-switch]");
@@ -846,6 +879,31 @@ export class Editor {
       return;
     }
     this.refreshPropertiesPanel();
+  }
+
+  async applyVariableRailVoltage(id, voltage) {
+    if (this.busy) {
+      this.status("Another edit is in progress");
+      this.refreshPropertiesPanel();
+      return false;
+    }
+    const element = this.document.find(id);
+    if (!element || element.kind !== "variable_rail" || !Number.isFinite(voltage)) return false;
+    if (element.params.voltage_v === voltage) return true;
+    const token = this.document.setParams(id, { voltage_v: voltage });
+    if (!token) return false;
+    const result = await this.sync();
+    if (result && !result.ok) {
+      const code = result.error?.code;
+      if (code !== "stale_revision" && code !== "session_lost") {
+        this.document.revertCommit(token);
+        this.status(`Variable rail update rejected: ${result.error?.message || "unknown"}`);
+      }
+      this.refreshPropertiesPanel();
+      return false;
+    }
+    this.status(`Variable rail set to ${formatEngineering(voltage)} V`);
+    return true;
   }
 
   async toggleSwitch(id) {

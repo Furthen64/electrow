@@ -108,7 +108,13 @@ pub(crate) fn parse_element_line(
             format!("line {line_no}: record kind {type_token:?} is not supported"),
         ));
     }
-    if type_token != "162" && token_is_header_type(&type_token) {
+    if type_token != "162"
+        && type_token != "170"
+        && type_token != "172"
+        && type_token != "200"
+        && type_token != "201"
+        && token_is_header_type(&type_token)
+    {
         // Numeric type id: either a scope (403) or other unsupported ids.
         return Err(DocDiagnostic::err(
             "unsupported_record",

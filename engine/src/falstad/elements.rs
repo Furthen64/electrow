@@ -10,6 +10,12 @@ pub(crate) fn map_kind(raw: &RawElement) -> Option<&'static str> {
         "w" => Some("wire"),
         "g" => Some("ground"),
         "r" => Some("resistor"),
+        "R" => Some("voltage_rail"),
+        "172" => Some("variable_rail"),
+        "170" => Some("sweep_source"),
+        "200" => Some("am_source"),
+        "201" => Some("fm_source"),
+        "n" => Some("noise_source"),
         "v" => Some("voltage_source"),
         "i" => Some("current_source"),
         "c" => Some("capacitor"),
@@ -166,6 +172,161 @@ pub(crate) fn parse_element(
             let resistance = parse_f64_token(raw, &raw.tokens, 0, "resistance")?;
             params.insert("resistance_ohm".to_string(), resistance);
         }
+        "voltage_rail" | "variable_rail" => {
+            let waveform: i64 = raw
+                .tokens
+                .first()
+                .ok_or_else(|| make_unsupported(raw, "rail record is missing waveform"))?
+                .parse()
+                .map_err(|_| {
+                    make_unsupported(raw, format!("bad rail waveform token {:?}", raw.tokens[0]))
+                })?;
+            let frequency = parse_f64_token(raw, &raw.tokens, 1, "frequency/current voltage")?;
+            let max_voltage = parse_f64_token(raw, &raw.tokens, 2, "maxVoltage")?;
+            let bias = raw
+                .tokens
+                .get(3)
+                .map(|token| {
+                    token.parse::<f64>().map_err(|_| {
+                        make_unsupported(raw, format!("bad bias token {token:?}"))
+                    })
+                })
+                .transpose()?
+                .unwrap_or(0.0);
+            if kind == "variable_rail" {
+                if waveform != 7 {
+                    return Err(make_unsupported(
+                        raw,
+                        format!("unsupported variable rail waveform ({waveform})"),
+                    ));
+                }
+                params.insert("min_voltage_v".to_string(), bias);
+                params.insert("max_voltage_v".to_string(), max_voltage);
+                params.insert("voltage_v".to_string(), frequency);
+                if raw.tokens.len() > 6 {
+                    warnings.push(format!(
+                        "line {}: variable rail slider label is not imported",
+                        raw.line
+                    ));
+                }
+            } else if waveform == 6 {
+                kind = "noise_source";
+                params.insert("amplitude_v".to_string(), max_voltage);
+                params.insert("bias_v".to_string(), bias);
+                params.insert("noise_seed".to_string(), 1.0);
+            } else if waveform == 0 {
+                params.insert("voltage_v".to_string(), max_voltage + bias);
+            } else if waveform == 2 && raw.flags & 1 != 0 {
+                kind = "clock_source";
+                params.insert("amplitude_v".to_string(), max_voltage);
+                params.insert("frequency_hz".to_string(), frequency);
+                params.insert("bias_v".to_string(), bias);
+                params.insert(
+                    "phase_rad".to_string(),
+                    raw.tokens
+                        .get(4)
+                        .map(|token| token.parse::<f64>())
+                        .transpose()
+                        .map_err(|_| make_unsupported(raw, "bad clock phase"))?
+                        .unwrap_or(0.0),
+                );
+                params.insert(
+                    "duty_cycle".to_string(),
+                    raw.tokens
+                        .get(5)
+                        .map(|token| token.parse::<f64>())
+                        .transpose()
+                        .map_err(|_| make_unsupported(raw, "bad clock duty cycle"))?
+                        .unwrap_or(0.5),
+                );
+            } else {
+                return Err(make_unsupported(
+                    raw,
+                    format!("unsupported rail waveform ({waveform})"),
+                ));
+            }
+        }
+        "sweep_source" => {
+            let min_frequency = parse_f64_token(raw, &raw.tokens, 0, "minimum frequency")?;
+            let max_frequency = parse_f64_token(raw, &raw.tokens, 1, "maximum frequency")?;
+            let amplitude = parse_f64_token(raw, &raw.tokens, 2, "maximum voltage")?;
+            let sweep_time = parse_f64_token(raw, &raw.tokens, 3, "sweep time")?;
+            if min_frequency <= 0.0
+                || max_frequency <= min_frequency
+                || amplitude <= 0.0
+                || sweep_time <= 0.0
+            {
+                return Err(make_unsupported(
+                    raw,
+                    "sweep frequencies, amplitude and time must be positive, with max frequency above min frequency",
+                ));
+            }
+            params.insert("min_frequency_hz".to_string(), min_frequency);
+            params.insert("max_frequency_hz".to_string(), max_frequency);
+            params.insert("amplitude_v".to_string(), amplitude);
+            params.insert("sweep_time_s".to_string(), sweep_time);
+            params.insert(
+                "logarithmic".to_string(),
+                if raw.flags & 1 != 0 { 1.0 } else { 0.0 },
+            );
+            params.insert(
+                "bidirectional".to_string(),
+                if raw.flags & 2 != 0 { 1.0 } else { 0.0 },
+            );
+        }
+        "am_source" | "fm_source" => {
+            let carrier = parse_f64_token(raw, &raw.tokens, 0, "carrier frequency")?;
+            let signal = parse_f64_token(raw, &raw.tokens, 1, "signal frequency")?;
+            let amplitude = parse_f64_token(raw, &raw.tokens, 2, "maximum voltage")?;
+            if carrier <= 0.0 || signal <= 0.0 || !carrier.is_finite() || !signal.is_finite() {
+                return Err(make_unsupported(
+                    raw,
+                    "carrier and signal frequencies must be positive and finite",
+                ));
+            }
+            if !amplitude.is_finite() || amplitude <= 0.0 {
+                return Err(make_unsupported(raw, "maximum voltage must be positive and finite"));
+            }
+            params.insert("carrier_frequency_hz".to_string(), carrier);
+            params.insert("signal_frequency_hz".to_string(), signal);
+            params.insert("amplitude_v".to_string(), amplitude);
+            if kind == "fm_source" {
+                let deviation =
+                    parse_f64_token(raw, &raw.tokens, 3, "frequency deviation")?;
+                if !deviation.is_finite() {
+                    return Err(make_unsupported(raw, "non-finite frequency deviation"));
+                }
+                params.insert("deviation_hz".to_string(), deviation);
+            }
+        }
+        "noise_source" => {
+            let max_voltage = parse_f64_token(raw, &raw.tokens, 2, "maximum voltage")?;
+            let bias = raw
+                .tokens
+                .get(3)
+                .map(|token| {
+                    token
+                        .parse::<f64>()
+                        .map_err(|_| make_unsupported(raw, format!("bad bias token {token:?}")))
+                })
+                .transpose()?
+                .unwrap_or(0.0);
+            let seed = raw
+                .tokens
+                .get(4)
+                .and_then(|token| token.parse::<f64>().ok())
+                .filter(|value| value.is_finite())
+                .unwrap_or(1.0);
+            if !max_voltage.is_finite() || max_voltage <= 0.0 || !bias.is_finite() {
+                return Err(make_unsupported(
+                    raw,
+                    "noise amplitude must be positive and bias finite",
+                ));
+            }
+            params.insert("amplitude_v".to_string(), max_voltage);
+            params.insert("bias_v".to_string(), bias);
+            params.insert("noise_seed".to_string(), seed);
+        }
         "voltage_source" => {
             // Dump layout: [waveform, frequency, maxVoltage, bias, phaseShift?, dutyCycle?].
             if raw.tokens.len() < 3 {
@@ -236,6 +397,7 @@ pub(crate) fn parse_element(
                 3 => ("triangle_source", HashMap::new()),
                 4 => ("sawtooth_source", HashMap::new()),
                 5 => ("pulse_source", HashMap::new()),
+                6 => ("noise_source", HashMap::new()),
                 _ => {
                     return Err(make_unsupported(
                         raw,
@@ -246,6 +408,17 @@ pub(crate) fn parse_element(
             ac_params.insert("amplitude_v".to_string(), max_voltage);
             ac_params.insert("frequency_hz".to_string(), frequency);
             ac_params.insert("bias_v".to_string(), bias);
+            if ac_kind == "noise_source" {
+                ac_params.remove("frequency_hz");
+                ac_params.insert("noise_seed".to_string(), 1.0);
+                return Ok(CircuitElement {
+                    id: String::new(),
+                    kind: ac_kind.to_string(),
+                    nodes: Vec::new(),
+                    params: ac_params,
+                    geometry: Some(geometry),
+                });
+            }
             if phase != 0.0 {
                 ac_params.insert("phase_rad".to_string(), phase);
             }
@@ -273,16 +446,16 @@ pub(crate) fn parse_element(
         "current_source" => {
             let current = parse_f64_token(raw, &raw.tokens, 0, "current")?;
             let max_voltage = parse_f64_token(raw, &raw.tokens, 1, "maxVoltage")?;
-            if max_voltage > 0.0 {
-                return Err(make_unsupported(
-                    raw,
-                    "voltage-limited current source is not supported",
-                ));
+            if max_voltage < 0.0 || !max_voltage.is_finite() || !current.is_finite() {
+                return Err(make_unsupported(raw, "invalid current or compliance voltage"));
             }
             params.insert(
                 "current_a".to_string(),
                 if current == 0.0 { 0.01 } else { current },
             );
+            if max_voltage > 0.0 {
+                params.insert("max_voltage_v".to_string(), max_voltage);
+            }
         }
         "capacitor" => {
             let capacitance = parse_f64_token(raw, &raw.tokens, 0, "capacitance")?;

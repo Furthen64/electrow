@@ -3,6 +3,13 @@ const COLORS = {
   wire: "#93a4bb",
   resistor: "#e7c56a",
   voltage_source: "#7ad7ff",
+  voltage_rail: "#7ad7ff",
+  variable_rail: "#7ad7ff",
+  clock_source: "#7ad7ff",
+  sweep_source: "#7ad7ff",
+  am_source: "#7ad7ff",
+  fm_source: "#7ad7ff",
+  noise_source: "#7ad7ff",
   current_source: "#ff9ecb",
   capacitor: "#a8e6a1",
   inductor: "#c3a6ff",
@@ -57,6 +64,9 @@ const WAVE_GLYPHS = {
   sawtooth_source(x) { return ((x * 0.25 + 0.5) % 1) * 2 - 1; },
   square_source(x) { return Math.sin(x) >= 0 ? 1 : -1; },
   pulse_source(x) { return ((x * 0.25 + 0.5) % 1) < 0.2 ? 1 : -0.4; },
+  am_source(x) { return Math.sin(x) * (0.5 + 0.5 * Math.sin(x * 0.25)); },
+  fm_source(x) { return Math.sin(x + 1.5 * Math.cos(x * 0.35)); },
+  noise_source(x) { return Math.sin(x * 17.3) * Math.sin(x * 5.1); },
 };
 
 function drawWaveGlyph(ctx, cx, cy, kind, color) {
@@ -74,6 +84,23 @@ function drawWaveGlyph(ctx, cx, cy, kind, color) {
   ctx.lineWidth = 2;
   ctx.strokeStyle = color;
   ctx.stroke();
+}
+
+function singleTerminalWaveSource(kind, color) {
+  return (ctx, element) => {
+    const [x1, y1, x2, y2] = endpoints(element);
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const length = Math.hypot(dx, dy) || 1;
+    const leadLength = Math.max(0, length - 17);
+    line(ctx, x1, y1, x1 + dx * leadLength / length, y1 + dy * leadLength / length, 2, color);
+    circle(ctx, x2, y2, 17, color);
+    drawWaveGlyph(ctx, x2, y2, kind, color);
+    const value = kind === "noise_source"
+      ? `${formatValue(element.params.amplitude_v ?? 0)}V`
+      : `${formatValue(element.params.carrier_frequency_hz ?? 0)}Hz`;
+    label(ctx, value, x2 + 26, y2 - 18, color);
+  };
 }
 
 function waveformSource(kind, color) {
@@ -126,6 +153,28 @@ const symbols = {
   triangle_source: waveformSource("triangle_source", "#7ad7ff"),
   sawtooth_source: waveformSource("sawtooth_source", "#7ad7ff"),
   pulse_source: waveformSource("pulse_source", "#7ad7ff"),
+  am_source: singleTerminalWaveSource("am_source", COLORS.am_source),
+  fm_source: singleTerminalWaveSource("fm_source", COLORS.fm_source),
+  noise_source: singleTerminalWaveSource("noise_source", COLORS.noise_source),
+  sweep_source(ctx, element) {
+    const [x1, y1, x2, y2] = endpoints(element);
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const length = Math.hypot(dx, dy) || 1;
+    const leadLength = Math.max(0, length - 17);
+    line(ctx, x1, y1, x1 + dx * leadLength / length, y1 + dy * leadLength / length, 2, COLORS.sweep_source);
+    circle(ctx, x2, y2, 17, COLORS.sweep_source);
+    ctx.beginPath();
+    for (let i = 0; i <= 48; i += 1) {
+      const progress = i / 48;
+      const x = x2 - 10 + progress * 20;
+      const y = y2 - Math.sin(progress * Math.PI * 2 * (1 + progress * 2)) * 6;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = COLORS.sweep_source;
+    ctx.stroke();
+  },
   voltage_source(ctx, element) {
     const [x1, y1, x2, y2] = endpoints(element);
     const cx = (x1 + x2) / 2;
@@ -142,6 +191,15 @@ const symbols = {
     line(ctx, cx - ux * 4 - px * 14, cy - uy * 4 - py * 14, cx - ux * 4 + px * 14, cy - uy * 4 + py * 14, 3, COLORS.voltage_source);
     line(ctx, cx + ux * 4 - px * 6, cy + uy * 4 - py * 6, cx + ux * 4 + px * 6, cy + uy * 4 + py * 6, 3, COLORS.voltage_source);
     label(ctx, `${formatValue(element.params.voltage_v)}V`, cx + 28, cy - 18, COLORS.voltage_source);
+  },
+  voltage_rail(ctx, element) {
+    drawRail(ctx, element, `${formatValue(element.params.voltage_v)}V`);
+  },
+  variable_rail(ctx, element) {
+    drawRail(ctx, element, `${formatValue(element.params.voltage_v)}V`);
+  },
+  clock_source(ctx, element) {
+    drawRail(ctx, element, "CLK");
   },
   current_source(ctx, element) {
     const [x1, y1, x2, y2] = endpoints(element);
@@ -384,6 +442,23 @@ const symbols = {
     }
   },
 };
+
+function drawRail(ctx, element, text) {
+  const [x1, y1, x2, y2] = endpoints(element);
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const length = Math.hypot(dx, dy) || 1;
+  const ux = dx / length;
+  const uy = dy / length;
+  const px = -uy;
+  const py = ux;
+  const leadLength = Math.max(0, length - 18);
+  const lx = x1 + ux * leadLength;
+  const ly = y1 + uy * leadLength;
+  line(ctx, x1, y1, lx, ly, 2, COLORS.voltage_rail);
+  line(ctx, lx - px * 10, ly - py * 10, lx + px * 10, ly + py * 10, 3, COLORS.voltage_rail);
+  label(ctx, text, x2 + px * 18, y2 + py * 18, COLORS.voltage_rail);
+}
 
 export function formatValue(value) {
   if (value === undefined) return "?";

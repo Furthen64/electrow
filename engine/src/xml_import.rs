@@ -6,7 +6,8 @@
 //!   </circuit>
 //!
 //! Each supported element maps onto the Electrow component set with the
-//! same model semantics as the text import (two-terminal endpoints, BJT/
+//! same model semantics as the text import (single-terminal rails, two-terminal
+//! endpoints, BJT/
 //! MOSFET post geometry). Unsupported tags (scopes, hints, custom logic,
 //! subcircuits, models, adjustables, test data) are collected as
 //! `UnsupportedRecord`s, never silently dropped.
@@ -424,8 +425,105 @@ fn process_element(tag: &str, index: usize, node: &XmlNode) -> ElementOutcome {
 
     let built = (|| -> Result<CircuitElement, UnsupportedRecord> {
         match tag {
+            "sw" => {
+                let min_frequency = node.attr_f64("mi").unwrap_or(20.0);
+                let max_frequency = node.attr_f64("ma").unwrap_or(4000.0);
+                let amplitude = node.attr_f64("mv").unwrap_or(5.0);
+                let sweep_time = node.attr_f64("sw").unwrap_or(0.1);
+                if !min_frequency.is_finite()
+                    || !max_frequency.is_finite()
+                    || !amplitude.is_finite()
+                    || !sweep_time.is_finite()
+                    || min_frequency <= 0.0
+                    || max_frequency <= min_frequency
+                    || amplitude <= 0.0
+                    || sweep_time <= 0.0
+                {
+                    return unsupported(index, tag, "invalid sweep frequencies, amplitude or time");
+                }
+                params.insert("min_frequency_hz".to_string(), min_frequency);
+                params.insert("max_frequency_hz".to_string(), max_frequency);
+                params.insert("amplitude_v".to_string(), amplitude);
+                params.insert("sweep_time_s".to_string(), sweep_time);
+                params.insert(
+                    "logarithmic".to_string(),
+                    if flags & 1 != 0 { 1.0 } else { 0.0 },
+                );
+                params.insert(
+                    "bidirectional".to_string(),
+                    if flags & 2 != 0 { 1.0 } else { 0.0 },
+                );
+                Ok(make_element("sw", "sweep_source", geometry, params))
+            }
+            "AM" | "FM" => {
+                let carrier = node.attr_f64("cf").unwrap_or(if tag == "AM" { 1000.0 } else { 800.0 });
+                let signal = node.attr_f64("sf").unwrap_or(40.0);
+                let amplitude = node.attr_f64("mv").unwrap_or(5.0);
+                if !carrier.is_finite()
+                    || carrier <= 0.0
+                    || !signal.is_finite()
+                    || signal <= 0.0
+                    || !amplitude.is_finite()
+                    || amplitude <= 0.0
+                {
+                    return unsupported(
+                        index,
+                        tag,
+                        "carrier/signal frequency and amplitude must be positive and finite",
+                    );
+                }
+                params.insert("carrier_frequency_hz".to_string(), carrier);
+                params.insert("signal_frequency_hz".to_string(), signal);
+                params.insert("amplitude_v".to_string(), amplitude);
+                if tag == "FM" {
+                    let deviation = node.attr_f64("dv").unwrap_or(200.0);
+                    if !deviation.is_finite() {
+                        return unsupported(index, tag, "non-finite frequency deviation");
+                    }
+                    params.insert("deviation_hz".to_string(), deviation);
+                }
+                Ok(make_element(tag, if tag == "AM" { "am_source" } else { "fm_source" }, geometry, params))
+            }
             "w" => Ok(make_element("w", "wire", geometry, params)),
             "g" => Ok(make_element("g", "ground", geometry, params)),
+            "R" => {
+                let waveform = node.attr_i64("wf").unwrap_or(0);
+                let max_voltage = node.attr_f64("maxv").unwrap_or(5.0);
+                let bias = node.attr_f64("bias").unwrap_or(0.0);
+                if waveform == 0 {
+                    params.insert("voltage_v".to_string(), max_voltage + bias);
+                    Ok(make_element("R", "voltage_rail", geometry, params))
+                } else if waveform == 6 {
+                    let seed = node.attr_f64("seed").unwrap_or(1.0);
+                    if !max_voltage.is_finite()
+                        || max_voltage <= 0.0
+                        || !bias.is_finite()
+                        || !seed.is_finite()
+                    {
+                        return unsupported(
+                            index,
+                            tag,
+                            "noise amplitude must be positive and bias/seed finite",
+                        );
+                    }
+                    params.insert("amplitude_v".to_string(), max_voltage);
+                    params.insert("bias_v".to_string(), bias);
+                    params.insert("noise_seed".to_string(), seed);
+                    Ok(make_element("R", "noise_source", geometry, params))
+                } else if waveform == 2 && flags & 1 != 0 {
+                    params.insert("amplitude_v".to_string(), max_voltage);
+                    params.insert(
+                        "frequency_hz".to_string(),
+                        node.attr_f64("fr").unwrap_or(100.0).max(1e-12),
+                    );
+                    params.insert("bias_v".to_string(), bias);
+                    params.insert("phase_rad".to_string(), node.attr_f64("phaseShift").unwrap_or(0.0));
+                    params.insert("duty_cycle".to_string(), node.attr_f64("dutyCycle").unwrap_or(0.5));
+                    Ok(make_element("R", "clock_source", geometry, params))
+                } else {
+                    unsupported(index, tag, format!("unsupported rail waveform ({waveform})"))
+                }
+            }
             "r" => {
                 let Some(resistance) = node.attr_f64("r") else {
                     return unsupported(index, tag, "missing resistance attribute");
@@ -464,6 +562,7 @@ fn process_element(tag: &str, index: usize, node: &XmlNode) -> ElementOutcome {
                     3 => ("triangle_source", HashMap::new()),
                     4 => ("sawtooth_source", HashMap::new()),
                     5 => ("pulse_source", HashMap::new()),
+                    6 => ("noise_source", HashMap::new()),
                     _ => {
                         return unsupported(
                             index,
@@ -475,6 +574,11 @@ fn process_element(tag: &str, index: usize, node: &XmlNode) -> ElementOutcome {
                 ac_params.insert("amplitude_v".to_string(), max_voltage);
                 ac_params.insert("frequency_hz".to_string(), frequency);
                 ac_params.insert("bias_v".to_string(), bias);
+                if waveform == 6 {
+                    ac_params.remove("frequency_hz");
+                    ac_params.insert("noise_seed".to_string(), 1.0);
+                    return Ok(make_element("v", "noise_source", geometry, ac_params));
+                }
                 if phase != 0.0 {
                     ac_params.insert("phase_rad".to_string(), phase);
                 }
@@ -494,19 +598,21 @@ fn process_element(tag: &str, index: usize, node: &XmlNode) -> ElementOutcome {
                 let Some(current) = node.attr_f64("cu") else {
                     return unsupported(index, tag, "missing current attribute");
                 };
-                if let Some(max_voltage) = node.attr_f64("mv") {
-                    if max_voltage > 0.0 {
-                        return unsupported(
-                            index,
-                            tag,
-                            "voltage-limited current source is not supported",
-                        );
-                    }
+                let max_voltage = node.attr_f64("mv").unwrap_or(0.0);
+                if !current.is_finite() || !max_voltage.is_finite() || max_voltage < 0.0 {
+                    return unsupported(
+                        index,
+                        tag,
+                        "invalid current or compliance voltage",
+                    );
                 }
                 params.insert(
                     "current_a".to_string(),
                     if current == 0.0 { 0.01 } else { current },
                 );
+                if max_voltage > 0.0 {
+                    params.insert("max_voltage_v".to_string(), max_voltage);
+                }
                 Ok(make_element("i", "current_source", geometry, params))
             }
             "c" => {
@@ -1026,6 +1132,73 @@ w 112 368 240 368 0
         let source = &import.document.elements[0];
         assert_eq!(source.kind, "voltage_source");
         assert_eq!(source.params.get("voltage_v"), Some(&10.0));
+    }
+
+    #[test]
+    fn xml_imports_single_terminal_rails_and_clock() {
+        let xml = "<circuit f=\"0\" ts=\"5.0E-6\" vr=\"10\">\n\
+          <R x=\"0 0 0 100\" f=\"0\" wf=\"0\" maxv=\"9\" bias=\"0\"/>\n\
+          <R x=\"100 0 100 100\" f=\"1\" wf=\"2\" fr=\"100\" maxv=\"2.5\" bias=\"2.5\" dutyCycle=\"0.25\"/>\n\
+        </circuit>";
+        let import = parse_xml_import(xml).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        let rail = &import.document.elements[0];
+        assert_eq!(rail.kind, "voltage_rail");
+        assert_eq!(rail.nodes.len(), 1);
+        assert_eq!(rail.params.get("voltage_v"), Some(&9.0));
+        let clock = &import.document.elements[1];
+        assert_eq!(clock.kind, "clock_source");
+        assert_eq!(clock.nodes.len(), 1);
+        assert_eq!(clock.params.get("frequency_hz"), Some(&100.0));
+        assert_eq!(clock.params.get("duty_cycle"), Some(&0.25));
+    }
+
+    #[test]
+    fn xml_imports_sweep_source_attributes_and_flag_bits() {
+        let xml = "<circuit f=\"0\" ts=\"5.0E-6\" vr=\"10\">\n\
+          <sw x=\"0 0 0 100\" f=\"3\" mi=\"10\" ma=\"2000\" mv=\"3.5\" sw=\"0.25\"/>\n\
+        </circuit>";
+        let import = parse_xml_import(xml).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        let sweep = &import.document.elements[0];
+        assert_eq!(sweep.kind, "sweep_source");
+        assert_eq!(sweep.nodes.len(), 1);
+        assert_eq!(sweep.params.get("min_frequency_hz"), Some(&10.0));
+        assert_eq!(sweep.params.get("max_frequency_hz"), Some(&2000.0));
+        assert_eq!(sweep.params.get("amplitude_v"), Some(&3.5));
+        assert_eq!(sweep.params.get("sweep_time_s"), Some(&0.25));
+        assert_eq!(sweep.params.get("logarithmic"), Some(&1.0));
+        assert_eq!(sweep.params.get("bidirectional"), Some(&1.0));
+    }
+
+    #[test]
+    fn xml_imports_modulated_noise_and_limited_current_sources() {
+        let xml = "<circuit f=\"0\" ts=\"5.0E-6\" vr=\"10\">\n\
+          <AM x=\"0 0 0 100\" f=\"0\" cf=\"1000\" sf=\"40\" mv=\"5\"/>\n\
+          <FM x=\"100 0 100 100\" f=\"0\" cf=\"800\" sf=\"40\" mv=\"4\" dv=\"200\"/>\n\
+          <R x=\"200 0 200 100\" f=\"0\" wf=\"6\" maxv=\"3\" bias=\"1.5\" seed=\"13\"/>\n\
+          <v x=\"300 0 300 100\" f=\"0\" wf=\"6\" maxv=\"2\" bias=\"-1\"/>\n\
+          <i x=\"400 0 400 100\" f=\"0\" cu=\"0.001\" mv=\"6\"/>\n\
+        </circuit>";
+        let import = parse_xml_import(xml).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        assert_eq!(import.document.elements.len(), 5);
+        let am = &import.document.elements[0];
+        assert_eq!(am.kind, "am_source");
+        assert_eq!(am.params.get("carrier_frequency_hz"), Some(&1000.0));
+        assert_eq!(am.params.get("signal_frequency_hz"), Some(&40.0));
+        let fm = &import.document.elements[1];
+        assert_eq!(fm.kind, "fm_source");
+        assert_eq!(fm.params.get("deviation_hz"), Some(&200.0));
+        let rail_noise = &import.document.elements[2];
+        assert_eq!(rail_noise.kind, "noise_source");
+        assert_eq!(rail_noise.params.get("noise_seed"), Some(&13.0));
+        assert_eq!(rail_noise.nodes.len(), 1);
+        let voltage_noise = &import.document.elements[3];
+        assert_eq!(voltage_noise.kind, "noise_source");
+        assert_eq!(voltage_noise.params.get("bias_v"), Some(&-1.0));
+        let current = &import.document.elements[4];
+        assert_eq!(current.params.get("max_voltage_v"), Some(&6.0));
     }
 
     #[test]

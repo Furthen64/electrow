@@ -357,16 +357,46 @@ pub(crate) fn is_source_kind(kind: &str) -> bool {
     matches!(
         kind,
         "voltage_source"
+            | "voltage_rail"
+            | "variable_rail"
+            | "clock_source"
             | "sine_source"
             | "square_source"
             | "triangle_source"
             | "sawtooth_source"
             | "pulse_source"
+            | "sweep_source"
+            | "am_source"
+            | "fm_source"
+            | "noise_source"
+    )
+}
+
+fn is_single_terminal_source(kind: &str) -> bool {
+    matches!(
+        kind,
+        "voltage_rail"
+            | "variable_rail"
+            | "clock_source"
+            | "sweep_source"
+            | "am_source"
+            | "fm_source"
+            | "noise_source"
     )
 }
 
 fn is_driving_source(kind: &str) -> bool {
     is_source_kind(kind) || kind == "current_source"
+}
+
+fn is_voltage_limited_current(element: &Element) -> bool {
+    element.kind == "current_source"
+        && element
+            .params
+            .get("max_voltage_v")
+            .copied()
+            .unwrap_or(0.0)
+            > 0.0
 }
 
 pub fn waveform_voltage(kind: &str, params: &HashMap<String, f64>, time_s: f64) -> f64 {
@@ -382,7 +412,7 @@ pub fn waveform_voltage(kind: &str, params: &HashMap<String, f64>, time_s: f64) 
     let frac = (time_s * frequency + phase / TWO_PI).rem_euclid(1.0);
     match kind {
         "sine_source" => bias + amplitude * (TWO_PI * frac).sin(),
-        "square_source" => {
+        "square_source" | "clock_source" => {
             let duty = params
                 .get("duty_cycle")
                 .copied()
@@ -407,8 +437,180 @@ pub fn waveform_voltage(kind: &str, params: &HashMap<String, f64>, time_s: f64) 
             let duty = (width * frequency).clamp(0.0, 1.0);
             bias + amplitude * if frac < duty { 1.0 } else { 0.0 }
         }
+        "sweep_source" => {
+            let min_frequency = params.get("min_frequency_hz").copied().unwrap_or(20.0);
+            let max_frequency = params.get("max_frequency_hz").copied().unwrap_or(4000.0);
+            let sweep_time = params.get("sweep_time_s").copied().unwrap_or(0.1);
+            if !min_frequency.is_finite()
+                || !max_frequency.is_finite()
+                || !sweep_time.is_finite()
+                || min_frequency <= 0.0
+                || max_frequency <= min_frequency
+                || sweep_time <= 0.0
+            {
+                return 0.0;
+            }
+            let logarithmic = params.get("logarithmic").copied().unwrap_or(0.0) == 1.0;
+            let bidirectional = params.get("bidirectional").copied().unwrap_or(1.0) == 1.0;
+            let phase = sweep_phase(
+                time_s.max(0.0),
+                min_frequency,
+                max_frequency,
+                sweep_time,
+                logarithmic,
+                bidirectional,
+            );
+            if phase.is_finite() {
+                amplitude * phase.sin()
+            } else {
+                0.0
+            }
+        }
+        "am_source" => {
+            let carrier = params
+                .get("carrier_frequency_hz")
+                .copied()
+                .unwrap_or(1000.0)
+                .max(1e-12);
+            let signal = params
+                .get("signal_frequency_hz")
+                .copied()
+                .unwrap_or(40.0);
+            if !amplitude.is_finite() || !carrier.is_finite() || !signal.is_finite() {
+                return 0.0;
+            }
+            let t = time_s.max(0.0);
+            let envelope = 0.5 * (1.0 + (TWO_PI * signal * t).sin());
+            amplitude * envelope * (TWO_PI * carrier * t).sin()
+        }
+        "fm_source" => {
+            let carrier = params
+                .get("carrier_frequency_hz")
+                .copied()
+                .unwrap_or(800.0)
+                .max(1e-12);
+            let signal = params
+                .get("signal_frequency_hz")
+                .copied()
+                .unwrap_or(40.0);
+            let deviation = params.get("deviation_hz").copied().unwrap_or(200.0);
+            if !amplitude.is_finite()
+                || !carrier.is_finite()
+                || !signal.is_finite()
+                || !deviation.is_finite()
+            {
+                return 0.0;
+            }
+            let t = time_s.max(0.0);
+            let cycles = if signal.abs() < 1e-12 {
+                carrier * t
+            } else {
+                carrier * t + deviation / (TWO_PI * signal) * (1.0 - (TWO_PI * signal * t).cos())
+            };
+            amplitude * (TWO_PI * cycles).sin()
+        }
         _ => bias,
     }
+}
+
+pub fn noise_voltage(params: &HashMap<String, f64>, index: u64) -> f64 {
+    let amplitude = params.get("amplitude_v").copied().unwrap_or(5.0);
+    let bias = params.get("bias_v").copied().unwrap_or(0.0);
+    let seed = params.get("noise_seed").copied().unwrap_or(1.0);
+    if !amplitude.is_finite() || !bias.is_finite() || !seed.is_finite() {
+        return bias.is_finite().then_some(bias).unwrap_or(0.0);
+    }
+    let seed_bits = seed as i64 as u64;
+    let mut z = seed_bits ^ index.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    let uniform = (z >> 11) as f64 / ((1u64 << 53) as f64);
+    bias + amplitude * (2.0 * uniform - 1.0)
+}
+
+fn voltage_limited_current(current_a: f64, max_voltage_v: f64, vd: f64) -> (f64, f64) {
+    let v_start = 0.95 * max_voltage_v;
+    let v_width = max_voltage_v - v_start;
+    let v_mid = (v_start + max_voltage_v) * 0.5;
+    let vt = (v_width / 5.0).max(1e-3);
+    let arg = (vd - v_mid) / vt;
+    let tanh_arg = arg.tanh();
+    let current = current_a * 0.5 * (1.0 - tanh_arg);
+    let slope = -current_a * 0.5 * (1.0 - tanh_arg * tanh_arg) / vt;
+    (current, slope)
+}
+
+fn clamp_compliance_vd(previous_vd: f64, vd: f64, max_voltage_v: f64) -> f64 {
+    let v_start = 0.95 * max_voltage_v;
+    let v_width = max_voltage_v - v_start;
+    let clamped = if previous_vd < v_start && vd > v_start {
+        v_start
+    } else if previous_vd > max_voltage_v && vd < max_voltage_v {
+        max_voltage_v
+    } else if (v_start..=max_voltage_v).contains(&previous_vd) {
+        let max_step = (v_width / 4.0).max(0.01);
+        vd.clamp(previous_vd - max_step, previous_vd + max_step)
+    } else {
+        vd
+    };
+    if clamped.is_finite() {
+        clamped
+    } else {
+        previous_vd
+    }
+}
+
+fn sweep_phase(
+    time_s: f64,
+    min_frequency_hz: f64,
+    max_frequency_hz: f64,
+    sweep_time_s: f64,
+    logarithmic: bool,
+    bidirectional: bool,
+) -> f64 {
+    let log_ratio = max_frequency_hz.ln() - min_frequency_hz.ln();
+    let ramp_integral = |duration: f64, reverse: bool| {
+        let duration = duration.clamp(0.0, sweep_time_s);
+        if logarithmic {
+            if log_ratio.abs() < 1e-14 {
+                min_frequency_hz * duration
+            } else if reverse {
+                max_frequency_hz * (-log_ratio * duration / sweep_time_s).exp_m1()
+                    / (-log_ratio / sweep_time_s)
+            } else {
+                min_frequency_hz * (log_ratio * duration / sweep_time_s).exp_m1()
+                    / (log_ratio / sweep_time_s)
+            }
+        } else if reverse {
+            max_frequency_hz * duration
+                - (max_frequency_hz - min_frequency_hz) * duration * duration / (2.0 * sweep_time_s)
+        } else {
+            min_frequency_hz * duration
+                + (max_frequency_hz - min_frequency_hz) * duration * duration / (2.0 * sweep_time_s)
+        }
+    };
+
+    let period = if bidirectional {
+        2.0 * sweep_time_s
+    } else {
+        sweep_time_s
+    };
+    let complete_cycles = (time_s / period).floor();
+    let within_cycle = time_s - complete_cycles * period;
+    let one_ramp = ramp_integral(sweep_time_s, false);
+    let cycle_integral = if bidirectional {
+        one_ramp + ramp_integral(sweep_time_s, true)
+    } else {
+        one_ramp
+    };
+    let partial = if within_cycle <= sweep_time_s {
+        ramp_integral(within_cycle, false)
+    } else {
+        one_ramp + ramp_integral(within_cycle - sweep_time_s, true)
+    };
+    std::f64::consts::TAU * (complete_cycles * cycle_integral + partial)
 }
 
 fn find_root(parent: &HashMap<String, String>, node: &str) -> String {
@@ -685,7 +887,7 @@ impl Circuit {
 
     pub fn measurement(&self, element_id: &str, quantity: &str) -> Option<f64> {
         let element = self.elements.iter().find(|e| e.id == element_id)?;
-        if element.nodes.len() < 2 {
+        if element.nodes.len() < 2 && !is_single_terminal_source(&element.kind) {
             return None;
         }
         let a = self
@@ -694,10 +896,11 @@ impl Circuit {
             .get(&element.nodes[0])
             .copied()
             .unwrap_or(0.0);
+        let b_node = element.nodes.get(1).or_else(|| self.node_ids.first())?;
         let b = self
             .state
             .node_voltages
-            .get(&element.nodes[1])
+            .get(b_node)
             .copied()
             .unwrap_or(0.0);
         let voltage = a - b;
@@ -762,7 +965,19 @@ impl Circuit {
         }
         match element.kind.as_str() {
             "resistor" => Some(voltage / element.params.get("resistance_ohm").copied()?),
-            "current_source" => Some(element.params.get("current_a").copied()?),
+            "current_source" => {
+                if is_voltage_limited_current(element) {
+                    Some(
+                        self.state
+                            .elements
+                            .get(element_id)
+                            .map(|state| state.i)
+                            .unwrap_or_else(|| element.params.get("current_a").copied().unwrap_or(0.0)),
+                    )
+                } else {
+                    Some(element.params.get("current_a").copied()?)
+                }
+            }
             "wire" => Some(0.0),
             "switch" => {
                 let closed = element.params.get("closed").copied().unwrap_or(1.0);
@@ -974,11 +1189,21 @@ impl Circuit {
                 }
             }
         }
-        let ground = self
+        let explicit_ground = self
             .elements
             .iter()
             .find(|e| e.kind == "ground")
-            .and_then(|e| e.nodes.first().cloned())
+            .and_then(|e| e.nodes.first().cloned());
+        if explicit_ground.is_none()
+            && self
+                .elements
+                .iter()
+                .any(|e| is_single_terminal_source(&e.kind) && e.nodes.len() == 1)
+            && !nodes.iter().any(|node| node == "gnd")
+        {
+            nodes.push("gnd".to_string());
+        }
+        let ground = explicit_ground
             .or_else(|| nodes.iter().find(|node| node.as_str() == "gnd").cloned())
             .or_else(|| nodes.first().cloned());
 
@@ -1001,7 +1226,11 @@ impl Circuit {
         self.voltage_sources = self
             .elements
             .iter()
-            .filter(|e| is_source_kind(&e.kind) && e.nodes.len() == 2)
+            .filter(|e| {
+                is_source_kind(&e.kind)
+                    && (e.nodes.len() == 2
+                        || (is_single_terminal_source(&e.kind) && e.nodes.len() == 1))
+            })
             .map(|e| e.id.clone())
             .collect();
 
@@ -1021,6 +1250,10 @@ impl Circuit {
         if !self.node_ids.is_empty()
             && !self.elements.iter().any(|e| e.kind == "ground")
             && !self.node_ids.iter().any(|node| node == "gnd")
+            && !self
+                .elements
+                .iter()
+                .any(|e| is_single_terminal_source(&e.kind) && e.nodes.len() == 1)
         {
             self.diagnostics.push(Diagnostic::NoGround {
                 node_id: self.node_ids[0].clone(),
@@ -1033,6 +1266,13 @@ impl Circuit {
                 for b in element.nodes.iter().skip(i + 1) {
                     adjacency.entry(a.clone()).or_default().push(b.clone());
                     adjacency.entry(b.clone()).or_default().push(a.clone());
+                }
+            }
+            if is_single_terminal_source(&element.kind) && element.nodes.len() == 1 {
+                if let Some(reference) = self.node_ids.first() {
+                    let output = &element.nodes[0];
+                    adjacency.entry(output.clone()).or_default().push(reference.clone());
+                    adjacency.entry(reference.clone()).or_default().push(output.clone());
                 }
             }
         }
@@ -1060,10 +1300,16 @@ impl Circuit {
             .iter()
             .filter(|element| element.kind != "wire" && element.kind != "ground")
             .map(|element| {
+                let mut nodes = element.nodes.clone();
+                if is_single_terminal_source(&element.kind) && nodes.len() == 1 {
+                    if let Some(reference) = self.node_ids.first() {
+                        nodes.push(reference.clone());
+                    }
+                }
                 (
                     element.id.clone(),
                     element.kind.clone(),
-                    element.nodes.clone(),
+                    nodes,
                 )
             })
             .collect();
@@ -1387,7 +1633,9 @@ impl Circuit {
         let mut meta = HashMap::new();
 
         for element in &self.elements {
-            if element.nodes.len() < 2 {
+            if element.nodes.len() < 2
+                && !(is_single_terminal_source(&element.kind) && element.nodes.len() == 1)
+            {
                 meta.insert(element.id.clone(), ElementMeta::None);
                 continue;
             }
@@ -1405,7 +1653,7 @@ impl Circuit {
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let a = idxs[0];
-            let b = idxs[1];
+            let b = idxs.get(1).copied().unwrap_or(0);
             match element.kind.as_str() {
                 "resistor" => {
                     let resistance = element.params.get("resistance_ohm").copied().unwrap_or(0.0);
@@ -1439,7 +1687,7 @@ impl Circuit {
                     matrix.stamp_conductance(wiper, b, 1.0 / bottom);
                     meta.insert(element.id.clone(), ElementMeta::None);
                 }
-                "voltage_source" => {
+                "voltage_source" | "voltage_rail" | "variable_rail" => {
                     let voltage = element.params.get("voltage_v").copied().unwrap_or(0.0);
                     let index = self
                         .voltage_sources
@@ -1450,7 +1698,7 @@ impl Circuit {
                     meta.insert(element.id.clone(), ElementMeta::VoltageSource { index });
                 }
                 "sine_source" | "square_source" | "triangle_source" | "sawtooth_source"
-                | "pulse_source" => {
+                | "pulse_source" | "clock_source" | "sweep_source" | "am_source" | "fm_source" => {
                     // DC analysis models a periodic source by its DC bias offset only.
                     let voltage = if dc {
                         element.params.get("bias_v").copied().unwrap_or(0.0)
@@ -1465,9 +1713,47 @@ impl Circuit {
                     matrix.stamp_voltage_source(a, b, voltage, index);
                     meta.insert(element.id.clone(), ElementMeta::VoltageSource { index });
                 }
+                "noise_source" => {
+                    let bias = element.params.get("bias_v").copied().unwrap_or(0.0);
+                    let voltage = if dc {
+                        bias
+                    } else {
+                        state
+                            .elements
+                            .get(&element.id)
+                            .map(|entry| entry.v3)
+                            .filter(|value| value.is_finite())
+                            .unwrap_or(bias)
+                    };
+                    let index = self
+                        .voltage_sources
+                        .iter()
+                        .position(|id| id == &element.id)
+                        .unwrap_or(0);
+                    matrix.stamp_voltage_source(a, b, voltage, index);
+                    meta.insert(element.id.clone(), ElementMeta::VoltageSource { index });
+                }
                 "current_source" => {
                     let current = element.params.get("current_a").copied().unwrap_or(0.0);
-                    matrix.stamp_current(a, b, current);
+                    let max_voltage = element
+                        .params
+                        .get("max_voltage_v")
+                        .copied()
+                        .unwrap_or(0.0);
+                    if max_voltage > 0.0 {
+                        let previous_vd = state
+                            .elements
+                            .get(&element.id)
+                            .map(|entry| entry.v4)
+                            .unwrap_or(0.0);
+                        let (value, slope) =
+                            voltage_limited_current(current, max_voltage, previous_vd);
+                        let conductance = slope.abs() + 1e-9;
+                        matrix.stamp_conductance(a, b, conductance);
+                        matrix.stamp_current(a, b, value - slope * previous_vd);
+                    } else {
+                        matrix.stamp_current(a, b, current);
+                    }
                     meta.insert(element.id.clone(), ElementMeta::None);
                 }
                 "capacitor" => {
@@ -1683,11 +1969,18 @@ impl Circuit {
         }
         let unknown_offset = self.node_ids.len().saturating_sub(1);
         for element in &self.elements {
-            if element.nodes.len() < 2 {
+            if element.nodes.len() < 2
+                && !(is_single_terminal_source(&element.kind) && element.nodes.len() == 1)
+            {
                 continue;
             }
             let a = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
-            let b = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
+            let b = element
+                .nodes
+                .get(1)
+                .and_then(|node| self.node_index.get(node))
+                .copied()
+                .unwrap_or(0);
             let voltage =
                 voltages.get(a).copied().unwrap_or(0.0) - voltages.get(b).copied().unwrap_or(0.0);
             let updated_g = state
@@ -1792,6 +2085,24 @@ impl Circuit {
                         entry.i = (common - target) / resistance;
                         entry.v = common - target;
                     }
+                    "current_source" => {
+                        entry.v = voltage;
+                        if is_voltage_limited_current(element) {
+                            let max_voltage = element
+                                .params
+                                .get("max_voltage_v")
+                                .copied()
+                                .unwrap_or(0.0);
+                            let vd = -voltage;
+                            entry.v4 = vd;
+                            entry.i = voltage_limited_current(
+                                element.params.get("current_a").copied().unwrap_or(0.0),
+                                max_voltage,
+                                vd,
+                            )
+                            .0;
+                        }
+                    }
                     _ => {
                         entry.v = voltage;
                         if element.kind == "potentiometer" {
@@ -1804,6 +2115,11 @@ impl Circuit {
                         }
                     }
                 },
+            }
+            if element.kind == "noise_source" && dt > 0.0 {
+                let sample = entry.v2 + 1.0;
+                entry.v2 = sample;
+                entry.v3 = noise_voltage(&element.params, sample as u64);
             }
         }
         self.state = state;
@@ -1936,6 +2252,20 @@ impl Circuit {
                     change = change.max(body_change);
                 }
             }
+            "current_source" => {
+                if let Some(max_voltage) = element.params.get("max_voltage_v").copied() {
+                    if max_voltage > 0.0 {
+                        let a = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
+                        let b = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
+                        let va = voltages.get(a).copied().unwrap_or(0.0);
+                        let vb = voltages.get(b).copied().unwrap_or(0.0);
+                        let previous = working.elements.entry(id).or_default();
+                        let new_vd = clamp_compliance_vd(previous.v4, vb - va, max_voltage);
+                        change = (new_vd - previous.v4).abs();
+                        previous.v4 = new_vd;
+                    }
+                }
+            }
             _ => {}
         }
         change
@@ -1959,7 +2289,7 @@ impl Circuit {
                 matches!(
                     e.kind.as_str(),
                     "diode" | "led" | "zener" | "bjt" | "mosfet" | "mosfet_body" | "vactrol"
-                )
+                ) || is_voltage_limited_current(e)
             })
             .map(|(index, _)| index)
             .collect();
@@ -2020,7 +2350,7 @@ impl Circuit {
                 matches!(
                     e.kind.as_str(),
                     "diode" | "led" | "zener" | "bjt" | "mosfet" | "mosfet_body" | "vactrol"
-                )
+                ) || is_voltage_limited_current(e)
             })
             .map(|(index, _)| index)
             .collect();
@@ -2319,6 +2649,190 @@ mod tests {
         assert!((waveform_voltage("sine_source", &p, 0.0) - 1.5).abs() < 1e-12);
         assert!((waveform_voltage("sine_source", &p, 0.0025) - 3.5).abs() < 1e-12);
         assert!((waveform_voltage("sine_source", &p, 0.0075) - (-0.5)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn am_source_multiplies_carrier_by_a_sine_envelope() {
+        let p = params(&[
+            ("carrier_frequency_hz", 100.0),
+            ("signal_frequency_hz", 100.0),
+            ("amplitude_v", 4.0),
+        ]);
+        assert!((waveform_voltage("am_source", &p, 0.0)).abs() < 1e-12);
+        assert!((waveform_voltage("am_source", &p, 0.0025) - 4.0).abs() < 1e-12);
+        assert!((waveform_voltage("am_source", &p, 0.005)).abs() < 1e-12);
+        assert!((waveform_voltage("am_source", &p, 0.0075)).abs() < 1e-12);
+        assert!((waveform_voltage("am_source", &p, 0.0125) - 4.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn fm_source_integrates_deviation_into_carrier_phase() {
+        let p = params(&[
+            ("carrier_frequency_hz", 100.0),
+            ("signal_frequency_hz", 10.0),
+            ("deviation_hz", 50.0),
+            ("amplitude_v", 2.0),
+        ]);
+        let expected = |t: f64| {
+            let cycles = 100.0 * t + 50.0 / (std::f64::consts::TAU * 10.0)
+                * (1.0 - (std::f64::consts::TAU * 10.0 * t).cos());
+            2.0 * (std::f64::consts::TAU * cycles).sin()
+        };
+        for t in [0.0, 0.005, 0.0125, 0.025, 0.05, 0.1] {
+            assert!((waveform_voltage("fm_source", &p, t) - expected(t)).abs() < 1e-12);
+        }
+        let mut unmodulated = p.clone();
+        unmodulated.insert("deviation_hz".to_string(), 0.0);
+        assert!((waveform_voltage("fm_source", &unmodulated, 0.0025) - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn seeded_noise_is_bounded_and_reproducible() {
+        let p = params(&[
+            ("amplitude_v", 2.0),
+            ("bias_v", 1.0),
+            ("noise_seed", 7.0),
+        ]);
+        for index in 1..64 {
+            let sample = noise_voltage(&p, index);
+            assert!(sample >= -1.0 && sample <= 3.0);
+            assert_eq!(sample, noise_voltage(&p, index));
+        }
+        assert_ne!(noise_voltage(&p, 1), noise_voltage(&p, 2));
+        let mut other = p.clone();
+        other.insert("noise_seed".to_string(), 8.0);
+        assert_ne!(noise_voltage(&p, 1), noise_voltage(&other, 1));
+    }
+
+    #[test]
+    fn voltage_limited_current_source_saturates_inside_compliance() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("source", "current_source", &["n1", "gnd"]),
+                op_add("load", "resistor", &["n1", "gnd"]),
+                op_add("gnd", "ground", &["gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "source", "current_a", 1e-3);
+        param(&mut circuit, "source", "max_voltage_v", 1.0);
+        param(&mut circuit, "load", OHM, 500.0);
+        assert!(!circuit.step(1e-4, 4).failed);
+        assert!((voltage(&circuit, "n1") + 0.5).abs() < 0.02);
+        assert!((circuit.measurement("source", "current").unwrap() - 1e-3).abs() < 5e-5);
+
+        param(&mut circuit, "load", OHM, 2000.0);
+        assert!(!circuit.step(1e-4, 8).failed);
+        let limited = voltage(&circuit, "n1");
+        assert!(
+            (limited + 0.975).abs() < 0.02,
+            "compliance-limited voltage was {limited}"
+        );
+        let current = circuit.measurement("source", "current").unwrap();
+        assert!(
+            current > 4e-4 && current < 6e-4,
+            "compliance-limited current was {current}"
+        );
+    }
+
+    #[test]
+    fn sweep_source_integrates_linear_log_and_bidirectional_frequency() {
+        let linear = params(&[
+            ("amplitude_v", 2.0),
+            ("min_frequency_hz", 10.0),
+            ("max_frequency_hz", 20.0),
+            ("sweep_time_s", 1.0),
+            ("logarithmic", 0.0),
+            ("bidirectional", 1.0),
+        ]);
+        assert!((waveform_voltage("sweep_source", &linear, 0.0)).abs() < 1e-12);
+        assert!((waveform_voltage("sweep_source", &linear, 0.5) - 2.0).abs() < 1e-12);
+        assert!((waveform_voltage("sweep_source", &linear, 1.5) + 2.0).abs() < 1e-12);
+        assert!((waveform_voltage("sweep_source", &linear, 2.0)).abs() < 1e-12);
+
+        let logarithmic = params(&[
+            ("amplitude_v", 1.0),
+            ("min_frequency_hz", 10.0),
+            ("max_frequency_hz", 100.0),
+            ("sweep_time_s", 1.0),
+            ("logarithmic", 1.0),
+            ("bidirectional", 0.0),
+        ]);
+        let integrated_cycles =
+            10.0 * (std::f64::consts::LN_10 / 2.0).exp_m1() / (std::f64::consts::LN_10);
+        assert!(
+            (waveform_voltage("sweep_source", &logarithmic, 0.5)
+                - (std::f64::consts::TAU * integrated_cycles).sin())
+            .abs()
+                < 1e-12
+        );
+        assert!(
+            (waveform_voltage("sweep_source", &logarithmic, 1.5)
+                - (std::f64::consts::TAU
+                    * (10.0 * std::f64::consts::LN_10.exp_m1() / std::f64::consts::LN_10
+                        + integrated_cycles))
+                    .sin())
+            .abs()
+                < 1e-12
+        );
+        let mut logarithmic_bidirectional = logarithmic.clone();
+        logarithmic_bidirectional.insert("bidirectional".to_string(), 1.0);
+        let reverse_half_cycles =
+            100.0 * (1.0 - (-std::f64::consts::LN_10 / 2.0).exp()) / std::f64::consts::LN_10;
+        let full_ramp_cycles = 90.0 / std::f64::consts::LN_10;
+        assert!(
+            (waveform_voltage("sweep_source", &logarithmic_bidirectional, 1.5)
+                - (std::f64::consts::TAU * (full_ramp_cycles + reverse_half_cycles)).sin())
+            .abs()
+                < 1e-12
+        );
+    }
+
+    #[test]
+    fn single_terminal_rail_drives_a_ground_referenced_load() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("vr", "voltage_rail", &["out"]),
+                op_add("load", "resistor", &["out", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "vr", "voltage_v", 9.0);
+        param(&mut circuit, "load", OHM, 1000.0);
+        let outcome = circuit.step(5e-6, 1);
+        assert!(!outcome.failed, "{:?}", outcome.diagnostics);
+        assert!(circuit.diagnostics.is_empty(), "{:?}", circuit.diagnostics);
+        assert!((voltage(&circuit, "out") - 9.0).abs() < 1e-9);
+        assert!((circuit.measurement("vr", "voltage").unwrap() - 9.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn variable_rail_updates_its_output_during_a_run() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("vr", "variable_rail", &["out"]),
+                op_add("load", "resistor", &["out", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "load", OHM, 1000.0);
+        assert!(!circuit.step(5e-6, 1).failed);
+        assert!((voltage(&circuit, "out") - 5.0).abs() < 1e-9);
+        circuit.set_parameter("vr", "voltage_v", 2.25).unwrap();
+        assert!(!circuit.step(5e-6, 1).failed);
+        assert!((voltage(&circuit, "out") - 2.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn clock_source_generates_ground_referenced_logic_levels() {
+        let p = params(&[
+            ("amplitude_v", 2.5),
+            ("bias_v", 2.5),
+            ("frequency_hz", 100.0),
+            ("duty_cycle", 0.25),
+        ]);
+        assert!((waveform_voltage("clock_source", &p, 0.0) - 5.0).abs() < 1e-12);
+        assert!((waveform_voltage("clock_source", &p, 0.003) - 0.0).abs() < 1e-12);
     }
 
     #[test]
@@ -2640,6 +3154,202 @@ mod tests {
         circuit
     }
 
+    fn sweep_source_circuit() -> Circuit {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("sweep", "sweep_source", &["out"]),
+                op_add("load", "resistor", &["out", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "sweep", "min_frequency_hz", 10.0);
+        param(&mut circuit, "sweep", "max_frequency_hz", 20.0);
+        param(&mut circuit, "sweep", "amplitude_v", 2.0);
+        param(&mut circuit, "sweep", "sweep_time_s", 0.1);
+        param(&mut circuit, "load", OHM, 1000.0);
+        circuit.settings.adaptive = false;
+        circuit.settings.min_dt_s = 0.01;
+        circuit.settings.max_dt_s = 0.01;
+        circuit
+    }
+
+    fn modulated_source_circuit(kind: &str) -> Circuit {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("mod", kind, &["out"]),
+                op_add("load", "resistor", &["out", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "mod", "amplitude_v", 4.0);
+        param(&mut circuit, "mod", "carrier_frequency_hz", 100.0);
+        param(&mut circuit, "mod", "signal_frequency_hz", 100.0);
+        param(&mut circuit, "mod", "deviation_hz", 50.0);
+        param(&mut circuit, "load", OHM, 1000.0);
+        circuit.settings.adaptive = false;
+        circuit.settings.min_dt_s = 0.0025;
+        circuit.settings.max_dt_s = 0.0025;
+        circuit
+    }
+
+    #[test]
+    fn am_and_fm_sources_match_their_waveforms_at_solver_timestamps() {
+        let mut am = modulated_source_circuit("am_source");
+        assert!(!am.step(0.0025, 1).failed);
+        assert!(voltage(&am, "out").abs() < 1e-9);
+        assert!(!am.step(0.0025, 1).failed);
+        assert!((voltage(&am, "out") - 4.0).abs() < 1e-9);
+        assert!(!am.step(0.0025, 1).failed);
+        assert!(voltage(&am, "out").abs() < 1e-9);
+
+        let mut fm = modulated_source_circuit("fm_source");
+        let fm_params = params(&[
+            ("amplitude_v", 4.0),
+            ("carrier_frequency_hz", 100.0),
+            ("signal_frequency_hz", 100.0),
+            ("deviation_hz", 50.0),
+        ]);
+        let mut samples = Vec::new();
+        for _ in 0..4 {
+            let t = fm.time_s();
+            assert!(!fm.step(0.0025, 1).failed);
+            let expected = waveform_voltage("fm_source", &fm_params, t);
+            assert!((voltage(&fm, "out") - expected).abs() < 1e-9);
+            samples.push(voltage(&fm, "out"));
+        }
+        fm.reset();
+        let mut repeated = Vec::new();
+        for _ in 0..4 {
+            assert!(!fm.step(0.0025, 1).failed);
+            repeated.push(voltage(&fm, "out"));
+        }
+        assert_eq!(samples, repeated);
+    }
+
+    #[test]
+    fn noise_source_holds_one_sample_per_accepted_step() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("noise", "noise_source", &["out"]),
+                op_add("load", "resistor", &["out", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "noise", "amplitude_v", 2.0);
+        param(&mut circuit, "noise", "bias_v", 1.0);
+        param(&mut circuit, "noise", "noise_seed", 7.0);
+        param(&mut circuit, "load", OHM, 1000.0);
+        circuit.settings.adaptive = false;
+        circuit.settings.min_dt_s = 1e-3;
+        circuit.settings.max_dt_s = 1e-3;
+        let noise_params = params(&[
+            ("amplitude_v", 2.0),
+            ("bias_v", 1.0),
+            ("noise_seed", 7.0),
+        ]);
+        let mut first = Vec::new();
+        for index in 1..=6 {
+            assert!(!circuit.step(1e-3, 1).failed);
+            let value = voltage(&circuit, "out");
+            let expected = if index == 1 {
+                1.0
+            } else {
+                noise_voltage(&noise_params, index - 1)
+            };
+            assert!((value - expected).abs() < 1e-9);
+            first.push(value);
+        }
+        circuit.reset();
+        let mut repeated = Vec::new();
+        for _ in 0..6 {
+            assert!(!circuit.step(1e-3, 1).failed);
+            repeated.push(voltage(&circuit, "out"));
+        }
+        assert_eq!(first, repeated);
+    }
+
+    #[test]
+    fn rejected_noise_step_does_not_consume_a_sample() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("noise", "noise_source", &["out"]),
+                op_add("load", "resistor", &["out", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "noise", "amplitude_v", 2.0);
+        param(&mut circuit, "noise", "noise_seed", 7.0);
+        param(&mut circuit, "load", OHM, 1000.0);
+        circuit.settings.adaptive = false;
+        circuit.settings.min_dt_s = 1e-3;
+        circuit.settings.max_dt_s = 1e-3;
+        assert!(!circuit.step(1e-3, 1).failed);
+        let expected = voltage(&circuit, "out");
+        circuit
+            .elements
+            .iter_mut()
+            .find(|element| element.id == "load")
+            .unwrap()
+            .params
+            .insert(OHM.to_string(), 0.0);
+        assert!(circuit.step(1e-3, 1).failed);
+        assert!((voltage(&circuit, "out") - expected).abs() < 1e-12);
+        param(&mut circuit, "load", OHM, 1000.0);
+        assert!(!circuit.step(1e-3, 1).failed);
+        assert_eq!(
+            voltage(&circuit, "out"),
+            noise_voltage(&params(&[
+                ("amplitude_v", 2.0),
+                ("bias_v", 0.0),
+                ("noise_seed", 7.0),
+            ]), 1)
+        );
+    }
+
+    #[test]
+    fn sweep_source_reset_reproduces_accepted_samples() {
+        let mut circuit = sweep_source_circuit();
+        let mut first = Vec::new();
+        for _ in 0..20 {
+            let outcome = circuit.step(0.01, 1);
+            assert!(!outcome.failed, "{:?}", outcome.diagnostics);
+            first.push(voltage(&circuit, "out"));
+        }
+        circuit.reset();
+        let mut second = Vec::new();
+        for _ in 0..20 {
+            let outcome = circuit.step(0.01, 1);
+            assert!(!outcome.failed, "{:?}", outcome.diagnostics);
+            second.push(voltage(&circuit, "out"));
+        }
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn sweep_source_depends_on_elapsed_time_not_step_partitioning() {
+        let mut fine = sweep_source_circuit();
+        let mut coarse = sweep_source_circuit();
+        coarse.settings.min_dt_s = 0.02;
+        coarse.settings.max_dt_s = 0.02;
+        for _ in 0..10 {
+            assert!(!fine.step(0.01, 1).failed);
+        }
+        for _ in 0..5 {
+            assert!(!coarse.step(0.02, 1).failed);
+        }
+        assert!((fine.time_s() - coarse.time_s()).abs() < 1e-12);
+        assert!(!fine.step(0.001, 1).failed);
+        assert!(!coarse.step(0.001, 1).failed);
+        assert!((voltage(&fine, "out") - voltage(&coarse, "out")).abs() < 1e-12);
+    }
+
+    #[test]
+    fn sweep_source_is_zero_for_dc_analysis() {
+        let mut circuit = sweep_source_circuit();
+        circuit.solve_dc().unwrap();
+        assert!(voltage(&circuit, "out").abs() < 1e-12);
+    }
+
     #[test]
     fn reset_produces_repeatable_waveform_sequence() {
         let mut circuit = square_source_circuit();
@@ -2689,6 +3399,59 @@ mod tests {
         );
         assert_eq!(circuit.time_s(), 0.0);
         assert_eq!(circuit.node_voltages(), before);
+    }
+
+    #[test]
+    fn rejected_sweep_step_does_not_advance_the_waveform() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("sweep", "sweep_source", &["n1"]),
+                op_add("r1", "resistor", &["n1", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "sweep", "min_frequency_hz", 10.0);
+        param(&mut circuit, "sweep", "max_frequency_hz", 20.0);
+        param(&mut circuit, "sweep", "amplitude_v", 5.0);
+        param(&mut circuit, "sweep", "sweep_time_s", 0.1);
+        param(&mut circuit, "r1", OHM, 1000.0);
+        circuit.settings.adaptive = false;
+        circuit.settings.min_dt_s = 1e-2;
+        circuit.settings.max_dt_s = 1e-2;
+        for _ in 0..3 {
+            let outcome = circuit.step(1e-2, 1);
+            assert!(!outcome.failed, "{:?}", outcome.diagnostics);
+        }
+        circuit
+            .elements
+            .iter_mut()
+            .find(|element| element.id == "r1")
+            .unwrap()
+            .params
+            .insert(OHM.to_string(), 0.0);
+        let failed = circuit.step(1e-2, 1);
+        assert!(failed.failed);
+        assert!(
+            (circuit.time_s() - 0.03).abs() < 1e-12,
+            "rejected step changed time to {}",
+            circuit.time_s()
+        );
+
+        param(&mut circuit, "r1", OHM, 1000.0);
+        let accepted = circuit.step(1e-2, 1);
+        assert!(!accepted.failed, "{:?}", accepted.diagnostics);
+        let at_start = params(&[
+            ("amplitude_v", 5.0),
+            ("min_frequency_hz", 10.0),
+            ("max_frequency_hz", 20.0),
+            ("sweep_time_s", 0.1),
+            ("logarithmic", 0.0),
+            ("bidirectional", 1.0),
+        ]);
+        assert!(
+            (voltage(&circuit, "n1") - waveform_voltage("sweep_source", &at_start, 0.03)).abs()
+                < 1e-12
+        );
     }
 
     #[test]

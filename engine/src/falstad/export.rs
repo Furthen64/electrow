@@ -228,16 +228,139 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
                 fmt_number(voltage)
             ))
         }
+        "voltage_rail" => {
+            let voltage = param(element, "voltage_v").unwrap_or(0.0);
+            Ok(format!(
+                "R {} {} {} {} {} 0 1 {} 0 0 0",
+                geometry.x1, geometry.y1, geometry.x2, geometry.y2,
+                geometry.flags,
+                fmt_number(voltage)
+            ))
+        }
+        "variable_rail" => {
+            let voltage = param(element, "voltage_v").unwrap_or(0.0);
+            let maximum = param(element, "max_voltage_v").unwrap_or(5.0);
+            let minimum = param(element, "min_voltage_v").unwrap_or(0.0);
+            Ok(format!(
+                "172 {} {} {} {} {} 7 {} {} {} 0 0 Voltage",
+                geometry.x1, geometry.y1, geometry.x2, geometry.y2,
+                geometry.flags,
+                fmt_number(voltage),
+                fmt_number(maximum),
+                fmt_number(minimum)
+            ))
+        }
+        "clock_source" => {
+            let frequency = param(element, "frequency_hz").unwrap_or(1.0);
+            let amplitude = param(element, "amplitude_v").unwrap_or(0.0);
+            let bias = param(element, "bias_v").unwrap_or(0.0);
+            let phase = param(element, "phase_rad").unwrap_or(0.0);
+            let duty = param(element, "duty_cycle").unwrap_or(0.5);
+            if frequency <= 0.0 || !(0.0..=1.0).contains(&duty) {
+                return Err(SkipOrEmit::Skip("invalid clock frequency or duty cycle".to_string()));
+            }
+            Ok(format!(
+                "R {} {} {} {} {} 2 {} {} {} {} {}",
+                geometry.x1, geometry.y1, geometry.x2, geometry.y2,
+                geometry.flags | 1,
+                fmt_number(frequency),
+                fmt_number(amplitude),
+                fmt_number(bias),
+                fmt_number(phase),
+                fmt_number(duty)
+            ))
+        }
+        "sweep_source" => {
+            let min_frequency = param(element, "min_frequency_hz").unwrap_or(20.0);
+            let max_frequency = param(element, "max_frequency_hz").unwrap_or(4000.0);
+            let amplitude = param(element, "amplitude_v").unwrap_or(5.0);
+            let sweep_time = param(element, "sweep_time_s").unwrap_or(0.1);
+            if min_frequency <= 0.0
+                || max_frequency <= min_frequency
+                || amplitude <= 0.0
+                || sweep_time <= 0.0
+            {
+                return Err(SkipOrEmit::Skip("invalid sweep frequencies, amplitude or time".to_string()));
+            }
+            let mut flags = geometry.flags & !3;
+            if param(element, "logarithmic").unwrap_or(0.0) == 1.0 {
+                flags |= 1;
+            }
+            if param(element, "bidirectional").unwrap_or(1.0) == 1.0 {
+                flags |= 2;
+            }
+            Ok(format!(
+                "170 {} {} {} {} {} {} {} {} {}",
+                geometry.x1,
+                geometry.y1,
+                geometry.x2,
+                geometry.y2,
+                flags,
+                fmt_number(min_frequency),
+                fmt_number(max_frequency),
+                fmt_number(amplitude),
+                fmt_number(sweep_time)
+            ))
+        }
         "sine_source" | "square_source" | "triangle_source" | "sawtooth_source" => {
             ac_voltage_source_line(element, geometry)
         }
         "pulse_source" => pulse_source_line(element, geometry),
+        "am_source" | "fm_source" => {
+            let carrier = param(element, "carrier_frequency_hz").unwrap_or(1000.0);
+            let signal = param(element, "signal_frequency_hz").unwrap_or(40.0);
+            let amplitude = param(element, "amplitude_v").unwrap_or(5.0);
+            if carrier <= 0.0 || signal <= 0.0 || amplitude <= 0.0 {
+                return Err(SkipOrEmit::Skip(
+                    "modulated source frequencies and amplitude must be positive".to_string(),
+                ));
+            }
+            let token = if element.kind == "am_source" { "200" } else { "201" };
+            let flags = geometry.flags & !2;
+            let base = format!(
+                "{token} {} {} {} {} {flags} {} {} {}",
+                geometry.x1,
+                geometry.y1,
+                geometry.x2,
+                geometry.y2,
+                fmt_number(carrier),
+                fmt_number(signal),
+                fmt_number(amplitude)
+            );
+            if element.kind == "fm_source" {
+                let deviation = param(element, "deviation_hz").unwrap_or(200.0);
+                Ok(format!("{base} {}", fmt_number(deviation)))
+            } else {
+                Ok(base)
+            }
+        }
+        "noise_source" => {
+            let amplitude = param(element, "amplitude_v").unwrap_or(5.0);
+            let bias = param(element, "bias_v").unwrap_or(0.0);
+            let seed = param(element, "noise_seed").unwrap_or(1.0);
+            if amplitude <= 0.0 {
+                return Err(SkipOrEmit::Skip("noise amplitude must be positive".to_string()));
+            }
+            Ok(format!(
+                "n {} {} {} {} {} 6 1 {} {} {} 0.5",
+                geometry.x1, geometry.y1, geometry.x2, geometry.y2,
+                geometry.flags,
+                fmt_number(amplitude),
+                fmt_number(bias),
+                fmt_number(seed)
+            ))
+        }
         "current_source" => {
             let current = param(element, "current_a").unwrap_or(0.0);
+            let max_voltage = param(element, "max_voltage_v").unwrap_or(0.0);
+            if max_voltage < 0.0 {
+                return Err(SkipOrEmit::Skip("compliance voltage must be non-negative".to_string()));
+            }
             Ok(format!(
-                "i {} {} {} {} 0 {} 0",
+                "i {} {} {} {} 0 {} {}",
                 geometry.x1, geometry.y1, geometry.x2, geometry.y2,
-                fmt_number(current)
+                fmt_number(current),
+                fmt_number(max_voltage)
             ))
         }
         "capacitor" => {
@@ -427,6 +550,128 @@ mod tests {
             for (key, value) in &tokens {
                 let stored = v.params.get(*key).copied().unwrap_or(0.0);
                 assert!((stored - value).abs() < 1e-9, "{kind}: {key} stored {stored}, expected {value}");
+            }
+        }
+    }
+
+    #[test]
+    fn rails_and_clock_round_trip_through_import() {
+        for (kind, values) in [
+            ("voltage_rail", props(&[("voltage_v", 9.0)])),
+            ("variable_rail", props(&[("min_voltage_v", -2.0), ("max_voltage_v", 8.0), ("voltage_v", 3.5)])),
+            ("clock_source", props(&[
+                ("frequency_hz", 500.0),
+                ("amplitude_v", 2.5),
+                ("bias_v", 2.5),
+                ("phase_rad", 0.25),
+                ("duty_cycle", 0.4),
+            ])),
+        ] {
+            let doc = document(vec![el(kind, "rail1", 0, 0, 0, 100, values.clone())]);
+            let text = export_text(&doc).text;
+            let import = crate::falstad::parse_falstad_text(&text).unwrap();
+            let rail = import.document.elements.iter().find(|element| element.kind == kind).unwrap();
+            for (key, value) in values {
+                let stored = rail.params.get(&key).copied().unwrap_or(0.0);
+                assert!(
+                    (stored - value).abs() < 1e-9,
+                    "{kind}: {key} stored {stored}, expected {value}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sweep_source_round_trips_supported_text_flags_and_parameters() {
+        let doc = document(vec![el(
+                "sweep_source",
+                "sw1",
+                0,
+                0,
+                0,
+                100,
+                props(&[
+                    ("min_frequency_hz", 10.0),
+                    ("max_frequency_hz", 2000.0),
+                    ("amplitude_v", 3.5),
+                    ("sweep_time_s", 0.25),
+                    ("logarithmic", 1.0),
+                    ("bidirectional", 1.0),
+                ]),
+        )]);
+        let text = export_text(&doc).text;
+        assert_eq!(text.lines().nth(1).unwrap(), "170 0 0 0 100 3 10 2000 3.5 0.25");
+        let import = crate::falstad::parse_falstad_text(&text).unwrap();
+        let source = import
+            .document
+            .elements
+            .iter()
+            .find(|element| element.kind == "sweep_source")
+            .unwrap();
+        for (key, value) in [
+            ("min_frequency_hz", 10.0),
+            ("max_frequency_hz", 2000.0),
+            ("amplitude_v", 3.5),
+            ("sweep_time_s", 0.25),
+            ("logarithmic", 1.0),
+            ("bidirectional", 1.0),
+        ] {
+            assert_eq!(source.params.get(key), Some(&value));
+        }
+        assert_eq!(source.nodes.len(), 1);
+    }
+
+    #[test]
+    fn modulated_noise_and_limited_current_sources_round_trip() {
+        let cases = [
+            (
+                "am_source",
+                props(&[
+                    ("carrier_frequency_hz", 1000.0),
+                    ("signal_frequency_hz", 40.0),
+                    ("amplitude_v", 5.0),
+                ]),
+                "200 0 0 0 100 0 1000 40 5",
+            ),
+            (
+                "fm_source",
+                props(&[
+                    ("carrier_frequency_hz", 800.0),
+                    ("signal_frequency_hz", 40.0),
+                    ("amplitude_v", 4.0),
+                    ("deviation_hz", 200.0),
+                ]),
+                "201 0 0 0 100 0 800 40 4 200",
+            ),
+            (
+                "noise_source",
+                props(&[
+                    ("amplitude_v", 3.0),
+                    ("bias_v", 1.5),
+                    ("noise_seed", 13.0),
+                ]),
+                "n 0 0 0 100 0 6 1 3 1.5 13 0.5",
+            ),
+            (
+                "current_source",
+                props(&[("current_a", 0.002), ("max_voltage_v", 6.0)]),
+                "i 0 0 0 100 0 0.002 6",
+            ),
+        ];
+        for (kind, values, expected_line) in cases {
+            let doc = document(vec![el(kind, "source1", 0, 0, 0, 100, values.clone())]);
+            let exported = export_text(&doc);
+            assert!(exported.skipped.is_empty(), "{kind}: {:?}", exported.skipped);
+            assert_eq!(exported.text.lines().nth(1).unwrap(), expected_line);
+            let import = crate::falstad::parse_falstad_text(&exported.text).unwrap();
+            let element = import
+                .document
+                .elements
+                .iter()
+                .find(|element| element.kind == kind)
+                .unwrap();
+            for (key, value) in values {
+                assert_eq!(element.params.get(&key), Some(&value), "{kind}: {key}");
             }
         }
     }

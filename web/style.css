@@ -429,6 +429,15 @@ button.tool.active { background: var(--accent-dark); border-color: var(--accent)
 .prop-row input.prop-input { width: 100%; }
 .prop-row input.invalid { border-color: var(--bad); }
 .prop-unit { color: var(--muted); font-size: 0.8rem; }
+.rail-slider-row {
+  display: grid;
+  grid-template-columns: 1fr minmax(140px, 2fr) 60px;
+  gap: 0.6rem;
+  align-items: center;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--panel-border);
+}
+.rail-slider-row output { color: var(--muted); text-align: right; }
 .prop-error {
   grid-column: 1 / -1;
   color: var(--bad);

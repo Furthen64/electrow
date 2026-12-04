@@ -44,7 +44,7 @@ document.getElementById("btn-apply-preset-props")?.addEventListener("click", asy
   const id = editor.selected;
   if (!name || !id) return;
   const ok = await editor.applyPreset(id, name);
-  if (!ok) showResult({ ok: false, error: { code: "bad_request", message: "Select a bjt element" } });
+  if (!ok) showResult({ ok: false, error: { code: "bad_request", message: "Select a compatible component and preset" } });
 });
 
 document.getElementById("btn-toggle-switch")?.addEventListener("click", () => editor.toggleSwitch());

@@ -229,10 +229,45 @@ w 112 368 240 368 0
         assert_eq!(source.kind, "voltage_source");
         assert_eq!(source.params.get("voltage_v"), Some(&50.0));
 
-        // Unsupported waveform 6 is reported, not imported.
+        // Waveform 6 maps to the seeded noise source.
         let text = format!("{text}v 112 368 112 48 0 6 100 5.0 1.0 0.0\n");
         let import = parse_falstad_text(&text).unwrap();
+        let noise = import.document.elements.iter().find(|e| e.kind == "noise_source").unwrap();
+        assert_eq!(noise.params.get("amplitude_v"), Some(&5.0));
+        assert_eq!(noise.params.get("bias_v"), Some(&1.0));
+        assert_eq!(noise.params.get("noise_seed"), Some(&1.0));
+
+        let text = format!("{text}v 112 368 112 48 0 7 100 5.0 1.0 0.0\n");
+        let import = parse_falstad_text(&text).unwrap();
         assert!(import.unsupported.iter().any(|record| record.reason.contains("waveform")));
+    }
+
+    #[test]
+    fn imports_single_terminal_rails_and_clock_records() {
+        let text = "\
+$ 1 5.0E-6 10 63 10.0 62
+R 0 0 0 100 0 0 1 5 0 0 0
+R 100 0 100 100 1 2 100 2.5 2.5 0 0.5
+172 200 0 200 100 0 7 2.5 5 0 0 0 Voltage
+";
+        let import = parse_falstad_text(text).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        assert_eq!(import.document.elements.len(), 3);
+        let rail = &import.document.elements[0];
+        assert_eq!(rail.kind, "voltage_rail");
+        assert_eq!(rail.nodes.len(), 1);
+        assert_eq!(rail.params.get("voltage_v"), Some(&5.0));
+        let clock = &import.document.elements[1];
+        assert_eq!(clock.kind, "clock_source");
+        assert_eq!(clock.nodes.len(), 1);
+        assert_eq!(clock.params.get("frequency_hz"), Some(&100.0));
+        assert_eq!(clock.params.get("bias_v"), Some(&2.5));
+        let variable = &import.document.elements[2];
+        assert_eq!(variable.kind, "variable_rail");
+        assert_eq!(variable.nodes.len(), 1);
+        assert_eq!(variable.params.get("voltage_v"), Some(&2.5));
+        assert_eq!(variable.params.get("max_voltage_v"), Some(&5.0));
+        assert_eq!(variable.params.get("min_voltage_v"), Some(&0.0));
     }
 
     #[test]
@@ -378,15 +413,47 @@ f 100 100 100 200 9 1.5 0.02
     }
 
     #[test]
-    fn current_source_voltage_limit_reported() {
+    fn current_source_imports_voltage_limit() {
         let text = "\
 $ 0 5.0E-6 10 0 5.0
 i 100 100 100 200 0 0.001 5.0
 ";
         let import = parse_falstad_text(text).unwrap();
-        assert_eq!(import.document.elements.len(), 0);
-        assert_eq!(import.unsupported.len(), 1);
-        assert!(import.unsupported[0].reason.contains("voltage-limited"));
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        let source = &import.document.elements[0];
+        assert_eq!(source.kind, "current_source");
+        assert_eq!(source.params.get("current_a"), Some(&0.001));
+        assert_eq!(source.params.get("max_voltage_v"), Some(&5.0));
+    }
+
+    #[test]
+    fn imports_modulated_noise_and_rail_sources() {
+        let text = "\
+$ 1 5.0E-6 10 63 10.0 62
+200 100 0 100 100 0 1000 40 5
+201 200 0 200 100 0 800 40 5 200
+R 300 0 300 100 0 6 1 5 1 0 0.5
+n 400 0 400 100 0 6 1 5 1 13 0.5
+";
+        let import = parse_falstad_text(text).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        assert_eq!(import.document.elements.len(), 4);
+        let am = &import.document.elements[0];
+        assert_eq!(am.kind, "am_source");
+        assert_eq!(am.params.get("carrier_frequency_hz"), Some(&1000.0));
+        assert_eq!(am.params.get("signal_frequency_hz"), Some(&40.0));
+        assert_eq!(am.params.get("amplitude_v"), Some(&5.0));
+        let fm = &import.document.elements[1];
+        assert_eq!(fm.kind, "fm_source");
+        assert_eq!(fm.params.get("deviation_hz"), Some(&200.0));
+        let rail_noise = &import.document.elements[2];
+        assert_eq!(rail_noise.kind, "noise_source");
+        assert_eq!(rail_noise.params.get("amplitude_v"), Some(&5.0));
+        assert_eq!(rail_noise.params.get("bias_v"), Some(&1.0));
+        assert_eq!(rail_noise.params.get("noise_seed"), Some(&1.0));
+        let old_noise = &import.document.elements[3];
+        assert_eq!(old_noise.kind, "noise_source");
+        assert_eq!(old_noise.params.get("noise_seed"), Some(&13.0));
     }
 
     #[test]

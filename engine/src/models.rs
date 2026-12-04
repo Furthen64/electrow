@@ -462,6 +462,162 @@ static PULSE_SOURCE_PARAMS: &[ParamSpec] = &[
     },
 ];
 
+static SWEEP_SOURCE_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "min_frequency_hz",
+        default: 20.0,
+        positive: true,
+        binary: false,
+        description: "Sweep start frequency (Hz)",
+        label: "Minimum frequency",
+        unit: "Hz",
+    },
+    ParamSpec {
+        key: "max_frequency_hz",
+        default: 4000.0,
+        positive: true,
+        binary: false,
+        description: "Sweep end frequency (Hz)",
+        label: "Maximum frequency",
+        unit: "Hz",
+    },
+    ParamSpec {
+        key: "amplitude_v",
+        default: 5.0,
+        positive: true,
+        binary: false,
+        description: "Peak voltage (V)",
+        label: "Amplitude",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "sweep_time_s",
+        default: 0.1,
+        positive: true,
+        binary: false,
+        description: "Duration of one min-to-max frequency sweep (s)",
+        label: "Sweep time",
+        unit: "s",
+    },
+    ParamSpec {
+        key: "logarithmic",
+        default: 0.0,
+        positive: false,
+        binary: true,
+        description: "0 = linear frequency sweep, 1 = logarithmic frequency sweep",
+        label: "Logarithmic",
+        unit: "1",
+    },
+    ParamSpec {
+        key: "bidirectional",
+        default: 1.0,
+        positive: false,
+        binary: true,
+        description: "0 = restart at minimum after each sweep, 1 = sweep back to minimum",
+        label: "Bidirectional",
+        unit: "1",
+    },
+];
+
+static AM_SOURCE_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "carrier_frequency_hz",
+        default: 1000.0,
+        positive: true,
+        binary: false,
+        description: "Carrier frequency (Hz)",
+        label: "Carrier frequency",
+        unit: "Hz",
+    },
+    ParamSpec {
+        key: "signal_frequency_hz",
+        default: 40.0,
+        positive: true,
+        binary: false,
+        description: "Modulating signal frequency (Hz)",
+        label: "Signal frequency",
+        unit: "Hz",
+    },
+    ParamSpec {
+        key: "amplitude_v",
+        default: 5.0,
+        positive: true,
+        binary: false,
+        description: "Peak carrier amplitude (V)",
+        label: "Amplitude",
+        unit: "V",
+    },
+];
+
+static FM_SOURCE_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "carrier_frequency_hz",
+        default: 800.0,
+        positive: true,
+        binary: false,
+        description: "Unmodulated carrier frequency (Hz)",
+        label: "Carrier frequency",
+        unit: "Hz",
+    },
+    ParamSpec {
+        key: "signal_frequency_hz",
+        default: 40.0,
+        positive: true,
+        binary: false,
+        description: "Modulating signal frequency (Hz)",
+        label: "Signal frequency",
+        unit: "Hz",
+    },
+    ParamSpec {
+        key: "amplitude_v",
+        default: 5.0,
+        positive: true,
+        binary: false,
+        description: "Peak carrier amplitude (V)",
+        label: "Amplitude",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "deviation_hz",
+        default: 200.0,
+        positive: false,
+        binary: false,
+        description: "Peak frequency deviation (Hz)",
+        label: "Deviation",
+        unit: "Hz",
+    },
+];
+
+static NOISE_SOURCE_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "amplitude_v",
+        default: 5.0,
+        positive: true,
+        binary: false,
+        description: "Peak noise amplitude; samples lie in ±amplitude around the bias (V)",
+        label: "Amplitude",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "bias_v",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "DC offset (V)",
+        label: "Bias",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "noise_seed",
+        default: 1.0,
+        positive: false,
+        binary: false,
+        description: "Seed for the reproducible sample sequence (integer-valued)",
+        label: "Noise seed",
+        unit: "1",
+    },
+];
+
 static VOLTAGE_SOURCE_PARAMS: &[ParamSpec] = &[ParamSpec {
     key: "voltage_v",
     default: 5.0,
@@ -472,15 +628,104 @@ static VOLTAGE_SOURCE_PARAMS: &[ParamSpec] = &[ParamSpec {
     unit: "V",
 }];
 
-static CURRENT_SOURCE_PARAMS: &[ParamSpec] = &[ParamSpec {
-    key: "current_a",
-    default: 1e-3,
-    positive: false,
-    binary: false,
-    description: "Current (A)",
-    label: "Current",
-    unit: "A",
-}];
+static VARIABLE_RAIL_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "min_voltage_v",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Minimum slider voltage (V)",
+        label: "Minimum voltage",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "max_voltage_v",
+        default: 5.0,
+        positive: false,
+        binary: false,
+        description: "Maximum slider voltage (V)",
+        label: "Maximum voltage",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "voltage_v",
+        default: 5.0,
+        positive: false,
+        binary: false,
+        description: "Current slider voltage (V)",
+        label: "Voltage",
+        unit: "V",
+    },
+];
+
+static CLOCK_SOURCE_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "amplitude_v",
+        default: 2.5,
+        positive: true,
+        binary: false,
+        description: "Half the high-to-low clock swing (V)",
+        label: "Amplitude",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "frequency_hz",
+        default: 100.0,
+        positive: true,
+        binary: false,
+        description: "Clock frequency (Hz)",
+        label: "Frequency",
+        unit: "Hz",
+    },
+    ParamSpec {
+        key: "bias_v",
+        default: 2.5,
+        positive: false,
+        binary: false,
+        description: "Clock midpoint voltage (V)",
+        label: "Bias",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "phase_rad",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Phase offset (radians)",
+        label: "Phase",
+        unit: "rad",
+    },
+    ParamSpec {
+        key: "duty_cycle",
+        default: 0.5,
+        positive: true,
+        binary: false,
+        description: "High fraction of the period (0, 1]",
+        label: "Duty cycle",
+        unit: "1",
+    },
+];
+
+static CURRENT_SOURCE_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "current_a",
+        default: 1e-3,
+        positive: false,
+        binary: false,
+        description: "Current (A)",
+        label: "Current",
+        unit: "A",
+    },
+    ParamSpec {
+        key: "max_voltage_v",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Compliance voltage (V); 0 means an ideal unlimited source",
+        label: "Max voltage",
+        unit: "V",
+    },
+];
 
 static CAPACITOR_PARAMS: &[ParamSpec] = &[
     ParamSpec {
@@ -727,12 +972,37 @@ pub static MOSFET_PRESETS: &[PresetSpec] = &[
     },
 ];
 
+pub static VOLTAGE_RAIL_PRESETS: &[PresetSpec] = &[
+    PresetSpec { name: "battery-1.5v", params: &[("voltage_v", 1.5)] },
+    PresetSpec { name: "logic-3.3v", params: &[("voltage_v", 3.3)] },
+    PresetSpec { name: "logic-5v", params: &[("voltage_v", 5.0)] },
+    PresetSpec { name: "battery-9v", params: &[("voltage_v", 9.0)] },
+    PresetSpec { name: "supply-12v", params: &[("voltage_v", 12.0)] },
+];
+
+pub static VARIABLE_RAIL_PRESETS: &[PresetSpec] = &[
+    PresetSpec {
+        name: "variable-0-to-3.3v",
+        params: &[("min_voltage_v", 0.0), ("max_voltage_v", 3.3), ("voltage_v", 3.3)],
+    },
+    PresetSpec {
+        name: "variable-0-to-5v",
+        params: &[("min_voltage_v", 0.0), ("max_voltage_v", 5.0), ("voltage_v", 5.0)],
+    },
+    PresetSpec {
+        name: "variable-0-to-12v",
+        params: &[("min_voltage_v", 0.0), ("max_voltage_v", 12.0), ("voltage_v", 12.0)],
+    },
+];
+
 pub fn presets_for(kind: &str) -> &'static [PresetSpec] {
     match kind {
         "diode" => DIODE_PRESETS,
         "led" => LED_PRESETS,
         "zener" => ZENER_PRESETS,
         "mosfet" | "mosfet_body" => MOSFET_PRESETS,
+        "voltage_rail" => VOLTAGE_RAIL_PRESETS,
+        "variable_rail" => VARIABLE_RAIL_PRESETS,
         _ => &[],
     }
 }
@@ -757,6 +1027,30 @@ pub static MODELS: &[ModelSpec] = &[
         nonlinear: false,
         description: "Ground reference",
         params: &[],
+    },
+    ModelSpec {
+        kind: "voltage_rail",
+        label: "Voltage rail",
+        terminals: &["out"],
+        nonlinear: false,
+        description: "Ground-referenced DC voltage rail",
+        params: VOLTAGE_SOURCE_PARAMS,
+    },
+    ModelSpec {
+        kind: "variable_rail",
+        label: "Variable voltage rail",
+        terminals: &["out"],
+        nonlinear: false,
+        description: "Ground-referenced voltage rail with a live adjustable output",
+        params: VARIABLE_RAIL_PARAMS,
+    },
+    ModelSpec {
+        kind: "clock_source",
+        label: "Clock",
+        terminals: &["out"],
+        nonlinear: false,
+        description: "Ground-referenced square-wave clock output",
+        params: CLOCK_SOURCE_PARAMS,
     },
     ModelSpec {
         kind: "resistor",
@@ -815,11 +1109,43 @@ pub static MODELS: &[ModelSpec] = &[
         params: PULSE_SOURCE_PARAMS,
     },
     ModelSpec {
+        kind: "sweep_source",
+        label: "Swept-frequency voltage source",
+        terminals: &["out"],
+        nonlinear: false,
+        description: "Ground-referenced sinusoidal source with linear or logarithmic frequency sweep",
+        params: SWEEP_SOURCE_PARAMS,
+    },
+    ModelSpec {
+        kind: "am_source",
+        label: "AM voltage source",
+        terminals: &["out"],
+        nonlinear: false,
+        description: "Ground-referenced amplitude-modulated sine source",
+        params: AM_SOURCE_PARAMS,
+    },
+    ModelSpec {
+        kind: "fm_source",
+        label: "FM voltage source",
+        terminals: &["out"],
+        nonlinear: false,
+        description: "Ground-referenced frequency-modulated sine source",
+        params: FM_SOURCE_PARAMS,
+    },
+    ModelSpec {
+        kind: "noise_source",
+        label: "Noise voltage source",
+        terminals: &["out"],
+        nonlinear: false,
+        description: "Ground-referenced seeded sample-and-hold noise source",
+        params: NOISE_SOURCE_PARAMS,
+    },
+    ModelSpec {
         kind: "current_source",
         label: "Current source",
         terminals: &["a", "b"],
         nonlinear: false,
-        description: "Ideal independent current source",
+        description: "Independent current source with optional voltage compliance limit",
         params: CURRENT_SOURCE_PARAMS,
     },
     ModelSpec {
@@ -950,6 +1276,10 @@ mod tests {
         for kind in [
             "wire",
             "ground",
+            "voltage_rail",
+            "variable_rail",
+            "clock_source",
+            "sweep_source",
             "resistor",
             "voltage_source",
             "current_source",

@@ -154,7 +154,19 @@ fn post_points(element: &CircuitElement) -> Result<Vec<(i64, i64)>, String> {
             }
             Ok(posts)
         }
-        "ground" => Ok(vec![(geometry.x1, geometry.y1)]),
+        "ground"
+        | "voltage_rail"
+        | "variable_rail"
+        | "clock_source"
+        | "sweep_source"
+        | "am_source"
+        | "fm_source"
+        | "noise_source" => {
+            if element.kind != "ground" && geometry.x1 == geometry.x2 && geometry.y1 == geometry.y2 {
+                return Err(format!("zero-length {}", element.kind));
+            }
+            Ok(vec![(geometry.x1, geometry.y1)])
+        }
         _ => {
             if geometry.x1 == geometry.x2 && geometry.y1 == geometry.y2 {
                 return Err(format!("zero-length {}", element.kind));
@@ -179,7 +191,8 @@ fn node_for(
 }
 
 /// Convert element geometry into explicit terminal connectivity by exact
-/// endpoint-coordinate matching (ground elements share one reference node).
+/// endpoint-coordinate matching (ground elements share one reference node;
+/// rail sources expose their single output post).
 /// Elements whose geometry is degenerate fail as `GeometryFailure` and must
 /// be reported as unsupported records, never silently merged.
 pub(crate) fn assign_nodes(pending: Vec<PendingRecord>) -> (Vec<CircuitElement>, Vec<GeometryFailure>) {
