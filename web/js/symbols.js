@@ -1,4 +1,4 @@
-import { terminalPoints } from "./circuit.js";
+import { terminalPoints, transformerPosts } from "./circuit.js";
 const COLORS = {
   wire: "#93a4bb",
   resistor: "#e7c56a",
@@ -21,6 +21,7 @@ const COLORS = {
   bjt: "#8fd0b7",
   mosfet: "#b9a7ff",
   vactrol: "#f0a6c8",
+  transformer: "#c3a6ff",
 };
 
 function endpoints(element) {
@@ -47,6 +48,39 @@ function circle(ctx, x, y, radius, color) {
   ctx.lineWidth = 2;
   ctx.strokeStyle = color;
   ctx.stroke();
+}
+
+function drawWinding(ctx, start, end, toward, color) {
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const length = Math.hypot(dx, dy) || 1;
+  const angle = Math.atan2(dy, dx);
+  const normalX = -dy / length;
+  const normalY = dx / length;
+  const midpointX = (start.x + end.x) / 2;
+  const midpointY = (start.y + end.y) / 2;
+  const side = (toward.x - midpointX) * normalX + (toward.y - midpointY) * normalY > 0 ? -1 : 1;
+  const radius = Math.min(4, length / 8);
+  const turns = Math.max(1, Math.floor(length / (radius * 2)));
+  const coilLength = turns * radius * 2;
+  const lead = (length - coilLength) / 2;
+
+  ctx.save();
+  ctx.translate(start.x, start.y);
+  ctx.rotate(angle);
+  line(ctx, 0, 0, lead, 0, 2, color);
+  ctx.beginPath();
+  ctx.moveTo(lead, 0);
+  for (let i = 0; i < turns; i += 1) {
+    const center = lead + radius + i * radius * 2;
+    if (side > 0) ctx.arc(center, 0, radius, Math.PI, 0);
+    else ctx.arc(center, 0, radius, 0, Math.PI);
+  }
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = color;
+  ctx.stroke();
+  line(ctx, length - lead, 0, length, 0, 2, color);
+  ctx.restore();
 }
 
 function label(ctx, text, x, y, color = null) {
@@ -368,6 +402,31 @@ const symbols = {
     circle(ctx, cx - 8, cy - 8, 6, COLORS.vactrol);
     line(ctx, cx - 6, cy + 2, cx + 6, cy + 12, 2, COLORS.vactrol);
     label(ctx, "VTL", cx, cy + 22, COLORS.vactrol);
+  },
+  transformer(ctx, element) {
+    const posts = transformerPosts(element);
+    const color = COLORS.transformer;
+    const first = {
+      x: (posts[0].x + posts[2].x) / 2,
+      y: (posts[0].y + posts[2].y) / 2,
+    };
+    const second = {
+      x: (posts[1].x + posts[3].x) / 2,
+      y: (posts[1].y + posts[3].y) / 2,
+    };
+    drawWinding(ctx, posts[0], posts[2], second, color);
+    drawWinding(ctx, posts[1], posts[3], first, color);
+
+    const dx = second.x - first.x;
+    const dy = second.y - first.y;
+    const length = Math.hypot(dx, dy) || 1;
+    const px = -dy / length * 3;
+    const py = dx / length * 3;
+    line(ctx, first.x + px, first.y + py, second.x + px, second.y + py, 2, color);
+    line(ctx, first.x - px, first.y - py, second.x - px, second.y - py, 2, color);
+
+    const ratio = formatValue(element.params.turns_ratio ?? 1);
+    label(ctx, `1:${ratio}`, (first.x + second.x) / 2, (first.y + second.y) / 2 - 22, color);
   },
   bjt(ctx, element) {
     const [x1, y1, x2, y2] = endpoints(element);

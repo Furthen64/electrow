@@ -36,7 +36,35 @@ export const TERMINALS = {
   mosfet: 3,
   mosfet_body: 4,
   vactrol: 4,
+  transformer: 4,
 };
+
+export function transformerPosts(element) {
+  const { x, y, x2, y2 } = element;
+  const flags = element.geometry?.flags ?? element.flags ?? 0;
+  const vertical = (flags & 8) !== 0;
+  const flip = (flags & 16) !== 0 ? -1 : 1;
+  const dsign = y === y2 ? Math.sign(x2 - x) : Math.sign(y2 - y);
+  const first = { x, y };
+  const second = vertical ? { x, y: y2 } : { x: x2, y };
+  if (first.x === second.x && first.y === second.y) return [first, second, first, second];
+  const magnitude = vertical
+    ? Math.max(32, Math.abs(x2 - x))
+    : Math.max(32, Math.abs(y2 - y));
+  const width = vertical ? -magnitude : magnitude;
+  const offset = -dsign * width * flip;
+  const gx = second.y - first.y;
+  const gy = first.x - second.x;
+  const length = Math.hypot(gx, gy) || 1;
+  const at = (f) => ({
+    x: Math.floor(first.x * (1 - f) + second.x * f + offset * gx / length + 0.48),
+    y: Math.floor(first.y * (1 - f) + second.y * f + offset * gy / length + 0.48),
+  });
+  let posts = [first, second, at(0), at(1)];
+  const reversed = element.params?.reverse_polarity === 1 || (flags & 4) !== 0;
+  if (reversed) posts = [posts[0], posts[3], posts[2], posts[1]];
+  return posts;
+}
 
 export function terminalPoints(element) {
   const { kind, x, y, x2, y2 } = element;
@@ -66,6 +94,7 @@ export function terminalPoints(element) {
       { x: x2, y: y2 + GRID * 2 },
     ];
   }
+  if (kind === "transformer") return transformerPosts(element);
   return [{ x, y }, { x: x2, y: y2 }];
 }
 
@@ -166,6 +195,15 @@ export const DEFAULT_PARAMS = {
   bjt: { beta: 100, is_a: 1e-12, emission: 1, pnp: 0 },
   mosfet: { pnp: 0, vt: 1.5, beta: 0.02, body_diode: 0, max_vds_v: 0, max_id_a: 0 },
   mosfet_body: { pnp: 0, vt: 1.5, beta: 0.02, body_diode: 1, max_vds_v: 0, max_id_a: 0 },
+  transformer: {
+    inductance_h: 1e-3,
+    turns_ratio: 1,
+    coupling_coefficient: 0.999,
+    reverse_polarity: 0,
+    backward_euler: 0,
+    initial_primary_current_a: 0,
+    initial_secondary_current_a: 0,
+  },
   vactrol: {
     dark_resistance_ohm: 10e6,
     resistance_at_1ma_ohm: 30e3,
@@ -222,6 +260,7 @@ export const TERMINAL_SWAP_PAIRS = {
   mosfet: [[1, 2]],
   mosfet_body: [[1, 2]],
   vactrol: [[0, 1], [2, 3]],
+  transformer: [[0, 2], [1, 3]],
 };
 
 export function elementBox(element) {

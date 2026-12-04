@@ -109,6 +109,42 @@ fn mosfet_body_posts(x1: i64, y1: i64, x2: i64, y2: i64, flags: u32) -> Vec<(i64
     vec![posts[0], posts[1], posts[2], body]
 }
 
+fn transformer_posts(geometry: &Geometry, reverse: bool) -> Vec<(i64, i64)> {
+    let vertical = geometry.flags & 8 != 0;
+    let flip = if geometry.flags & 16 != 0 { -1.0 } else { 1.0 };
+    let dsign = if geometry.y2 == geometry.y1 {
+        sign(geometry.x2 - geometry.x1)
+    } else {
+        sign(geometry.y2 - geometry.y1)
+    };
+    let first = (geometry.x1, geometry.y1);
+    let second = if vertical {
+        (geometry.x1, geometry.y2)
+    } else {
+        (geometry.x2, geometry.y1)
+    };
+    if first == second {
+        return Vec::new();
+    }
+    let magnitude = if vertical {
+        (geometry.x2 - geometry.x1).saturating_abs().max(32)
+    } else {
+        (geometry.y2 - geometry.y1).saturating_abs().max(32)
+    };
+    let width = if vertical { -magnitude as f64 } else { magnitude as f64 };
+    let offset = -(dsign as f64) * width * flip;
+    let mut posts = vec![
+        first,
+        second,
+        interp_point2(first, second, 0.0, offset)[0],
+        interp_point2(first, second, 1.0, offset)[0],
+    ];
+    if reverse {
+        posts.swap(1, 3);
+    }
+    posts
+}
+
 fn post_points(element: &CircuitElement) -> Result<Vec<(i64, i64)>, String> {
     let geometry = element
         .geometry
@@ -151,6 +187,14 @@ fn post_points(element: &CircuitElement) -> Result<Vec<(i64, i64)>, String> {
             };
             if posts.is_empty() {
                 return Err("zero-length MOSFET".to_string());
+            }
+            Ok(posts)
+        }
+        "transformer" => {
+            let reverse = element.params.get("reverse_polarity").copied().unwrap_or(0.0) == 1.0;
+            let posts = transformer_posts(geometry, reverse);
+            if posts.is_empty() {
+                return Err("zero-length transformer".to_string());
             }
             Ok(posts)
         }

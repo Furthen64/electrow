@@ -26,6 +26,7 @@ pub(crate) fn map_kind(raw: &RawElement) -> Option<&'static str> {
         "t" => Some("bjt"),
         "f" => Some("mosfet"),
         "s" => Some("switch"),
+        "T" => Some("transformer"),
         _ => None,
     }
 }
@@ -568,6 +569,70 @@ pub(crate) fn parse_element(
                     raw.line
                 ));
             }
+        }
+        "transformer" => {
+            let inductance = parse_f64_token(raw, &raw.tokens, 0, "primary inductance")?;
+            let ratio = parse_f64_token(raw, &raw.tokens, 1, "turns ratio")?;
+            let primary_current = parse_f64_token(raw, &raw.tokens, 2, "primary current")?;
+            let secondary_current = parse_f64_token(raw, &raw.tokens, 3, "secondary current")?;
+            let coupling = raw
+                .tokens
+                .get(4)
+                .map(|token| {
+                    token
+                        .parse::<f64>()
+                        .map_err(|_| make_unsupported(raw, "bad coupling coefficient"))
+                })
+                .transpose()?
+                .unwrap_or(0.999);
+            let saturation = raw
+                .tokens
+                .get(5)
+                .map(|token| {
+                    token
+                        .parse::<f64>()
+                        .map_err(|_| make_unsupported(raw, "bad saturation current"))
+                })
+                .transpose()?
+                .unwrap_or(0.0);
+            if !inductance.is_finite()
+                || inductance <= 0.0
+                || !ratio.is_finite()
+                || ratio <= 0.0
+                || !coupling.is_finite()
+                || coupling <= 0.0
+                || coupling >= 1.0
+            {
+                return Err(make_unsupported(
+                    raw,
+                    "invalid transformer inductance, turns ratio or coupling coefficient",
+                ));
+            }
+            if !primary_current.is_finite()
+                || !secondary_current.is_finite()
+                || !saturation.is_finite()
+            {
+                return Err(make_unsupported(raw, "non-finite transformer current"));
+            }
+            if saturation > 0.0 {
+                warnings.push(format!(
+                    "line {}: transformer core saturation is not imported",
+                    raw.line
+                ));
+            }
+            params.insert("inductance_h".to_string(), inductance);
+            params.insert("turns_ratio".to_string(), ratio);
+            params.insert("coupling_coefficient".to_string(), coupling);
+            params.insert("initial_primary_current_a".to_string(), primary_current);
+            params.insert("initial_secondary_current_a".to_string(), secondary_current);
+            params.insert(
+                "reverse_polarity".to_string(),
+                if raw.flags & 4 != 0 { 1.0 } else { 0.0 },
+            );
+            params.insert(
+                "backward_euler".to_string(),
+                if raw.flags & 2 != 0 { 1.0 } else { 0.0 },
+            );
         }
         "switch" => {
             let position_token = raw

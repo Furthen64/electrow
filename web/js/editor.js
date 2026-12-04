@@ -18,6 +18,8 @@ export const PALETTE = [
   { label: "NMOS (bulk)", kind: "mosfet_body", defaults: { pnp: 0, body_diode: 1 } },
   { label: "PMOS (bulk)", kind: "mosfet_body", defaults: { pnp: 1, body_diode: 1 } },
   { label: "Vactrol", kind: "vactrol", defaults: {} },
+  { label: "Coupled inductors", kind: "transformer", defaults: { turns_ratio: 1, coupling_coefficient: 0.9 } },
+  { label: "Transformer", kind: "transformer", defaults: { turns_ratio: 2, coupling_coefficient: 0.999 } },
   { label: "Resistor", kind: "resistor", defaults: {} },
   { label: "Voltage source", kind: "voltage_source", defaults: {} },
   { label: "Voltage rail", kind: "voltage_rail", defaults: {} },

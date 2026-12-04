@@ -385,6 +385,36 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
                 fmt_number(inductance)
             ))
         }
+        "transformer" => {
+            let inductance = param(element, "inductance_h").unwrap_or(0.0);
+            let ratio = param(element, "turns_ratio").unwrap_or(1.0);
+            let coupling = param(element, "coupling_coefficient").unwrap_or(0.999);
+            if inductance <= 0.0 || ratio <= 0.0 || coupling <= 0.0 || coupling >= 1.0 {
+                return Err(SkipOrEmit::Skip(
+                    "invalid transformer inductance, turns ratio or coupling".to_string(),
+                ));
+            }
+            let mut flags = geometry.flags & !(4 | 2);
+            if param(element, "reverse_polarity").unwrap_or(0.0) == 1.0 {
+                flags |= 4;
+            }
+            if param(element, "backward_euler").unwrap_or(0.0) == 1.0 {
+                flags |= 2;
+            }
+            Ok(format!(
+                "T {} {} {} {} {} {} {} {} {} {}",
+                geometry.x1,
+                geometry.y1,
+                geometry.x2,
+                geometry.y2,
+                flags,
+                fmt_number(inductance),
+                fmt_number(ratio),
+                fmt_number(param(element, "initial_primary_current_a").unwrap_or(0.0)),
+                fmt_number(param(element, "initial_secondary_current_a").unwrap_or(0.0)),
+                fmt_number(coupling)
+            ))
+        }
         "diode" | "led" | "zener" => diode_export_line(element, geometry),
         "bjt" => {
             let pnp = param(element, "pnp").unwrap_or(0.0);
@@ -674,6 +704,54 @@ mod tests {
                 assert_eq!(element.params.get(&key), Some(&value), "{kind}: {key}");
             }
         }
+    }
+
+    #[test]
+    fn transformer_round_trips_flags_and_parameters() {
+        let mut element = el(
+            "transformer",
+            "tx1",
+            0,
+            0,
+            0,
+            100,
+            props(&[
+                ("inductance_h", 0.01),
+                ("turns_ratio", 2.0),
+                ("coupling_coefficient", 0.999),
+                ("reverse_polarity", 1.0),
+                ("backward_euler", 1.0),
+                ("initial_primary_current_a", 0.1),
+                ("initial_secondary_current_a", -0.05),
+            ]),
+        );
+        element.geometry = Some(Geometry { x1: 0, y1: 0, x2: 0, y2: 100, flags: 8 });
+        let doc = document(vec![element]);
+        let exported = export_text(&doc);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert_eq!(
+            exported.text.lines().nth(1).unwrap(),
+            "T 0 0 0 100 14 0.01 2 0.1 -0.05 0.999"
+        );
+        let import = crate::falstad::parse_falstad_text(&exported.text).unwrap();
+        let transformer = import
+            .document
+            .elements
+            .iter()
+            .find(|element| element.kind == "transformer")
+            .unwrap();
+        for (key, value) in [
+            ("inductance_h", 0.01),
+            ("turns_ratio", 2.0),
+            ("coupling_coefficient", 0.999),
+            ("reverse_polarity", 1.0),
+            ("backward_euler", 1.0),
+            ("initial_primary_current_a", 0.1),
+            ("initial_secondary_current_a", -0.05),
+        ] {
+            assert_eq!(transformer.params.get(key), Some(&value), "{key}");
+        }
+        assert_eq!(transformer.nodes.len(), 4);
     }
 
     #[test]

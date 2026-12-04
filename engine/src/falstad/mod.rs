@@ -271,6 +271,33 @@ R 100 0 100 100 1 2 100 2.5 2.5 0 0.5
     }
 
     #[test]
+    fn imports_transformer_records_and_flags() {
+        let text = "\
+$ 1 5.0E-6 10 63 10.0 62
+T 100 100 100 200 12 0.01 2 0.05 -0.02 0.998
+";
+        let import = parse_falstad_text(text).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        let transformer = &import.document.elements[0];
+        assert_eq!(transformer.kind, "transformer");
+        assert_eq!(transformer.nodes.len(), 4);
+        assert_eq!(transformer.params.get("inductance_h"), Some(&0.01));
+        assert_eq!(transformer.params.get("turns_ratio"), Some(&2.0));
+        assert_eq!(transformer.params.get("coupling_coefficient"), Some(&0.998));
+        assert_eq!(transformer.params.get("initial_primary_current_a"), Some(&0.05));
+        assert_eq!(transformer.params.get("initial_secondary_current_a"), Some(&-0.02));
+        assert_eq!(transformer.params.get("reverse_polarity"), Some(&1.0));
+        assert_eq!(transformer.params.get("backward_euler"), Some(&0.0));
+
+        let text = "\
+$ 1 5.0E-6 10 63 10.0 62
+T 100 100 100 200 0 0.01 2 0 0 1.5
+";
+        let import = parse_falstad_text(text).unwrap();
+        assert!(import.unsupported.iter().any(|record| record.reason.contains("coupling")));
+    }
+
+    #[test]
     fn reports_unsupported_scope_and_numeric_ids() {
         let text = "\
 $ 1 5.0E-6 10 63 10.0

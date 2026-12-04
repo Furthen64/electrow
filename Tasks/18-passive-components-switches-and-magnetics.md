@@ -9,7 +9,8 @@ Electrow has ideal RLC and a two-terminal switch with a closed flag and on-resis
 - [x] Add explicit capacitor initial voltage and inductor initial current, with defined reset behavior and import semantics for saved state versus configured initial conditions (configured values only; saved transient state is not imported). (Still open in this slice: capacitor ESR and polarized variant, inductor saturation/integration-mode options.)
 - [x] Add a three-terminal potentiometer (wiper ratio 0–1, exposed in the engine/model registry; live widgets and DPDT/make-before-break switches still open).
 - [x] Add SPDT (changeover) switching with position 0/1 and per-pole resistance; momentary controls and DPDT still open.
-- [ ] Add coupled inductors and transformers with explicit polarity and turns ratio. Follow with tapped/custom windings and transmission lines after the basic model passes transient checks.
+- [x] Add coupled inductors and transformers with explicit polarity and turns ratio; transient fixtures cover polarity, turns ratio and loaded behavior.
+- [ ] Follow with tapped/custom windings and transmission lines after the basic model passes transient checks.
 - [ ] Add relay coil/contact pairs and a standard relay. Follow with delayed relays, fuses, thermistors, photoresistors, crystals, memristors, spark gaps and gyrators as separately verified slices. Review existing provenance findings before selecting donor code.
 - [ ] Give each supported element named pins, a placement/edit workflow and fixtures for the text/XML variants it claims to import.
 
@@ -17,6 +18,7 @@ Electrow has ideal RLC and a two-terminal switch with a closed flag and on-resis
 
 - [ ] Check a charged capacitor discharge and an inductor with nonzero initial current through reset and save/reopen. Verify an ESR case against a simple equivalent circuit.
 - [ ] Sweep a potentiometer and check voltage at midpoint. Exercise momentary and changeover switches while running.
-- [ ] Verify transformer ratio, winding polarity and loaded behavior. Add a relay fixture that checks pickup, dropout and contact pin order when relay support lands.
+- [x] Verify transformer ratio, winding polarity and loaded behavior.
+- [ ] Add a relay fixture that checks pickup, dropout and contact pin order when relay support lands.
 
 Electrow entry points are [models.rs](../engine/src/models.rs), [solver.rs](../engine/src/solver.rs) and [circuit document types](../engine/src/circuit_doc/types.rs). CircuitJS behavior references include `CapacitorElm.java`, `InductorElm.java`, `PotElm.java`, `Adjustable.java`, `Switch2Elm.java`, `TransformerElm.java`, `TransLineElm.java` and `RelayElm.java`.

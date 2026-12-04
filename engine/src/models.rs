@@ -769,6 +769,72 @@ static INDUCTOR_PARAMS: &[ParamSpec] = &[
     },
 ];
 
+static TRANSFORMER_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "inductance_h",
+        default: 1e-3,
+        positive: true,
+        binary: false,
+        description: "Primary winding inductance (H)",
+        label: "Primary inductance",
+        unit: "H",
+    },
+    ParamSpec {
+        key: "turns_ratio",
+        default: 1.0,
+        positive: true,
+        binary: false,
+        description: "Secondary-to-primary turns ratio (N2/N1); secondary inductance scales with its square",
+        label: "Turns ratio",
+        unit: "1",
+    },
+    ParamSpec {
+        key: "coupling_coefficient",
+        default: 0.999,
+        positive: true,
+        binary: false,
+        description: "Coupling coefficient in (0, 1)",
+        label: "Coupling",
+        unit: "1",
+    },
+    ParamSpec {
+        key: "reverse_polarity",
+        default: 0.0,
+        positive: false,
+        binary: true,
+        description: "0 = dotted ends on the same side, 1 = secondary polarity reversed",
+        label: "Reverse polarity",
+        unit: "1",
+    },
+    ParamSpec {
+        key: "backward_euler",
+        default: 0.0,
+        positive: false,
+        binary: true,
+        description: "0 = trapezoidal integration, 1 = backward Euler",
+        label: "Backward Euler",
+        unit: "1",
+    },
+    ParamSpec {
+        key: "initial_primary_current_a",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Initial primary winding current (A) applied on reset and load",
+        label: "Initial primary current",
+        unit: "A",
+    },
+    ParamSpec {
+        key: "initial_secondary_current_a",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Initial secondary winding current (A) applied on reset and load",
+        label: "Initial secondary current",
+        unit: "A",
+    },
+];
+
 static VACTROL_PARAMS: &[ParamSpec] = &[
     ParamSpec {
         key: "dark_resistance_ohm",
@@ -1187,6 +1253,14 @@ pub static MODELS: &[ModelSpec] = &[
         nonlinear: true,
         description: "Diode with reverse breakdown based on breakdown voltage",
         params: ZENER_PARAMS,
+    },
+    ModelSpec {
+        kind: "transformer",
+        label: "Coupled inductors / transformer",
+        terminals: &["primary_a", "secondary_a", "primary_b", "secondary_b"],
+        nonlinear: false,
+        description: "Two magnetically coupled windings with explicit turns ratio, polarity and coupling coefficient",
+        params: TRANSFORMER_PARAMS,
     },
     ModelSpec {
         kind: "vactrol",

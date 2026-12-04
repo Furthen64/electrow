@@ -85,7 +85,13 @@ impl<'a> XmlParser<'a> {
         let bytes = rest.as_bytes();
         while i < bytes.len() {
             let c = bytes[i];
-            if c.is_ascii_alphabetic() || c == b'_' || c == b':' || c == b'.' || c == b'-' {
+            if c.is_ascii_alphabetic()
+                || c == b'_'
+                || c == b':'
+                || c == b'.'
+                || c == b'-'
+                || (i > 0 && c.is_ascii_digit())
+            {
                 i += 1;
             } else {
                 break;
@@ -483,6 +489,53 @@ fn process_element(tag: &str, index: usize, node: &XmlNode) -> ElementOutcome {
                     params.insert("deviation_hz".to_string(), deviation);
                 }
                 Ok(make_element(tag, if tag == "AM" { "am_source" } else { "fm_source" }, geometry, params))
+            }
+            "T" => {
+                let inductance = node.attr_f64("in").unwrap_or(4.0);
+                let ratio = node.attr_f64("ra").unwrap_or(1.0);
+                let coupling = node.attr_f64("co").unwrap_or(0.999);
+                let primary_current = node.attr_f64("c0").unwrap_or(0.0);
+                let secondary_current = node.attr_f64("c1").unwrap_or(0.0);
+                let saturation = node.attr_f64("isat").unwrap_or(0.0);
+                if !inductance.is_finite()
+                    || inductance <= 0.0
+                    || !ratio.is_finite()
+                    || ratio <= 0.0
+                    || !coupling.is_finite()
+                    || coupling <= 0.0
+                    || coupling >= 1.0
+                {
+                    return unsupported(
+                        index,
+                        tag,
+                        "invalid transformer inductance, turns ratio or coupling coefficient",
+                    );
+                }
+                if !primary_current.is_finite()
+                    || !secondary_current.is_finite()
+                    || !saturation.is_finite()
+                {
+                    return unsupported(index, tag, "non-finite transformer current");
+                }
+                if saturation > 0.0 {
+                    warnings.push(format!(
+                        "element {index}: transformer core saturation is not imported"
+                    ));
+                }
+                params.insert("inductance_h".to_string(), inductance);
+                params.insert("turns_ratio".to_string(), ratio);
+                params.insert("coupling_coefficient".to_string(), coupling);
+                params.insert("initial_primary_current_a".to_string(), primary_current);
+                params.insert("initial_secondary_current_a".to_string(), secondary_current);
+                params.insert(
+                    "reverse_polarity".to_string(),
+                    if flags & 4 != 0 { 1.0 } else { 0.0 },
+                );
+                params.insert(
+                    "backward_euler".to_string(),
+                    if flags & 2 != 0 { 1.0 } else { 0.0 },
+                );
+                Ok(make_element("T", "transformer", geometry, params))
             }
             "w" => Ok(make_element("w", "wire", geometry, params)),
             "g" => Ok(make_element("g", "ground", geometry, params)),
@@ -1199,6 +1252,23 @@ w 112 368 240 368 0
         assert_eq!(voltage_noise.params.get("bias_v"), Some(&-1.0));
         let current = &import.document.elements[4];
         assert_eq!(current.params.get("max_voltage_v"), Some(&6.0));
+    }
+
+    #[test]
+    fn xml_imports_transformer_attributes_and_state() {
+        let xml = "<circuit f=\"0\" ts=\"5.0E-6\" vr=\"10\">\n  <T x=\"0 0 100 0\" f=\"4\" in=\"0.01\" ra=\"2\" co=\"0.998\" wi=\"32\" c0=\"0.05\" c1=\"-0.02\"/>\n</circuit>";
+        let import = parse_xml_import(xml).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        let transformer = &import.document.elements[0];
+        assert_eq!(transformer.kind, "transformer");
+        assert_eq!(transformer.nodes.len(), 4);
+        assert_eq!(transformer.params.get("inductance_h"), Some(&0.01));
+        assert_eq!(transformer.params.get("turns_ratio"), Some(&2.0));
+        assert_eq!(transformer.params.get("coupling_coefficient"), Some(&0.998));
+        assert_eq!(transformer.params.get("initial_primary_current_a"), Some(&0.05));
+        assert_eq!(transformer.params.get("initial_secondary_current_a"), Some(&-0.02));
+        assert_eq!(transformer.params.get("reverse_polarity"), Some(&1.0));
+        assert_eq!(transformer.params.get("backward_euler"), Some(&0.0));
     }
 
     #[test]

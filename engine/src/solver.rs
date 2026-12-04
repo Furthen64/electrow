@@ -300,6 +300,25 @@ impl Matrix {
         }
         self.b[row] = voltage;
     }
+
+    fn stamp_vccs(&mut self, a: usize, b: usize, control_a: usize, control_b: usize, g: f64) {
+        if let Some(i) = self.node_row(a) {
+            if let Some(j) = self.node_row(control_a) {
+                self.a[i][j] += g;
+            }
+            if let Some(j) = self.node_row(control_b) {
+                self.a[i][j] -= g;
+            }
+        }
+        if let Some(i) = self.node_row(b) {
+            if let Some(j) = self.node_row(control_a) {
+                self.a[i][j] -= g;
+            }
+            if let Some(j) = self.node_row(control_b) {
+                self.a[i][j] += g;
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -315,6 +334,14 @@ enum ElementMeta {
         g_led: f64,
         ieq_led: f64,
         g_cell: f64,
+    },
+    CoupledInductor {
+        a1: f64,
+        a2: f64,
+        a3: f64,
+        a4: f64,
+        source1: f64,
+        source2: f64,
     },
     None,
 }
@@ -542,6 +569,66 @@ fn voltage_limited_current(current_a: f64, max_voltage_v: f64, vd: f64) -> (f64,
     (current, slope)
 }
 
+fn transformer_coefficients(
+    element: &Element,
+    dt: f64,
+) -> Result<(f64, f64, f64, f64), Diagnostic> {
+    let invalid = |parameter: &'static str| Diagnostic::InvalidValue {
+        element_id: element.id.clone(),
+        parameter: parameter.to_string(),
+    };
+    let l1 = element
+        .params
+        .get("inductance_h")
+        .copied()
+        .unwrap_or(1e-3);
+    let ratio = element.params.get("turns_ratio").copied().unwrap_or(1.0);
+    let coupling = element
+        .params
+        .get("coupling_coefficient")
+        .copied()
+        .unwrap_or(0.999);
+    if !l1.is_finite() || l1 <= 0.0 {
+        return Err(invalid("inductance_h"));
+    }
+    if !ratio.is_finite() || ratio <= 0.0 {
+        return Err(invalid("turns_ratio"));
+    }
+    if !coupling.is_finite() || coupling <= 0.0 || coupling >= 1.0 {
+        return Err(invalid("coupling_coefficient"));
+    }
+    let l2 = l1 * ratio * ratio;
+    let polarity = if element
+        .params
+        .get("reverse_polarity")
+        .copied()
+        .unwrap_or(0.0)
+        == 1.0
+    {
+        -1.0
+    } else {
+        1.0
+    };
+    let m = polarity * coupling * (l1 * l2).sqrt();
+    let determinant = l1 * l2 - m * m;
+    if !determinant.is_finite() || determinant <= 0.0 {
+        return Err(invalid("coupling_coefficient"));
+    }
+    let ts = if element
+        .params
+        .get("backward_euler")
+        .copied()
+        .unwrap_or(0.0)
+        == 1.0
+    {
+        dt
+    } else {
+        dt * 0.5
+    };
+    let deti = 1.0 / determinant;
+    Ok((l2 * deti * ts, -m * deti * ts, -m * deti * ts, l1 * deti * ts))
+}
+
 fn clamp_compliance_vd(previous_vd: f64, vd: f64, max_voltage_v: f64) -> f64 {
     let v_start = 0.95 * max_voltage_v;
     let v_width = max_voltage_v - v_start;
@@ -754,6 +841,34 @@ impl Circuit {
                         );
                     }
                 }
+                "transformer" => {
+                    let primary = element
+                        .params
+                        .get("initial_primary_current_a")
+                        .copied()
+                        .unwrap_or(0.0);
+                    let secondary = element
+                        .params
+                        .get("initial_secondary_current_a")
+                        .copied()
+                        .unwrap_or(0.0);
+                    if (primary.is_finite() && primary != 0.0)
+                        || (secondary.is_finite() && secondary != 0.0)
+                    {
+                        self.state.elements.insert(
+                            element.id.clone(),
+                            ElementState {
+                                v: 0.0,
+                                i: if primary.is_finite() { primary } else { 0.0 },
+                                v2: 0.0,
+                                v3: if secondary.is_finite() { secondary } else { 0.0 },
+                                g: 0.0,
+                                v4: 0.0,
+                                v5: 0.0,
+                            },
+                        );
+                    }
+                }
                 _ => {}
             }
         }
@@ -887,6 +1002,16 @@ impl Circuit {
 
     pub fn measurement(&self, element_id: &str, quantity: &str) -> Option<f64> {
         let element = self.elements.iter().find(|e| e.id == element_id)?;
+        if element.kind == "transformer" {
+            let state = self.state.elements.get(element_id);
+            return match quantity {
+                "voltage" | "primary_voltage" => Some(state.map(|entry| entry.v).unwrap_or(0.0)),
+                "secondary_voltage" => Some(state.map(|entry| entry.v2).unwrap_or(0.0)),
+                "current" | "primary_current" => Some(state.map(|entry| entry.i).unwrap_or(0.0)),
+                "secondary_current" => Some(state.map(|entry| entry.v3).unwrap_or(0.0)),
+                _ => None,
+            };
+        }
         if element.nodes.len() < 2 && !is_single_terminal_source(&element.kind) {
             return None;
         }
@@ -1795,6 +1920,61 @@ impl Circuit {
                     matrix.stamp_current(a, b, ieq);
                     meta.insert(element.id.clone(), ElementMeta::Passive { g, ieq });
                 }
+                "transformer" => {
+                    let primary_a = a;
+                    let primary_b = idxs[2];
+                    let secondary_a = idxs[1];
+                    let secondary_b = idxs[3];
+                    if dc {
+                        matrix.stamp_conductance(primary_a, primary_b, 1e9);
+                        matrix.stamp_conductance(secondary_a, secondary_b, 1e9);
+                        meta.insert(
+                            element.id.clone(),
+                            ElementMeta::CoupledInductor {
+                                a1: 1e9,
+                                a2: 0.0,
+                                a3: 0.0,
+                                a4: 1e9,
+                                source1: 0.0,
+                                source2: 0.0,
+                            },
+                        );
+                        continue;
+                    }
+                    let (a1, a2, a3, a4) = transformer_coefficients(element, dt)?;
+                    let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
+                    let backward = element
+                        .params
+                        .get("backward_euler")
+                        .copied()
+                        .unwrap_or(0.0)
+                        == 1.0;
+                    let (source1, source2) = if backward {
+                        (previous.i, previous.v3)
+                    } else {
+                        (
+                            previous.i + a1 * previous.v + a2 * previous.v2,
+                            previous.v3 + a3 * previous.v + a4 * previous.v2,
+                        )
+                    };
+                    matrix.stamp_conductance(primary_a, primary_b, a1);
+                    matrix.stamp_vccs(primary_a, primary_b, secondary_a, secondary_b, a2);
+                    matrix.stamp_vccs(secondary_a, secondary_b, primary_a, primary_b, a3);
+                    matrix.stamp_conductance(secondary_a, secondary_b, a4);
+                    matrix.stamp_current(primary_a, primary_b, source1);
+                    matrix.stamp_current(secondary_a, secondary_b, source2);
+                    meta.insert(
+                        element.id.clone(),
+                        ElementMeta::CoupledInductor {
+                            a1,
+                            a2,
+                            a3,
+                            a4,
+                            source1,
+                            source2,
+                        },
+                    );
+                }
                 "diode" | "led" | "zener" => {
                     let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
                     let (current, g) = if element.kind == "zener" {
@@ -2016,6 +2196,38 @@ impl Circuit {
                     entry.v2 = g_led * voltage + ieq_led;
                     entry.v = voltage;
                     entry.g = conductance;
+                }
+                Some(ElementMeta::CoupledInductor {
+                    a1,
+                    a2,
+                    a3,
+                    a4,
+                    source1,
+                    source2,
+                }) => {
+                    let primary_b = self
+                        .node_index
+                        .get(&element.nodes[2])
+                        .copied()
+                        .unwrap_or(0);
+                    let secondary_a = self
+                        .node_index
+                        .get(&element.nodes[1])
+                        .copied()
+                        .unwrap_or(0);
+                    let secondary_b = self
+                        .node_index
+                        .get(&element.nodes[3])
+                        .copied()
+                        .unwrap_or(0);
+                    let primary_voltage = voltages.get(a).copied().unwrap_or(0.0)
+                        - voltages.get(primary_b).copied().unwrap_or(0.0);
+                    let secondary_voltage = voltages.get(secondary_a).copied().unwrap_or(0.0)
+                        - voltages.get(secondary_b).copied().unwrap_or(0.0);
+                    entry.v = primary_voltage;
+                    entry.v2 = secondary_voltage;
+                    entry.i = a1 * primary_voltage + a2 * secondary_voltage + source1;
+                    entry.v3 = a3 * primary_voltage + a4 * secondary_voltage + source2;
                 }
                 _ => match element.kind.as_str() {
                     "bjt" => {
@@ -3152,6 +3364,81 @@ mod tests {
         circuit.settings.min_dt_s = 1e-3;
         circuit.settings.max_dt_s = 1e-3;
         circuit
+    }
+
+    fn transformer_circuit(reverse: f64, load: f64) -> Circuit {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("gnd", "ground", &["gnd"]),
+                op_add("src", "sine_source", &["p", "gnd"]),
+                op_add("tx", "transformer", &["p", "s", "gnd", "gnd"]),
+                op_add("load", "resistor", &["s", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "src", "amplitude_v", 10.0);
+        param(&mut circuit, "src", "frequency_hz", 1000.0);
+        param(&mut circuit, "tx", "inductance_h", 0.01);
+        param(&mut circuit, "tx", "turns_ratio", 2.0);
+        param(&mut circuit, "tx", "coupling_coefficient", 0.999);
+        param(&mut circuit, "tx", "reverse_polarity", reverse);
+        param(&mut circuit, "load", OHM, load);
+        circuit.settings.adaptive = false;
+        circuit.settings.min_dt_s = 2e-6;
+        circuit.settings.max_dt_s = 2e-6;
+        circuit
+    }
+
+    #[test]
+    fn transformer_reports_turns_ratio_polarity_and_load_current() {
+        let mut circuit = transformer_circuit(0.0, 100.0);
+        let mut forward = Vec::new();
+        for _ in 0..2000 {
+            assert!(!circuit.step(2e-6, 1).failed);
+            forward.push((
+                circuit.measurement("tx", "voltage").unwrap(),
+                circuit.measurement("tx", "secondary_voltage").unwrap(),
+                circuit.measurement("tx", "secondary_current").unwrap(),
+                circuit.measurement("load", "current").unwrap(),
+            ));
+        }
+        let window = &forward[forward.len() - 500..];
+        let primary_peak = window.iter().fold(0.0f64, |peak, sample| peak.max(sample.0.abs()));
+        let secondary_peak = window.iter().fold(0.0f64, |peak, sample| peak.max(sample.1.abs()));
+        assert!((primary_peak - 10.0).abs() < 1e-6);
+        assert!(
+            secondary_peak > 17.0 && secondary_peak < 20.0,
+            "secondary peak was {secondary_peak}"
+        );
+        for (_, voltage, current, load_current) in window {
+            assert!(
+                (current + load_current).abs() < 1e-6,
+                "secondary current {current} does not match load current {load_current} (v2={voltage})"
+            );
+        }
+
+        let mut reversed = transformer_circuit(1.0, 100.0);
+        let mut reverse = Vec::new();
+        for _ in 0..2000 {
+            assert!(!reversed.step(2e-6, 1).failed);
+            reverse.push(reversed.measurement("tx", "secondary_voltage").unwrap());
+        }
+        for ((_, voltage, _, _), inverted) in window.iter().zip(reverse[reverse.len() - 500..].iter()) {
+            assert!(
+                (voltage + inverted).abs() < 0.2,
+                "reversed polarity should invert secondary: {voltage} vs {inverted}"
+            );
+        }
+    }
+
+    #[test]
+    fn transformer_initial_currents_are_armed_on_reset() {
+        let mut circuit = transformer_circuit(0.0, 100.0);
+        param(&mut circuit, "tx", "initial_primary_current_a", 0.25);
+        param(&mut circuit, "tx", "initial_secondary_current_a", -0.1);
+        circuit.reset();
+        assert!((circuit.measurement("tx", "current").unwrap() - 0.25).abs() < 1e-12);
+        assert!((circuit.measurement("tx", "secondary_current").unwrap() + 0.1).abs() < 1e-12);
     }
 
     fn sweep_source_circuit() -> Circuit {
