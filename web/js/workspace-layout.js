@@ -2,20 +2,20 @@ const schematicRow = document.querySelector(".schematic-row");
 const scopePanel = document.getElementById("scope-panel");
 const expertPanels = document.getElementById("expert-panels");
 const expertPanelsMenuItem = document.querySelector('[data-menu-action="toggle-expert-panels"]');
-const transportPanel = document.querySelector(".transport-panel");
+const workspaceSidebar = document.querySelector(".workspace-sidebar");
 const propertiesPanel = document.getElementById("properties-panel");
 const menubar = document.getElementById("menubar");
 const topbarMenus = document.getElementById("topbar-menus");
 
 if (
   !schematicRow || !scopePanel || !expertPanels || !expertPanelsMenuItem ||
-  !transportPanel || !propertiesPanel || !menubar || !topbarMenus
+  !workspaceSidebar || !propertiesPanel || !menubar || !topbarMenus
 ) {
   throw new Error("Workspace layout elements are missing.");
 }
 
 schematicRow.after(scopePanel);
-transportPanel.append(propertiesPanel);
+workspaceSidebar.append(propertiesPanel);
 topbarMenus.append(...[...menubar.querySelectorAll(".menu")].slice(0, 2));
 
 document.addEventListener("click", (event) => {

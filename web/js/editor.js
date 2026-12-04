@@ -1,50 +1,52 @@
 import { GRID, snap, nodeId, formatEngineering, parseEngineering } from "./circuit.js";
 
 export const PALETTE = [
-  { label: "NPN", kind: "bjt", defaults: { pnp: 0 } },
-  { label: "PNP", kind: "bjt", defaults: { pnp: 1 } },
-  { label: "NMOS", kind: "mosfet", defaults: { pnp: 0 } },
-  { label: "PMOS", kind: "mosfet", defaults: { pnp: 1 } },
+  { label: "NPN", group: "Common", kind: "bjt", defaults: { pnp: 0 } },
+  { label: "PNP", group: "Semiconductors", kind: "bjt", defaults: { pnp: 1 } },
+  { label: "NMOS", group: "Common", kind: "mosfet", defaults: { pnp: 0 } },
+  { label: "PMOS", group: "Semiconductors", kind: "mosfet", defaults: { pnp: 1 } },
   {
     label: "NMOS small (50V/200mA)",
+    group: "Semiconductors",
     kind: "mosfet",
     defaults: { pnp: 0, vt: 2, beta: 0.025, body_diode: 1, max_vds_v: 50, max_id_a: 0.2 },
   },
   {
     label: "NMOS power (50V/5A)",
+    group: "Semiconductors",
     kind: "mosfet",
     defaults: { pnp: 0, vt: 2, beta: 2.5, body_diode: 1, max_vds_v: 50, max_id_a: 5 },
   },
-  { label: "NMOS (bulk)", kind: "mosfet_body", defaults: { pnp: 0, body_diode: 1 } },
-  { label: "PMOS (bulk)", kind: "mosfet_body", defaults: { pnp: 1, body_diode: 1 } },
-  { label: "Vactrol", kind: "vactrol", defaults: {} },
-  { label: "Coupled inductors", kind: "transformer", defaults: { turns_ratio: 1, coupling_coefficient: 0.9 } },
-  { label: "Transformer", kind: "transformer", defaults: { turns_ratio: 2, coupling_coefficient: 0.999 } },
-  { label: "Tapped transformer", kind: "tapped_transformer", defaults: {} },
-  { label: "Custom transformer", kind: "custom_transformer", defaults: {} },
-  { label: "Transmission line", kind: "transmission_line", defaults: {} },
-  { label: "Resistor", kind: "resistor", defaults: {} },
-  { label: "Voltage source", kind: "voltage_source", defaults: {} },
-  { label: "Voltage rail", kind: "voltage_rail", defaults: {} },
-  { label: "Variable rail", kind: "variable_rail", defaults: {} },
-  { label: "Clock", kind: "clock_source", defaults: {} },
-  { label: "Sine source", kind: "sine_source", defaults: {} },
-  { label: "Square source", kind: "square_source", defaults: {} },
-  { label: "Triangle source", kind: "triangle_source", defaults: {} },
-  { label: "Sawtooth source", kind: "sawtooth_source", defaults: {} },
-  { label: "Pulse source", kind: "pulse_source", defaults: {} },
-  { label: "Sweep source", kind: "sweep_source", defaults: {} },
-  { label: "AM source", kind: "am_source", defaults: {} },
-  { label: "FM source", kind: "fm_source", defaults: {} },
-  { label: "Noise source", kind: "noise_source", defaults: {} },
-  { label: "Current source", kind: "current_source", defaults: {} },
-  { label: "Capacitor", kind: "capacitor", defaults: {} },
-  { label: "Inductor", kind: "inductor", defaults: {} },
-  { label: "Diode", kind: "diode", defaults: {} },
-  { label: "LED", kind: "led", defaults: {} },
-  { label: "Zener", kind: "zener", defaults: {} },
-  { label: "Switch", kind: "switch", defaults: {} },
-  { label: "Ground", kind: "ground", defaults: {} },
+  { label: "NMOS (bulk)", group: "Semiconductors", kind: "mosfet_body", defaults: { pnp: 0, body_diode: 1 } },
+  { label: "PMOS (bulk)", group: "Semiconductors", kind: "mosfet_body", defaults: { pnp: 1, body_diode: 1 } },
+  { label: "Vactrol", group: "Semiconductors", kind: "vactrol", defaults: {} },
+  { label: "Coupled inductors", group: "Magnetics & lines", kind: "transformer", defaults: { turns_ratio: 1, coupling_coefficient: 0.9 } },
+  { label: "Transformer", group: "Magnetics & lines", kind: "transformer", defaults: { turns_ratio: 2, coupling_coefficient: 0.999 } },
+  { label: "Tapped transformer", group: "Magnetics & lines", kind: "tapped_transformer", defaults: {} },
+  { label: "Custom transformer", group: "Magnetics & lines", kind: "custom_transformer", defaults: {} },
+  { label: "Transmission line", group: "Magnetics & lines", kind: "transmission_line", defaults: {} },
+  { label: "Resistor", group: "Common", kind: "resistor", defaults: {} },
+  { label: "Voltage source", group: "Common", kind: "voltage_source", defaults: {} },
+  { label: "Voltage rail", group: "Sources", kind: "voltage_rail", defaults: {} },
+  { label: "Variable rail", group: "Sources", kind: "variable_rail", defaults: {} },
+  { label: "Clock", group: "Sources", kind: "clock_source", defaults: {} },
+  { label: "Sine source", group: "Sources", kind: "sine_source", defaults: {} },
+  { label: "Square source", group: "Sources", kind: "square_source", defaults: {} },
+  { label: "Triangle source", group: "Sources", kind: "triangle_source", defaults: {} },
+  { label: "Sawtooth source", group: "Sources", kind: "sawtooth_source", defaults: {} },
+  { label: "Pulse source", group: "Sources", kind: "pulse_source", defaults: {} },
+  { label: "Sweep source", group: "Sources", kind: "sweep_source", defaults: {} },
+  { label: "AM source", group: "Sources", kind: "am_source", defaults: {} },
+  { label: "FM source", group: "Sources", kind: "fm_source", defaults: {} },
+  { label: "Noise source", group: "Sources", kind: "noise_source", defaults: {} },
+  { label: "Current source", group: "Sources", kind: "current_source", defaults: {} },
+  { label: "Capacitor", group: "Common", kind: "capacitor", defaults: {} },
+  { label: "Inductor", group: "Common", kind: "inductor", defaults: {} },
+  { label: "Diode", group: "Common", kind: "diode", defaults: {} },
+  { label: "LED", group: "Common", kind: "led", defaults: {} },
+  { label: "Zener", group: "Semiconductors", kind: "zener", defaults: {} },
+  { label: "Switch", group: "Common", kind: "switch", defaults: {} },
+  { label: "Ground", group: "Common", kind: "ground", defaults: {} },
 ];
 
 export const BJT_PRESETS = {
@@ -186,12 +188,59 @@ export class Editor {
     const palette = document.getElementById("palette");
     if (!palette) return;
     palette.replaceChildren();
+
+    const groups = new Map([
+      ["Sources", []],
+      ["Semiconductors", []],
+      ["Magnetics & lines", []],
+    ]);
+    const commonEntries = [];
     for (const entry of PALETTE) {
+      if (entry.group === "Common") commonEntries.push(entry);
+      else {
+        const groupEntries = groups.get(entry.group);
+        if (!groupEntries) throw new Error(`Unknown palette group: ${entry.group}`);
+        groupEntries.push(entry);
+      }
+    }
+
+    const makeButton = (entry, common = false) => {
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = entry.label;
-      button.addEventListener("click", () => this.startPlacement(entry.kind, entry.defaults));
-      palette.append(button);
+      if (common) button.classList.add("palette-common-button");
+      button.addEventListener("click", () => {
+        this.startPlacement(entry.kind, entry.defaults);
+        const category = button.closest("details.palette-category");
+        if (category) category.open = false;
+      });
+      return button;
+    };
+
+    const commonLabel = document.createElement("span");
+    commonLabel.className = "palette-group-label";
+    commonLabel.textContent = "Common";
+    palette.append(commonLabel);
+    for (const entry of commonEntries) palette.append(makeButton(entry, true));
+
+    for (const [name, entries] of groups) {
+      const category = document.createElement("details");
+      category.className = "palette-category";
+      const summary = document.createElement("summary");
+      summary.textContent = `${name} (${entries.length})`;
+      const items = document.createElement("div");
+      items.className = "palette-category-items";
+      items.setAttribute("role", "group");
+      items.setAttribute("aria-label", name);
+      for (const entry of entries) items.append(makeButton(entry));
+      category.append(summary, items);
+      category.addEventListener("toggle", () => {
+        if (!category.open) return;
+        for (const other of palette.querySelectorAll("details.palette-category[open]")) {
+          if (other !== category) other.open = false;
+        }
+      });
+      palette.append(category);
     }
   }
 
@@ -723,6 +772,7 @@ export class Editor {
     const element = this.selected ? this.document.find(this.selected) : null;
     const empty = panel.querySelector("[data-empty]");
     const body = panel.querySelector("[data-body]");
+    panel.classList.toggle("has-selection", Boolean(element));
     if (!element) {
       if (empty) empty.hidden = false;
       if (body) body.hidden = true;

@@ -173,15 +173,24 @@
         <canvas id="schematic" class="schematic-canvas" tabindex="0"></canvas>
         <p id="editor-status" class="hint">Pick a component, click the canvas to place it. Drag to move, scroll to zoom, press Space for Select.</p>
       </section>
-      <aside class="panel transport-panel" aria-label="Simulation controls">
-        <h2>Transport</h2>
-        <div class="transport-controls">
-          <button id="t-run" class="t-btn" title="Run">&#9654; Run</button>
-          <button id="t-pause" class="t-btn" title="Pause">&#10074;&#10074; Pause</button>
-          <button id="t-step" class="t-btn" title="Step">&#9193; Step</button>
-          <button id="t-reset" class="t-btn" title="Reset">&#8634; Reset</button>
-        </div>
-      </aside>
+        <aside class="workspace-sidebar" aria-label="Simulation workspace">
+          <section class="panel transport-panel" aria-label="Simulation controls">
+            <h2>Transport</h2>
+            <div class="transport-controls">
+              <button id="t-run" class="t-btn" title="Run">&#9654; Run</button>
+              <button id="t-pause" class="t-btn" title="Pause">&#10074;&#10074; Pause</button>
+              <button id="t-step" class="t-btn" title="Step">&#9193; Step</button>
+              <button id="t-reset" class="t-btn" title="Reset">&#8634; Reset</button>
+            </div>
+          </section>
+          <section class="panel circuit-status-panel" aria-label="Circuit solver status">
+            <div class="circuit-status-heading">
+              <h2>Circuit status</h2>
+              <span id="circuit-solver-status" class="badge badge-muted">Waiting</span>
+            </div>
+            <p id="circuit-solver-message" class="hint">Waiting for solver state.</p>
+          </section>
+        </aside>
       </div>
 
       <section id="expert-panels" class="expert-panels panel-wide" hidden>
@@ -368,28 +377,31 @@
       <section id="scope-panel" class="panel panel-wide">
         <h2>Oscilloscope</h2>
         <p class="hint">Bounded 4096-sample traces for subscribed signals, plotted against simulated time.</p>
-        <div class="form-row">
-          <label>Time window (ms)<input id="scope-window" type="number" value="10" min="0.1" step="1"></label>
-        </div>
-        <div class="button-row">
+        <div class="scope-toolbar">
+          <label class="scope-window-control">Window (ms)<input id="scope-window" type="number" value="10" min="0.1" step="1"></label>
           <button id="btn-scope-freeze">Freeze</button>
           <button id="btn-scope-csv">Export CSV</button>
+          <details class="scope-analysis">
+            <summary>Trigger &amp; analysis</summary>
+            <div class="scope-analysis-content">
+              <div class="form-row">
+                <label>Trigger
+                  <select id="trigger-channel"><option value="">auto</option></select>
+                  <select id="trigger-edge">
+                    <option value="off">off</option>
+                    <option value="rising">rising</option>
+                    <option value="falling">falling</option>
+                  </select>
+                  <input id="trigger-level" type="number" step="any" placeholder="auto" title="Trigger level in channel units (empty = mid-level)">
+                </label>
+              </div>
+              <table class="stats-table">
+                <thead><tr><th>Channel</th><th>p2p</th><th>mean</th><th>RMS</th><th>freq</th><th>duty</th></tr></thead>
+                <tbody id="scope-stats"><tr><td colspan="6" class="muted">No channels.</td></tr></tbody>
+              </table>
+            </div>
+          </details>
         </div>
-        <div class="form-row">
-          <label>Trigger
-            <select id="trigger-channel"><option value="">auto</option></select>
-            <select id="trigger-edge">
-              <option value="off">off</option>
-              <option value="rising">rising</option>
-              <option value="falling">falling</option>
-            </select>
-            <input id="trigger-level" type="number" step="any" placeholder="auto" title="Trigger level in channel units (empty = mid-level)">
-          </label>
-        </div>
-        <table class="stats-table">
-          <thead><tr><th>Channel</th><th>p2p</th><th>mean</th><th>RMS</th><th>freq</th><th>duty</th></tr></thead>
-          <tbody id="scope-stats"><tr><td colspan="6" class="muted">No channels.</td></tr></tbody>
-        </table>
         <canvas id="scope" class="scope-canvas" tabindex="0"></canvas>
         <p id="scope-readout" class="hint">Move the cursor over the scope to read values.</p>
         <p id="scope-trigger-info" class="hint"></p>

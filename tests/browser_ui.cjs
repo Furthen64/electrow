@@ -194,16 +194,59 @@ async function main() {
       heightRatio: rect.height / window.innerHeight
     };
   })()`);
-  results.push(report("grid editor is untitled, full-width and about 70vh tall",
+  results.push(report("grid editor is untitled, full-width and about 58vh tall",
     gridWorkspace.titleHidden && gridWorkspace.nearlyFullWidth &&
-      (gridWorkspace.viewportWidth <= 900 || (gridWorkspace.heightRatio >= 0.69 && gridWorkspace.heightRatio <= 0.71)),
+      (gridWorkspace.viewportWidth <= 900 || (gridWorkspace.heightRatio >= 0.56 && gridWorkspace.heightRatio <= 0.60)),
     JSON.stringify(gridWorkspace)));
+  const scopeWorkspace = await evaluate(`(() => {
+    const panel = document.getElementById("scope-panel");
+    const panelRect = panel.getBoundingClientRect();
+    const canvasRect = document.getElementById("scope").getBoundingClientRect();
+    return {
+      panelVisible: panelRect.top >= 0 && panelRect.bottom <= window.innerHeight,
+      chartHeight: Math.round(canvasRect.height),
+      advancedControlsClosed: !panel.querySelector(".scope-analysis").open,
+      hasTriggerControls: Boolean(document.getElementById("trigger-channel")),
+      hasStatistics: Boolean(document.getElementById("scope-stats"))
+    };
+  })()`);
+  results.push(report("oscilloscope plot stays visible with advanced controls collapsed",
+    scopeWorkspace.panelVisible && scopeWorkspace.chartHeight >= 140 &&
+      scopeWorkspace.advancedControlsClosed && scopeWorkspace.hasTriggerControls && scopeWorkspace.hasStatistics,
+    JSON.stringify(scopeWorkspace)));
 
   const paletteLabels = await evaluate("[...document.querySelectorAll('#palette button')].map(b => b.textContent.trim())");
   const expectedPalette = ["NPN", "PNP", "NMOS", "PMOS", "Vactrol", "Resistor", "Sweep source", "Diode", "LED", "Zener", "Switch", "Ground"];
   const palette = paletteLabels.length;
   results.push(report("palette renders NPN/PNP/NMOS/PMOS/Vactrol and existing components",
     expectedPalette.every((label) => paletteLabels.includes(label)), paletteLabels.join("|")));
+  const paletteCategories = await evaluate(`(() => {
+    const row = document.querySelector(".schematic-row");
+    const rowHeight = row.getBoundingClientRect().height;
+    const categories = [...document.querySelectorAll("#palette details.palette-category")];
+    categories[0].open = true;
+    const expandedRowHeight = row.getBoundingClientRect().height;
+    categories[0].open = false;
+    return {
+      common: [...document.querySelectorAll("#palette .palette-common-button")].map((button) => button.textContent.trim()),
+      groups: categories.map((category) => category.querySelector("summary").textContent.trim()),
+      allClosed: categories.every((category) => !category.open),
+      popoverDoesNotResizeGrid: rowHeight === expandedRowHeight
+    };
+  })()`);
+  results.push(report("common palette stays visible while specialist parts use collapsed categories",
+    ["Resistor", "Capacitor", "Inductor", "Voltage source", "Diode", "LED", "Switch", "Ground"]
+      .every((label) => paletteCategories.common.includes(label)) &&
+      paletteCategories.groups.length === 3 && paletteCategories.allClosed &&
+      paletteCategories.popoverDoesNotResizeGrid,
+    JSON.stringify(paletteCategories)));
+  const idleProperties = await evaluate(`(() => {
+    const panel = document.getElementById("properties-panel");
+    return !panel.classList.contains("has-selection") &&
+      !panel.querySelector("[data-empty]").hidden &&
+      panel.querySelector("[data-body]").hidden;
+  })()`);
+  results.push(report("Properties stays compact until a component is selected", idleProperties));
   const menuLabels = await evaluate(`[...document.querySelectorAll('#topbar-menus .menu-trigger, #menubar .menu-trigger')].map(button => button.textContent.trim())`);
   const expectedMenus = ["File", "Edit", "View", "Components", "Sources", "Circuits", "Simulation", "Help"];
   const topbarMenuLabels = await evaluate(`[...document.querySelectorAll('#topbar-menus .menu-trigger')].map(button => button.textContent.trim())`);
@@ -298,6 +341,15 @@ async function main() {
   results.push(report("divider demo builds topology", divider.revision >= 5, `revision ${divider.revision}`));
   results.push(report("divider demo has a healthy solve", divider.diagnostics.includes("None"), divider.diagnostics));
   results.push(report("divider midpoint is 5 V", divider.measurements.includes("5.00000 V") && divider.nodes.includes("5.00000 V")));
+  const circuitStatus = await evaluate(`({
+    state: document.getElementById("circuit-solver-status").textContent,
+    message: document.getElementById("circuit-solver-message").textContent,
+    backend: document.getElementById("status").textContent
+  })`);
+  results.push(report("circuit solver state is shown separately from backend connectivity",
+    circuitStatus.state !== "Waiting" && Boolean(circuitStatus.message) &&
+      circuitStatus.backend !== circuitStatus.state,
+    JSON.stringify(circuitStatus)));
   const dirtyAfterEdit = await evaluate("!document.getElementById('dirty').hidden");
   results.push(report("unsaved badge appears after edits", dirtyAfterEdit));
 
@@ -306,10 +358,13 @@ async function main() {
     const scopePanel = document.getElementById("scope-panel");
     const expertPanels = document.getElementById("expert-panels");
     const propertiesPanel = document.getElementById("properties-panel");
-    const transportPanel = document.querySelector(".transport-panel");
+    const workspaceSidebar = document.querySelector(".workspace-sidebar");
+    const statusPanel = document.querySelector(".circuit-status-panel");
     return Boolean(
       gridView && scopePanel && expertPanels && expertPanels.hidden &&
-      propertiesPanel && propertiesPanel.parentElement === transportPanel &&
+      propertiesPanel && propertiesPanel.parentElement === workspaceSidebar &&
+      statusPanel && statusPanel.parentElement === workspaceSidebar &&
+      Boolean(statusPanel.compareDocumentPosition(propertiesPanel) & Node.DOCUMENT_POSITION_FOLLOWING) &&
       gridView.parentElement === scopePanel.parentElement &&
       (gridView.compareDocumentPosition(scopePanel) & Node.DOCUMENT_POSITION_FOLLOWING) &&
       (scopePanel.compareDocumentPosition(expertPanels) & Node.DOCUMENT_POSITION_FOLLOWING)
@@ -555,11 +610,12 @@ async function main() {
   await wait(300);
   const quickPropertiesVisible = await evaluate(`(() => {
     const panel = document.getElementById("properties-panel");
-    return panel.parentElement.classList.contains("transport-panel") &&
+    return panel.parentElement.classList.contains("workspace-sidebar") &&
+      panel.classList.contains("has-selection") &&
       !panel.querySelector("[data-body]").hidden &&
       panel.querySelector("[data-title]").textContent.trim().length > 0;
   })()`);
-  results.push(report("selected component properties appear under Transport", quickPropertiesVisible));
+  results.push(report("selected component properties appear in the sidebar", quickPropertiesVisible));
   await evaluate(`(() => {
     const input = [...document.querySelectorAll('#properties-panel .prop-input')].find((i) => i.dataset.key === 'emission');
     input.value = '2.5';

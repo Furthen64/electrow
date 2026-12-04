@@ -80,6 +80,8 @@ const els = {
   backendChecked: document.getElementById("backend-checked"),
   backendDiagnostics: document.getElementById("backend-diagnostics"),
   backendLogs: document.getElementById("backend-logs"),
+  circuitSolverStatus: document.getElementById("circuit-solver-status"),
+  circuitSolverMessage: document.getElementById("circuit-solver-message"),
   scopeChannels: document.getElementById("scope-channels"),
   scopeReadout: document.getElementById("scope-readout"),
   scopeCsv: document.getElementById("scope-csv"),
@@ -189,7 +191,32 @@ function updateSolverStatus(snapshot) {
   const state = snapshot.status || "unknown";
   const diagnostics = snapshot.diagnostics || [];
   const blocked = isOpenLoop(snapshot);
+  const running = Boolean(snapshot.running) || state === "running";
+  const primaryDiagnostic = diagnostics.find((item) => openLoopKinds.has(item.kind)) || diagnostics[0];
   setRunBlocked(blocked, blocked ? "Circuit is not connected — check the loop or press Reset" : "");
+  const circuitStatus = blocked ? "Check wiring" : running ? "Running" : state;
+  const circuitStatusKind =
+    blocked || state === "failed" ? "bad" : running || state === "ready" ? "good" : "muted";
+  setBadge(els.circuitSolverStatus, circuitStatus, circuitStatusKind);
+  let circuitMessage;
+  if (blocked) {
+    circuitMessage = primaryDiagnostic
+      ? diagnosticMessage(primaryDiagnostic)
+      : "Connect the circuit into a closed loop before running.";
+  } else if (state === "failed") {
+    circuitMessage = primaryDiagnostic
+      ? diagnosticMessage(primaryDiagnostic)
+      : "Solver failed; inspect Expert Panels for details.";
+  } else if (running) {
+    circuitMessage = "Simulation is running.";
+  } else if (state === "paused") {
+    circuitMessage = "Simulation is paused.";
+  } else if (state === "ready") {
+    circuitMessage = "Circuit is ready to run.";
+  } else {
+    circuitMessage = "Add components and wires, then run the solver.";
+  }
+  els.circuitSolverMessage.textContent = circuitMessage;
   setBadge(
     els.backendSolver,
     blocked ? "failed · open loop" : state,
