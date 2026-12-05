@@ -117,6 +117,9 @@
         <button class="menu-trigger" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-circuits">Circuits</button>
         <div id="menu-circuits" class="menu-popover" role="menu" hidden>
           <button type="button" role="menuitem" data-menu-action="demo">Divider demo</button>
+          <button type="button" role="menuitem" data-menu-action="demo-rl">RL inductor step</button>
+          <button type="button" role="menuitem" data-menu-action="demo-rlc">RLC ringing</button>
+          <button type="button" role="menuitem" data-menu-action="demo-bjt">BJT switch</button>
           <button type="button" role="menuitem" data-menu-action="new">New empty circuit</button>
           <hr>
           <button type="button" role="menuitem" data-menu-action="focus-import">Load dump…</button>
@@ -218,6 +221,16 @@
 
       <section class="panel">
         <h2>Simulation</h2>
+        <div class="form-row">
+          <label>View preset
+            <select id="simulation-view-preset">
+              <option value="step-response">Step response (100 ms)</option>
+              <option value="long-period">Long period (1 s rolling)</option>
+            </select>
+          </label>
+          <button id="btn-apply-view-preset" type="button">Apply preset</button>
+        </div>
+        <p class="hint">Step response: reset to t=0, then Start capture before Run. Long period uses a wider rolling view and a coarser timestep ceiling.</p>
         <p class="hint">Time advances only when you step or run. Editing does not advance time.</p>
         <div class="stat-grid">
           <div><span class="label">Circuit</span><span id="stat-circuit" class="value">—</span></div>
@@ -376,14 +389,32 @@
 
       <section id="scope-panel" class="panel panel-wide">
         <h2>Oscilloscope</h2>
-        <p class="hint">Bounded 4096-sample traces for subscribed signals, plotted against simulated time.</p>
+        <p class="hint">Continuous mode rolls; timed capture preserves up to 65,536 samples per channel. Drag across the plot to zoom, or enable A/B cursor mode to place and drag measurement cursors.</p>
         <div class="scope-toolbar">
+          <label class="scope-mode-control">Acquisition
+            <select id="scope-mode">
+              <option value="continuous">Continuous</option>
+              <option value="timed">Timed capture</option>
+            </select>
+          </label>
+          <label id="scope-duration-control" class="scope-duration-control" hidden>Capture (s)
+            <input id="scope-duration" type="number" value="0.1" min="0.001" max="10" step="0.001">
+          </label>
+          <button id="btn-scope-capture" type="button" hidden>Start capture</button>
+          <span id="scope-capture-status" class="scope-capture-status hint" aria-live="polite">Continuous · rolling buffer</span>
           <label class="scope-window-control">Window (ms)<input id="scope-window" type="number" value="10" min="0.1" step="1"></label>
+          <button id="btn-scope-cursors" type="button" aria-pressed="false">A/B cursors: Off</button>
+          <button id="btn-scope-reset-zoom" type="button">Reset zoom</button>
           <button id="btn-scope-freeze">Freeze</button>
           <button id="btn-scope-csv">Export CSV</button>
           <details class="scope-analysis">
             <summary>Trigger &amp; analysis</summary>
             <div class="scope-analysis-content">
+              <div class="form-row">
+                <label>Measure channel
+                  <select id="scope-measure-channel"><option value="">No channels</option></select>
+                </label>
+              </div>
               <div class="form-row">
                 <label>Trigger
                   <select id="trigger-channel"><option value="">auto</option></select>
@@ -404,6 +435,7 @@
         </div>
         <canvas id="scope" class="scope-canvas" tabindex="0"></canvas>
         <p id="scope-readout" class="hint">Move the cursor over the scope to read values.</p>
+        <p id="scope-measure-readout" class="hint">A/B measurement: no channels.</p>
         <p id="scope-trigger-info" class="hint"></p>
         <pre id="scope-csv" class="output" hidden></pre>
       </section>

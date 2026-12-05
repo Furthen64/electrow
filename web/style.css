@@ -428,7 +428,7 @@ button.tool.active { background: var(--accent-dark); border-color: var(--accent)
   touch-action: none;
 }
 .schematic-canvas { height: 420px; cursor: default; }
-.scope-canvas { height: clamp(140px, 17vh, 185px); }
+.scope-canvas { height: clamp(140px, 17vh, 185px); cursor: crosshair; }
 .scope-toolbar {
   position: relative;
   display: flex;
@@ -442,6 +442,16 @@ button.tool.active { background: var(--accent-dark); border-color: var(--accent)
   gap: 0.15rem;
   font-size: 0.75rem;
 }
+.scope-mode-control,
+.scope-duration-control {
+  flex: 0 0 auto;
+  gap: 0.15rem;
+  font-size: 0.75rem;
+}
+.scope-mode-control select,
+.scope-duration-control input { padding: 0.25rem 0.35rem; }
+.scope-duration-control input { width: 5.5rem; }
+.scope-capture-status { align-self: center; margin: 0; font-size: 0.72rem; }
 .scope-window-control input { padding: 0.25rem 0.35rem; }
 .scope-analysis { position: relative; }
 .scope-analysis summary { white-space: nowrap; }
@@ -460,7 +470,7 @@ button.tool.active { background: var(--accent-dark); border-color: var(--accent)
 #scope-panel { padding: 0.6rem; }
 #scope-panel h2 { margin-bottom: 0.25rem; }
 #scope-panel > .hint { margin: 0.2rem 0 0.35rem; font-size: 0.75rem; }
-#scope-readout, #scope-trigger-info { margin: 0.2rem 0 0; font-size: 0.75rem; }
+#scope-readout, #scope-measure-readout, #scope-trigger-info { margin: 0.2rem 0 0; font-size: 0.75rem; }
 
 .log-toolbar label { flex-direction: row; align-items: center; gap: 0.4rem; flex: 0 0 auto; }
 .log-toolbar input[type="checkbox"] { width: auto; }

@@ -10,14 +10,33 @@ export class Scope {
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d");
     this.capacity = capacity;
+    this.baseCapacity = capacity;
+    this.maxCapacity = 65536;
     this.signals = new Map();
     this.suppressed = new Set();
     this.gapCount = 0;
     this.paletteIndex = 0;
     this.windowSeconds = 0.01;
     this.frozen = false;
+    this.captureActive = false;
+    this.captureComplete = false;
+    this.captureTruncated = false;
+    this.captureDuration = null;
+    this.captureStartTime = null;
+    this.captureEndTime = null;
+    this.onCaptureChange = null;
     this.cursorX = null;
+    this.selectionStartX = null;
+    this.selectionCurrentX = null;
+    this.measureCursors = [null, null];
+    this.nextMeasureCursor = 0;
+    this.measureCursorsEnabled = false;
+    this.draggingMeasureCursor = null;
+    this.measureChannel = null;
+    this.viewRange = null;
+    this.plotRange = { start: 0, end: 0 };
     this.onCursor = null;
+    this.onMeasure = null;
     this.dpr = 1;
     this.trigger = null;
     this.onDraw = null;
@@ -26,10 +45,72 @@ export class Scope {
     canvas.addEventListener("pointermove", (event) => {
       const rect = canvas.getBoundingClientRect();
       this.cursorX = Math.min(rect.width - 10, Math.max(44, event.clientX - rect.left));
+      if (this.draggingMeasureCursor !== null) {
+        this.measureCursors[this.draggingMeasureCursor] = this.timeAtX(this.cursorX, rect);
+      } else if (this.selectionStartX !== null) {
+        this.selectionCurrentX = this.cursorX;
+      }
+      this.draw();
+    });
+    canvas.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      const rect = canvas.getBoundingClientRect();
+      const x = Math.min(rect.width - 10, Math.max(44, event.clientX - rect.left));
+      if (this.measureCursorsEnabled) {
+        const nearest = this.measureCursors.reduce((best, time, index) => {
+          if (time === null) return best;
+          const distance = Math.abs(this.timeToX(time, rect) - x);
+          return distance <= 12 && (!best || distance < best.distance) ? { index, distance } : best;
+        }, null);
+        if (nearest) {
+          this.draggingMeasureCursor = nearest.index;
+        } else {
+          this.draggingMeasureCursor = this.nextMeasureCursor;
+          this.nextMeasureCursor = 1 - this.nextMeasureCursor;
+        }
+        this.measureCursors[this.draggingMeasureCursor] = this.timeAtX(x, rect);
+        if (event.isTrusted && canvas.setPointerCapture) canvas.setPointerCapture(event.pointerId);
+        this.draw();
+        event.preventDefault();
+        return;
+      }
+      this.selectionStartX = x;
+      this.selectionCurrentX = x;
+      if (event.isTrusted && canvas.setPointerCapture) canvas.setPointerCapture(event.pointerId);
+      event.preventDefault();
+    });
+    canvas.addEventListener("pointerup", (event) => {
+      if (this.draggingMeasureCursor !== null) {
+        this.draggingMeasureCursor = null;
+        this.draw();
+        return;
+      }
+      if (this.selectionStartX === null) return;
+      const rect = canvas.getBoundingClientRect();
+      const endX = Math.min(rect.width - 10, Math.max(44, event.clientX - rect.left));
+      const startX = this.selectionStartX;
+      this.selectionStartX = null;
+      this.selectionCurrentX = null;
+      this.cursorX = endX;
+      if (Math.abs(endX - startX) >= 8) {
+        const left = 44;
+        const right = rect.width - 10;
+        const span = this.plotRange.end - this.plotRange.start;
+        const timeAt = (x) => this.plotRange.start + ((x - left) / Math.max(1, right - left)) * span;
+        const first = timeAt(Math.min(startX, endX));
+        const last = timeAt(Math.max(startX, endX));
+        if (last > first) this.viewRange = { start: first, end: last };
+      }
+      this.draw();
+    });
+    canvas.addEventListener("pointercancel", () => {
+      this.draggingMeasureCursor = null;
+      this.selectionStartX = null;
+      this.selectionCurrentX = null;
       this.draw();
     });
     canvas.addEventListener("pointerleave", () => {
-      this.cursorX = null;
+      if (this.selectionStartX === null) this.cursorX = null;
       this.draw();
     });
   }
@@ -103,8 +184,14 @@ export class Scope {
   setWindowSeconds(seconds) {
     if (!Number.isFinite(seconds) || seconds <= 0) return false;
     this.windowSeconds = Math.min(10, Math.max(0.0001, seconds));
+    this.viewRange = null;
     this.draw();
     return true;
+  }
+
+  resetView() {
+    this.viewRange = null;
+    this.draw();
   }
 
   setFrozen(frozen) {
@@ -112,37 +199,227 @@ export class Scope {
     this.draw();
   }
 
+  startCapture(durationSeconds) {
+    if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return false;
+    this.setCapacity(this.baseCapacity);
+    this.clear();
+    this.frozen = false;
+    this.captureDuration = durationSeconds;
+    this.captureStartTime = null;
+    this.captureEndTime = null;
+    this.viewRange = null;
+    this.captureActive = true;
+    this.captureComplete = false;
+    this.captureTruncated = false;
+    this.notifyCaptureChange();
+    this.draw();
+    return true;
+  }
+
+  setContinuous() {
+    const changed = this.captureActive || this.captureComplete || this.captureDuration !== null;
+    this.captureActive = false;
+    this.captureComplete = false;
+    this.captureTruncated = false;
+    this.captureDuration = null;
+    this.captureStartTime = null;
+    this.captureEndTime = null;
+    this.viewRange = null;
+    this.frozen = false;
+    this.setCapacity(this.baseCapacity);
+    if (changed) this.notifyCaptureChange();
+    this.draw();
+  }
+
+  captureState() {
+    const latest = Math.max(0, ...[...this.signals.values()].map((signal) => {
+      if (!signal.count) return 0;
+      const index = (signal.head - 1 + this.capacity) % this.capacity;
+      return signal.times[index];
+    }));
+    const elapsed = this.captureStartTime === null
+      ? 0
+      : Math.max(0, Math.min(this.captureDuration || 0, latest - this.captureStartTime));
+    return {
+      active: this.captureActive,
+      complete: this.captureComplete,
+      truncated: this.captureTruncated,
+      duration: this.captureDuration,
+      elapsed,
+    };
+  }
+
+  notifyCaptureChange() {
+    if (this.onCaptureChange) this.onCaptureChange(this.captureState());
+  }
+
   setTrigger(trigger) {
     this.trigger = trigger;
     this.draw();
   }
 
+  setMeasureCursorsEnabled(enabled) {
+    this.measureCursorsEnabled = Boolean(enabled);
+    this.canvas.style.cursor = this.measureCursorsEnabled ? "ew-resize" : "crosshair";
+    this.draw();
+  }
+
+  setMeasureChannel(id) {
+    this.measureChannel = this.signals.has(id) ? id : null;
+    this.draw();
+  }
+
+  timeAtX(position, rect = this.canvas.getBoundingClientRect()) {
+    const left = 44;
+    const right = rect.width - 10;
+    const ratio = Math.min(1, Math.max(0, (position - left) / Math.max(1, right - left)));
+    return this.plotRange.start + ratio * (this.plotRange.end - this.plotRange.start);
+  }
+
+  timeToX(time, rect = this.canvas.getBoundingClientRect()) {
+    const left = 44;
+    const right = rect.width - 10;
+    const span = Math.max(1e-12, this.plotRange.end - this.plotRange.start);
+    return left + ((time - this.plotRange.start) / span) * (right - left);
+  }
+
+  measureReadout() {
+    const channelId = this.measureChannel && this.signals.has(this.measureChannel)
+      ? this.measureChannel
+      : this.signals.keys().next().value;
+    const signal = channelId ? this.signals.get(channelId) : null;
+    const read = (time) => {
+      if (time === null) return null;
+      let best = null;
+      let difference = Infinity;
+      for (const sample of this.samplesFor(channelId)) {
+        if (!Number.isFinite(sample[1])) continue;
+        const delta = Math.abs(sample[0] - time);
+        if (delta < difference) {
+          difference = delta;
+          best = sample;
+        }
+      }
+      return best;
+    };
+    const a = read(this.measureCursors[0]);
+    const b = read(this.measureCursors[1]);
+    const timeLabel = (time) => time === null ? "—" : `${(time * 1000).toFixed(3)} ms`;
+    const valueLabel = (sample) => sample
+      ? `${sample[1].toPrecision(5)} ${signal.unit}`.trim()
+      : "no sample";
+    const parts = [
+      `A: ${timeLabel(this.measureCursors[0])} · ${valueLabel(a)}`,
+      `B: ${timeLabel(this.measureCursors[1])} · ${valueLabel(b)}`,
+    ];
+    if (this.measureCursors[0] !== null && this.measureCursors[1] !== null) {
+      const deltaTime = this.measureCursors[1] - this.measureCursors[0];
+      parts.push(`Δt: ${(deltaTime * 1000).toFixed(3)} ms`);
+      parts.push(`1/Δt: ${deltaTime === 0 ? "n/a" : `${(1 / Math.abs(deltaTime)).toPrecision(5)} Hz`}`);
+      parts.push(`Δvalue: ${a && b ? `${(b[1] - a[1]).toPrecision(5)} ${signal.unit}`.trim() : "n/a"}`);
+    } else {
+      parts.push("Place both cursors to measure");
+    }
+    return signal ? parts.join(" · ") : "A/B measurement: no channels.";
+  }
+
   addSample(time, values) {
     if (this.frozen) return;
+    if (this.captureDuration !== null && !this.captureActive) return;
+    if (this.captureActive && this.captureStartTime === null) {
+      this.captureStartTime = time;
+      this.captureEndTime = time + this.captureDuration;
+    }
+    if (this.captureActive && time > this.captureEndTime) {
+      this.finishCapture(false);
+      return;
+    }
+    if (this.captureActive && !this.ensureCaptureCapacity()) {
+      this.finishCapture(true);
+      return;
+    }
     for (const [id, value] of Object.entries(values)) {
       const signal = this.signals.get(id);
       if (!signal || !Number.isFinite(value)) continue;
       this.storeSample(signal, time, value, false);
     }
+    if (this.captureActive && time >= this.captureEndTime) this.finishCapture(false);
   }
 
   addAcquisition(page) {
-    if (page.reset) this.clear();
+    if (page.reset) {
+      this.clear();
+      if (this.captureActive) {
+        this.captureStartTime = null;
+        this.captureEndTime = null;
+      }
+    }
     if (page.gap) {
       this.gapCount += 1;
       for (const signal of this.signals.values()) signal.pendingBreak = true;
     }
-    if (this.frozen) {
+    if (this.frozen || (this.captureDuration !== null && !this.captureActive)) {
       this.draw();
       return;
     }
     for (const sample of page.samples || []) {
+      if (this.captureActive && this.captureStartTime === null) {
+        this.captureStartTime = sample.time_s;
+        this.captureEndTime = sample.time_s + this.captureDuration;
+      }
+      if (this.captureActive && sample.time_s > this.captureEndTime) {
+        this.finishCapture(false);
+        break;
+      }
+      if (this.captureActive && !this.ensureCaptureCapacity()) {
+        this.finishCapture(true);
+        break;
+      }
       for (const signal of this.signals.values()) {
         const value = sample.values?.[signal.id];
         this.storeSample(signal, sample.time_s, value, Boolean(sample.gap_before));
       }
+      if (this.captureActive && sample.time_s >= this.captureEndTime) {
+        this.finishCapture(false);
+        break;
+      }
     }
     this.draw();
+    if (this.captureActive) this.notifyCaptureChange();
+  }
+
+  finishCapture(truncated) {
+    if (!this.captureActive) return;
+    this.captureActive = false;
+    this.captureComplete = !truncated;
+    this.captureTruncated = truncated;
+    this.notifyCaptureChange();
+  }
+
+  ensureCaptureCapacity() {
+    if ([...this.signals.values()].every((signal) => signal.count < this.capacity)) return true;
+    if (this.capacity >= this.maxCapacity) return false;
+    this.setCapacity(Math.min(this.capacity * 2, this.maxCapacity));
+    return true;
+  }
+
+  setCapacity(capacity) {
+    if (capacity === this.capacity) return;
+    for (const signal of this.signals.values()) {
+      const samples = this.samples(signal);
+      signal.times = new Float64Array(capacity);
+      signal.values = new Float64Array(capacity);
+      signal.breaks = new Uint8Array(capacity);
+      signal.count = Math.min(samples.length, capacity);
+      signal.head = signal.count % capacity;
+      const retained = samples.slice(-capacity);
+      retained.forEach(([time, value, breakBefore], index) => {
+        signal.times[index] = time;
+        signal.values[index] = value;
+        signal.breaks[index] = breakBefore ? 1 : 0;
+      });
+    }
+    this.capacity = capacity;
   }
 
   storeSample(signal, time, value, gapBefore) {
@@ -157,6 +434,12 @@ export class Scope {
 
   clear() {
     this.gapCount = 0;
+    this.viewRange = null;
+    this.selectionStartX = null;
+    this.selectionCurrentX = null;
+    this.measureCursors = [null, null];
+    this.nextMeasureCursor = 0;
+    this.draggingMeasureCursor = null;
     for (const signal of this.signals.values()) {
       signal.head = 0;
       signal.count = 0;
@@ -168,6 +451,10 @@ export class Scope {
     this.signals.clear();
     this.suppressed.clear();
     this.paletteIndex = 0;
+    this.measureCursors = [null, null];
+    this.nextMeasureCursor = 0;
+    this.measureChannel = null;
+    this.draggingMeasureCursor = null;
   }
 
   resize() {
@@ -263,8 +550,14 @@ export class Scope {
         group.max += pad;
       }
     }
-    const start = Math.max(0, latest - this.windowSeconds);
-    const x = (time) => left + ((time - start) / Math.max(1e-12, latest - start)) * (right - left);
+    const defaultStart = this.captureStartTime ?? Math.max(0, latest - this.windowSeconds);
+    const defaultEnd = this.captureComplete && this.captureEndTime !== null
+      ? this.captureEndTime
+      : latest;
+    const start = this.viewRange?.start ?? defaultStart;
+    const plotEnd = this.viewRange?.end ?? defaultEnd;
+    this.plotRange = { start, end: plotEnd };
+    const x = (time) => left + ((time - start) / Math.max(1e-12, plotEnd - start)) * (right - left);
     const y = (value, unit) => {
       const group = groups.get(unit || "V");
       return bottom - ((value - group.min) / (group.max - group.min)) * (bottom - top);
@@ -295,7 +588,7 @@ export class Scope {
     }
     ctx.textAlign = "center";
     ctx.fillText(`${(start * 1000).toFixed(2)} ms`, left + 20, bottom + 15);
-    ctx.fillText(`${(latest * 1000).toFixed(2)} ms`, right - 20, bottom + 15);
+    ctx.fillText(`${(plotEnd * 1000).toFixed(2)} ms`, right - 20, bottom + 15);
     if (this.gapCount) {
       ctx.fillStyle = "#ff9b72";
       ctx.textAlign = "right";
@@ -351,6 +644,16 @@ export class Scope {
       legend += 100;
     }
 
+    if (this.selectionStartX !== null && this.selectionCurrentX !== null) {
+      const selectionLeft = Math.min(this.selectionStartX, this.selectionCurrentX);
+      const selectionWidth = Math.abs(this.selectionCurrentX - this.selectionStartX);
+      ctx.fillStyle = "rgba(79, 157, 255, 0.18)";
+      ctx.fillRect(selectionLeft, top, selectionWidth, bottom - top);
+      ctx.strokeStyle = readVar("--accent", "#4f9dff");
+      ctx.lineWidth = 1;
+      ctx.strokeRect(selectionLeft, top, selectionWidth, bottom - top);
+    }
+
     if (this.cursorX !== null) {
       ctx.strokeStyle = readVar("--muted", "#7f8fa4");
       ctx.lineWidth = 1;
@@ -360,6 +663,23 @@ export class Scope {
       ctx.lineTo(this.cursorX, bottom);
       ctx.stroke();
       ctx.setLineDash([]);
+    }
+    for (let index = 0; index < this.measureCursors.length; index += 1) {
+      const time = this.measureCursors[index];
+      if (time === null || time < start || time > plotEnd) continue;
+      const position = x(time);
+      const color = index === 0 ? "#70e1a1" : "#ffbf69";
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([5, 3]);
+      ctx.beginPath();
+      ctx.moveTo(position, top);
+      ctx.lineTo(position, bottom);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.textAlign = "center";
+      ctx.fillText(index === 0 ? "A" : "B", position, top + 23);
     }
     if (this.trigger && this.trigger.time >= start && this.trigger.time <= latest) {
       ctx.strokeStyle = "#ff9ecb";
@@ -374,7 +694,8 @@ export class Scope {
       ctx.textAlign = "center";
       ctx.fillText(this.trigger.edge === "falling" ? "falling" : "rising", x(this.trigger.time), top - 1);
     }
-    if (this.onCursor) this.onCursor(this.cursorReadout(start, latest, rect));
+    if (this.onCursor) this.onCursor(this.cursorReadout(start, plotEnd, rect));
+    if (this.onMeasure) this.onMeasure(this.measureReadout());
     if (this.onDraw) this.onDraw();
   }
 }

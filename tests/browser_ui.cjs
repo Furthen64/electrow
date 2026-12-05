@@ -183,6 +183,18 @@ async function main() {
   results.push(report("initial load keeps the schematic canvas sized without resize loops",
     firstLoad.errors.length === 0 && firstLoad.bitmapHeight === Math.round(firstLoad.cssHeight * firstLoad.dpr),
     JSON.stringify(firstLoad)));
+  const simulationPresetPosition = await evaluate(`(() => {
+    const heading = [...document.querySelectorAll(".panel h2")]
+      .find((item) => item.textContent.trim() === "Simulation");
+    return {
+      firstControlIsPreset: Boolean(heading?.nextElementSibling?.querySelector("#simulation-view-preset"))
+    };
+  })()`);
+  results.push(report(
+    "simulation view presets are the first controls in the panel",
+    simulationPresetPosition.firstControlIsPreset,
+    JSON.stringify(simulationPresetPosition)
+  ));
   const gridWorkspace = await evaluate(`(() => {
     const row = document.querySelector(".schematic-row");
     const panel = document.querySelector(".schematic-panel");
@@ -435,6 +447,91 @@ async function main() {
   await wait(700);
   const rebuiltAfterContext = await exportCount();
   results.push(report("divider demo rebuilds after context-menu reset", rebuiltAfterContext === 5, `${rebuiltAfterContext} elements`));
+
+  const loadCircuitDemo = async (action) => {
+    await evaluate(`document.querySelector('#menu-circuits [data-menu-action="${action}"]').click()`);
+    await wait(600);
+    return evaluate(`(() => {
+      const elements = window.__electrow.documentModel.elements;
+      const snapshot = window.__electrow.view.snapshot;
+      return {
+        count: elements.length,
+        kinds: elements.map((element) => element.kind),
+        params: elements.map((element) => element.params),
+        status: document.getElementById("editor-status").textContent,
+        solver: snapshot?.status,
+        closedLoop: snapshot?.closed_loop
+      };
+    })()`);
+  };
+  const rlDemo = await loadCircuitDemo("demo-rl");
+  results.push(report(
+    "RL demo builds a grounded source-resistor-inductor loop",
+    rlDemo.count === 6 && rlDemo.kinds.includes("inductor") &&
+      rlDemo.params.some((params) => params.inductance_h === 0.1) &&
+      rlDemo.status.includes("RL step") && rlDemo.closedLoop === true,
+    JSON.stringify(rlDemo)
+  ));
+  const rlcDemo = await loadCircuitDemo("demo-rlc");
+  results.push(report(
+    "RLC demo builds a damped ringing circuit",
+    rlcDemo.count === 6 && rlcDemo.kinds.includes("inductor") &&
+      rlcDemo.kinds.includes("capacitor") &&
+      rlcDemo.params.some((params) => params.inductance_h === 0.1) &&
+      rlcDemo.params.some((params) => params.capacitance_f === 0.0001) &&
+      rlcDemo.status.includes("RLC step") && rlcDemo.closedLoop === true,
+    JSON.stringify(rlcDemo)
+  ));
+  const bjtDemo = await loadCircuitDemo("demo-bjt");
+  results.push(report(
+    "BJT demo builds a biased common-emitter switch",
+    bjtDemo.count === 8 && bjtDemo.kinds.includes("bjt") &&
+      bjtDemo.params.some((params) => params.resistance_ohm === 1000) &&
+      bjtDemo.params.some((params) => params.resistance_ohm === 10000) &&
+      bjtDemo.status.includes("BJT switch") && bjtDemo.closedLoop === true,
+    JSON.stringify(bjtDemo)
+  ));
+  await evaluate("document.querySelector('#menu-circuits [data-menu-action=demo]').click()");
+  await wait(600);
+
+  const contextAddToScope = await evaluate(`(() => {
+    const editor = window.__electrow.editor;
+    const scope = window.__electrow.scope;
+    const element = editor.document.elements.find((item) => item.kind === "resistor");
+    if (!element) return { ok: false, reason: "no component" };
+    const channelId = \`i:\${element.id}\`;
+    scope.removeChannel(channelId);
+    document.getElementById("signal-quantity").value = "current";
+    const view = window.__electrow.view;
+    const canvas = document.getElementById("schematic");
+    const rect = canvas.getBoundingClientRect();
+    const worldX = (element.x + element.x2) / 2;
+    const worldY = (element.y + element.y2) / 2;
+    const clientX = rect.left + rect.width / 2 + (worldX - view.camera.x) * view.zoom;
+    const clientY = rect.top + rect.height / 2 + (worldY - view.camera.y) * view.zoom;
+    canvas.dispatchEvent(new MouseEvent("contextmenu", {
+      clientX, clientY, button: 2, bubbles: true, cancelable: true
+    }));
+    const menu = document.getElementById("context-menu");
+    const addItem = [...menu.querySelectorAll("button")]
+      .find((button) => button.textContent === "Add to scope");
+    const offered = Boolean(addItem);
+    addItem?.click();
+    return {
+      ok: true,
+      offered,
+      channelRestored: scope.signals.has(channelId),
+      selected: editor.selected === element.id,
+      status: document.getElementById("editor-status").textContent,
+      menuClosed: menu.hidden
+    };
+  })()`);
+  results.push(report(
+    "right-clicking a component offers Add to scope and adds its selected quantity",
+    contextAddToScope.ok && contextAddToScope.offered && contextAddToScope.channelRestored &&
+      contextAddToScope.selected && contextAddToScope.status.includes("i:") && contextAddToScope.menuClosed,
+    JSON.stringify(contextAddToScope)
+  ));
 
   await evaluate("document.getElementById('schematic').scrollIntoView({block:'center'})");
   await wait(250);
@@ -1163,6 +1260,247 @@ async function main() {
       (scopeControls.csv.includes(",V") || scopeControls.csv.includes(",A")) &&
       scopeControls.csv.split("\n").length > 2,
     JSON.stringify({ ...scopeControls, csv: `${scopeControls.csv.split("\n").length} lines` })
+  ));
+
+  const scopeZoom = await evaluate(`(() => {
+    const s = window.__electrow.scope;
+    s.clear();
+    const id = [...s.signals.keys()][0];
+    s.addAcquisition({
+      samples: Array.from({ length: 101 }, (_, index) => ({
+        time_s: 0.1 + index * 0.001,
+        values: { [id]: Math.sin(index / 10) },
+        gap_before: false
+      }))
+    });
+    const canvas = document.getElementById("scope");
+    const rect = canvas.getBoundingClientRect();
+    const startX = rect.left + 44 + (rect.width - 54) * 0.2;
+    const endX = rect.left + 44 + (rect.width - 54) * 0.7;
+    const y = rect.top + rect.height / 2;
+    const dispatch = (type, x) => canvas.dispatchEvent(new PointerEvent(type, {
+      pointerId: 7, button: 0, clientX: x, clientY: y, bubbles: true
+    }));
+    s.draw();
+    const before = s.plotRange;
+    dispatch("pointerdown", startX);
+    dispatch("pointermove", endX);
+    dispatch("pointerup", endX);
+    const selected = s.viewRange && { ...s.viewRange };
+    document.getElementById("btn-scope-reset-zoom").click();
+    return {
+      before,
+      selected,
+      zoomed: Boolean(selected && selected.end - selected.start < before.end - before.start),
+      reset: s.viewRange === null,
+      resetButtonPresent: Boolean(document.getElementById("btn-scope-reset-zoom"))
+    };
+  })()`);
+  results.push(report(
+    "dragging across the scope zooms to a time range and Reset zoom restores auto view",
+    scopeZoom.zoomed && scopeZoom.reset && scopeZoom.resetButtonPresent,
+    JSON.stringify(scopeZoom)
+  ));
+
+  const scopeCursors = await evaluate(`(() => {
+    const s = window.__electrow.scope;
+    s.clear();
+    const id = [...s.signals.keys()][0];
+    if (!id) return { ok: false, reason: "no channel" };
+    s.addAcquisition({
+      samples: Array.from({ length: 101 }, (_, index) => ({
+        time_s: index * 0.001,
+        values: { [id]: index },
+        gap_before: false
+      }))
+    });
+    s.viewRange = { start: 0.01, end: 0.09 };
+    s.draw();
+    const selector = document.getElementById("scope-measure-channel");
+    selector.value = id;
+    selector.dispatchEvent(new Event("change", { bubbles: true }));
+    const button = document.getElementById("btn-scope-cursors");
+    button.click();
+    const canvas = document.getElementById("scope");
+    const rect = canvas.getBoundingClientRect();
+    const xAt = (time) => rect.left + 44 + (time - s.plotRange.start) /
+      (s.plotRange.end - s.plotRange.start) * (rect.width - 54);
+    const y = rect.top + rect.height / 2;
+    const dispatch = (type, x) => canvas.dispatchEvent(new PointerEvent(type, {
+      pointerId: 8, button: 0, clientX: x, clientY: y, bubbles: true
+    }));
+    const place = (time) => {
+      const x = xAt(time);
+      dispatch("pointerdown", x);
+      dispatch("pointerup", x);
+    };
+    place(0.02);
+    place(0.08);
+    const placed = document.getElementById("scope-measure-readout").textContent;
+    const zoomBeforeDrag = { ...s.viewRange };
+    const from = xAt(0.02);
+    const to = xAt(0.03);
+    dispatch("pointerdown", from);
+    dispatch("pointermove", to);
+    dispatch("pointerup", to);
+    const dragged = document.getElementById("scope-measure-readout").textContent;
+    return {
+      ok: true,
+      placed,
+      dragged,
+      enabled: s.measureCursorsEnabled && button.getAttribute("aria-pressed") === "true",
+      cursorTimes: s.measureCursors,
+      zoomPreserved: s.viewRange.start === zoomBeforeDrag.start &&
+        s.viewRange.end === zoomBeforeDrag.end,
+      channelSelected: s.measureChannel === id
+    };
+  })()`);
+  results.push(report(
+    "A/B cursors measure the selected channel and drag independently of zoom",
+    scopeCursors.ok && scopeCursors.enabled && scopeCursors.channelSelected &&
+      scopeCursors.placed.includes("A: 20.000 ms") &&
+      scopeCursors.placed.includes("B: 80.000 ms") &&
+      scopeCursors.placed.includes("Δt: 60.000 ms") &&
+      scopeCursors.placed.includes("1/Δt: 16.667 Hz") &&
+      scopeCursors.placed.includes("Δvalue: 60.000") &&
+      scopeCursors.dragged.includes("A: 30.000 ms") &&
+      scopeCursors.dragged.includes("Δvalue: 50.000") &&
+      scopeCursors.zoomPreserved,
+    JSON.stringify(scopeCursors)
+  ));
+
+  const timedCapture = await evaluate(`(async () => {
+    const s = window.__electrow.scope;
+    const t = window.__electrow.transport;
+    t.setPolling(false);
+    await t.send("pause");
+    const mode = document.getElementById("scope-mode");
+    mode.value = "timed";
+    mode.dispatchEvent(new Event("change", { bubbles: true }));
+    const duration = document.getElementById("scope-duration");
+    duration.value = "0.006";
+    document.getElementById("btn-scope-capture").click();
+    const id = [...s.signals.keys()][0];
+    const samples = [];
+    for (let index = 0; index <= 7000; index += 1) {
+      samples.push({
+        time_s: 1 + index * 0.000001,
+        values: { [id]: Math.sin(index / 10) },
+        gap_before: false
+      });
+    }
+    s.addAcquisition({ samples });
+    const recorded = s.samplesFor(id);
+    const state = s.captureState();
+    const capacityBeforeRestore = s.capacity;
+    const ui = {
+      durationVisible: !document.getElementById("scope-duration-control").hidden,
+      buttonVisible: !document.getElementById("btn-scope-capture").hidden,
+      status: document.getElementById("scope-capture-status").textContent
+    };
+    s.setContinuous();
+    s.maxCapacity = s.capacity;
+    s.startCapture(0.01);
+    s.addAcquisition({
+      samples: Array.from({ length: 4100 }, (_, index) => ({
+        time_s: 2 + index * 0.000001,
+        values: { [id]: index },
+        gap_before: false
+      }))
+    });
+    const limited = s.captureState();
+    const limitStatus = document.getElementById("scope-capture-status").textContent;
+    s.maxCapacity = 65536;
+    mode.value = "continuous";
+    mode.dispatchEvent(new Event("change", { bubbles: true }));
+    const restored = s.capacity === 4096 && !s.captureActive && s.captureDuration === null;
+    s.clear();
+    return {
+      count: recorded.length,
+      capacityBeforeRestore,
+      complete: state.complete,
+      truncated: state.truncated,
+      duration: state.duration,
+      limited: limited.truncated && limitStatus.includes("buffer limit"),
+      ui,
+      restored
+    };
+  })()`);
+  results.push(report(
+    "timed capture retains its full sample window then returns to continuous mode",
+    timedCapture.count > 4096 && timedCapture.complete && !timedCapture.truncated &&
+      timedCapture.capacityBeforeRestore > 4096 &&
+      Math.abs(timedCapture.duration - 0.006) < 0.000001 &&
+      timedCapture.limited &&
+      timedCapture.ui.durationVisible && timedCapture.ui.buttonVisible &&
+      timedCapture.ui.status.includes("Captured") && timedCapture.restored,
+    JSON.stringify(timedCapture)
+  ));
+
+  const simulationViewPresets = await evaluate(`(async () => {
+    const transport = window.__electrow.transport;
+    const scope = window.__electrow.scope;
+    const minInput = document.getElementById("set-min-dt");
+    const maxInput = document.getElementById("set-max-dt");
+    const adaptive = document.getElementById("set-adaptive");
+    const windowInput = document.getElementById("scope-window");
+    const mode = document.getElementById("scope-mode");
+    const duration = document.getElementById("scope-duration");
+    const original = {
+      min: Number(minInput.value),
+      max: Number(maxInput.value),
+      adaptive: adaptive.checked,
+      windowMs: Number(windowInput.value),
+      mode: mode.value,
+      duration: duration.value
+    };
+    const preset = document.getElementById("simulation-view-preset");
+    preset.value = "step-response";
+    document.getElementById("btn-apply-view-preset").click();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const stepResponse = {
+      maxDt: Number(maxInput.value),
+      adaptive: adaptive.checked,
+      windowMs: Number(windowInput.value),
+      mode: mode.value,
+      duration: Number(duration.value)
+    };
+    preset.value = "long-period";
+    document.getElementById("btn-apply-view-preset").click();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const longPeriod = {
+      maxDt: Number(maxInput.value),
+      adaptive: adaptive.checked,
+      windowMs: Number(windowInput.value),
+      mode: mode.value
+    };
+    await transport.send("set_settings", {
+      min_dt_s: original.min,
+      max_dt_s: original.max,
+      adaptive: original.adaptive
+    });
+    minInput.value = String(original.min);
+    maxInput.value = String(original.max);
+    adaptive.checked = original.adaptive;
+    windowInput.value = String(original.windowMs);
+    scope.setWindowSeconds(original.windowMs / 1000);
+    duration.value = original.duration;
+    mode.value = original.mode;
+    mode.dispatchEvent(new Event("change", { bubbles: true }));
+    return { stepResponse, longPeriod };
+  })()`);
+  results.push(report(
+    "simulation view presets configure fine timed step-response and wider long-period views",
+    simulationViewPresets.stepResponse.maxDt === 1e-6 &&
+      simulationViewPresets.stepResponse.adaptive &&
+      simulationViewPresets.stepResponse.windowMs === 100 &&
+      simulationViewPresets.stepResponse.mode === "timed" &&
+      simulationViewPresets.stepResponse.duration === 0.1 &&
+      simulationViewPresets.longPeriod.maxDt === 2.5e-4 &&
+      simulationViewPresets.longPeriod.adaptive &&
+      simulationViewPresets.longPeriod.windowMs === 1000 &&
+      simulationViewPresets.longPeriod.mode === "continuous",
+    JSON.stringify(simulationViewPresets)
   ));
 
   const analysis = await evaluate(`(async () => {

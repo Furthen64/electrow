@@ -12,8 +12,40 @@ const transport = new Transport();
 const documentModel = new CircuitDocument();
 let manualSignal = null;
 const scope = new Scope(document.getElementById("scope"));
+const scopeMode = document.getElementById("scope-mode");
+const scopeDuration = document.getElementById("scope-duration");
+const scopeDurationControl = document.getElementById("scope-duration-control");
+const scopeCaptureButton = document.getElementById("btn-scope-capture");
+const scopeCaptureStatus = document.getElementById("scope-capture-status");
+
+function updateScopeCaptureStatus(state = scope.captureState()) {
+  const timed = scopeMode.value === "timed";
+  scopeDurationControl.hidden = !timed;
+  scopeCaptureButton.hidden = !timed;
+  scopeCaptureButton.disabled = state.active;
+  scopeCaptureButton.textContent = state.active ? "Capturing…" : "Start capture";
+  if (!timed) {
+    scopeCaptureStatus.textContent = "Continuous · rolling buffer";
+  } else if (state.active) {
+    scopeCaptureStatus.textContent = state.elapsed > 0
+      ? `Recording ${state.elapsed.toPrecision(3)} / ${state.duration} s`
+      : `Armed · run simulation to capture ${state.duration} s`;
+  } else if (state.truncated) {
+    scopeCaptureStatus.textContent = `Capture stopped at buffer limit (${state.elapsed.toPrecision(3)} / ${state.duration} s)`;
+  } else if (state.complete) {
+    scopeCaptureStatus.textContent = `Captured ${state.duration} s`;
+  } else {
+    scopeCaptureStatus.textContent = "Timed capture · ready";
+  }
+}
+
+scope.onCaptureChange = updateScopeCaptureStatus;
+updateScopeCaptureStatus();
 scope.onCursor = (text) => {
   document.getElementById("scope-readout").textContent = text;
+};
+scope.onMeasure = (text) => {
+  document.getElementById("scope-measure-readout").textContent = text;
 };
 scope.onDraw = () => renderScopeStats();
 const view = new SchematicView(document.getElementById("schematic"));
@@ -30,6 +62,7 @@ const editor = new Editor({
   onOpen: () => openCircuitFilePicker(),
   onNew: () => newCircuit(),
   onScopeChange: () => renderScopeChannels(),
+  onAddToScope: (id) => addScopeChannel(id),
   onCircuitReset: () => {
     if (manualSignal) {
       void transport.send("unsubscribe", { stream_id: "scope-1" }, { silent: true });
@@ -439,6 +472,26 @@ function renderScopeChannels() {
   const channels = scope.channelList();
   refreshTriggerChannelOptions();
   updateTrigger();
+  const measureChannel = document.getElementById("scope-measure-channel");
+  const selectedMeasureChannel = scope.measureChannel;
+  measureChannel.replaceChildren();
+  if (!channels.length) {
+    const option = document.createElement("option");
+    option.value = "";
+    option.textContent = "No channels";
+    measureChannel.append(option);
+  } else {
+    for (const channel of channels) {
+      const option = document.createElement("option");
+      option.value = channel.id;
+      option.textContent = `${channel.label} (${channel.unit})`;
+      measureChannel.append(option);
+    }
+    measureChannel.value = channels.some((channel) => channel.id === selectedMeasureChannel)
+      ? selectedMeasureChannel
+      : channels[0].id;
+  }
+  scope.setMeasureChannel(measureChannel.value);
   els.scopeChannels.replaceChildren();
   if (!channels.length) {
     const li = document.createElement("li");
@@ -572,6 +625,9 @@ function bindMenus() {
     "focus-param": () => focusField("param-id"),
     "focus-preset": () => focusField("transistor-preset"),
     "demo": () => buildDividerDemo(),
+    "demo-rl": () => buildRlDemo(),
+    "demo-rlc": () => buildRlcDemo(),
+    "demo-bjt": () => buildBjtDemo(),
     "refresh-files": () => document.getElementById("btn-refresh-files").click(),
     "run": () => document.getElementById("btn-run").click(),
     "pause": () => document.getElementById("btn-pause").click(),
@@ -604,20 +660,85 @@ function bindMenus() {
   });
 }
 
-async function buildDividerDemo() {
+async function buildCircuitDemo(status, build) {
   await editor.newCircuit();
-  const ground = documentModel.add("ground", 220, 300, 220, 300);
-  const source = documentModel.add("voltage_source", 220, 100, 220, 300);
-  const upper = documentModel.add("resistor", 220, 100, 420, 100);
-  const lower = documentModel.add("resistor", 420, 100, 420, 300);
-  documentModel.add("wire", 420, 300, 220, 300);
-  documentModel.setParam(source, "voltage_v", 10);
-  documentModel.setParam(upper, "resistance_ohm", 1000);
-  documentModel.setParam(lower, "resistance_ohm", 1000);
-  await editor.sync();
-  await transport.send("step", { dt_s: 0.000005, steps: 1 });
-  editor.status("Divider ready — vout should read 5 V");
-  document.getElementById("signal-id").value = lower;
+  const signalElementId = build();
+  const syncResult = await editor.sync();
+  if (!syncResult?.ok) {
+    await showResult(syncResult);
+    return;
+  }
+  const stepResult = await transport.send("step", { dt_s: 0.000005, steps: 1 });
+  if (!stepResult.ok) {
+    await showResult(stepResult);
+    return;
+  }
+  document.getElementById("signal-id").value = signalElementId;
+  editor.status(status);
+}
+
+async function buildDividerDemo() {
+  await buildCircuitDemo("Divider ready — vout should read 5 V", () => {
+    documentModel.add("ground", 220, 300, 220, 300);
+    const source = documentModel.add("voltage_source", 220, 100, 220, 300);
+    const upper = documentModel.add("resistor", 220, 100, 420, 100);
+    const lower = documentModel.add("resistor", 420, 100, 420, 300);
+    documentModel.add("wire", 420, 300, 220, 300);
+    documentModel.setParam(source, "voltage_v", 10);
+    documentModel.setParam(upper, "resistance_ohm", 1000);
+    documentModel.setParam(lower, "resistance_ohm", 1000);
+    return lower;
+  });
+}
+
+async function buildRlDemo() {
+  await buildCircuitDemo("RL step circuit ready — try the Step response preset", () => {
+    documentModel.add("ground", 220, 300, 220, 300);
+    const source = documentModel.add("voltage_source", 220, 100, 220, 300);
+    const resistor = documentModel.add("resistor", 220, 100, 420, 100);
+    const inductor = documentModel.add("inductor", 420, 100, 620, 100);
+    documentModel.add("wire", 620, 100, 620, 300);
+    documentModel.add("wire", 620, 300, 220, 300);
+    documentModel.setParam(source, "voltage_v", 5);
+    documentModel.setParam(resistor, "resistance_ohm", 10);
+    documentModel.setParam(inductor, "inductance_h", 0.1);
+    return inductor;
+  });
+}
+
+async function buildRlcDemo() {
+  await buildCircuitDemo("RLC step circuit ready — expect damped ringing", () => {
+    documentModel.add("ground", 220, 300, 220, 300);
+    const source = documentModel.add("voltage_source", 220, 100, 220, 300);
+    const resistor = documentModel.add("resistor", 220, 100, 360, 100);
+    const inductor = documentModel.add("inductor", 360, 100, 500, 100);
+    const capacitor = documentModel.add("capacitor", 500, 100, 500, 300);
+    documentModel.add("wire", 500, 300, 220, 300);
+    documentModel.setParam(source, "voltage_v", 5);
+    documentModel.setParam(resistor, "resistance_ohm", 10);
+    documentModel.setParam(inductor, "inductance_h", 0.1);
+    documentModel.setParam(capacitor, "capacitance_f", 0.0001);
+    return inductor;
+  });
+}
+
+async function buildBjtDemo() {
+  await buildCircuitDemo("BJT switch ready — collector should pull low", () => {
+    documentModel.add("ground", 220, 300, 220, 300);
+    const supply = documentModel.add("voltage_source", 220, 100, 220, 300);
+    const baseSupply = documentModel.add("voltage_source", 220, 180, 220, 300);
+    const collectorResistor = documentModel.add("resistor", 220, 100, 420, 100);
+    const baseResistor = documentModel.add("resistor", 220, 180, 320, 180);
+    const transistor = documentModel.add("bjt", 320, 180, 420, 100);
+    documentModel.add("wire", 420, 140, 420, 300);
+    documentModel.add("wire", 420, 300, 220, 300);
+    documentModel.setParam(supply, "voltage_v", 5);
+    documentModel.setParam(baseSupply, "voltage_v", 5);
+    documentModel.setParam(collectorResistor, "resistance_ohm", 1000);
+    documentModel.setParam(baseResistor, "resistance_ohm", 10000);
+    documentModel.setParams(transistor, { beta: 200, is_a: 14.34e-15, pnp: 0 });
+    return transistor;
+  });
 }
 
 function buildTerminalInputs(kind) {
@@ -761,8 +882,7 @@ bind("btn-unsubscribe", async () => {
   renderScopeChannels();
   scope.draw();
 });
-bind("btn-scope-selected", () => {
-  const id = editor.selected;
+function addScopeChannel(id) {
   if (!id) {
     void showResult({ ok: false, error: { code: "bad_request", message: "Select an element first" } });
     return;
@@ -780,10 +900,47 @@ bind("btn-scope-selected", () => {
   renderScopeChannels();
   scope.draw();
   editor.status(`Scope channel added: ${prefix}:${id}`);
-});
+}
+
+bind("btn-scope-selected", () => addScopeChannel(editor.selected));
 
 document.getElementById("scope-window")?.addEventListener("input", (event) => {
   scope.setWindowSeconds(Number(event.target.value) / 1000);
+});
+document.getElementById("scope-measure-channel")?.addEventListener("change", (event) => {
+  scope.setMeasureChannel(event.target.value);
+});
+bind("btn-scope-cursors", (event) => {
+  const enabled = !scope.measureCursorsEnabled;
+  scope.setMeasureCursorsEnabled(enabled);
+  event.currentTarget.textContent = `A/B cursors: ${enabled ? "On" : "Off"}`;
+  event.currentTarget.setAttribute("aria-pressed", String(enabled));
+});
+bind("btn-scope-reset-zoom", () => {
+  scope.resetView();
+  editor.status("Scope zoom reset");
+});
+scopeMode.addEventListener("change", () => {
+  if (scopeMode.value === "continuous") {
+    scope.setContinuous();
+    const freezeButton = document.getElementById("btn-scope-freeze");
+    freezeButton.textContent = "Freeze";
+    freezeButton.classList.remove("running");
+  } else {
+    updateScopeCaptureStatus();
+  }
+});
+bind("btn-scope-capture", () => {
+  const duration = Number(scopeDuration.value);
+  if (!scopeDuration.checkValidity() || !Number.isFinite(duration) || duration <= 0) {
+    void showResult({
+      ok: false,
+      error: { code: "bad_request", message: "Capture duration must be between 0.001 and 10 seconds" },
+    });
+    return;
+  }
+  scope.startCapture(duration);
+  editor.status(`Timed scope capture armed for ${duration} s`);
 });
 bind("btn-scope-freeze", () => {
   const frozen = !scope.frozen;
@@ -837,6 +994,37 @@ function applySimulationSettings() {
 }
 
 bind("btn-apply-settings", async () => await showResult(applySimulationSettings()));
+
+bind("btn-apply-view-preset", async () => {
+  const preset = document.getElementById("simulation-view-preset").value;
+  const configuration = preset === "step-response"
+    ? { maxDt: 1e-6, windowMs: 100, mode: "timed", duration: 0.1 }
+    : { maxDt: 2.5e-4, windowMs: 1000, mode: "continuous", duration: null };
+  const minDtInput = document.getElementById("set-min-dt");
+  const scopeWindowInput = document.getElementById("scope-window");
+  const requestedMinDt = Number(minDtInput.value);
+  const minDt = Number.isFinite(requestedMinDt) && requestedMinDt >= 1e-12
+    ? Math.min(requestedMinDt, configuration.maxDt)
+    : Math.min(5e-11, configuration.maxDt);
+  const applied = await showResult(transport.send("set_settings", {
+    min_dt_s: minDt,
+    max_dt_s: configuration.maxDt,
+    adaptive: true,
+  }));
+  if (!applied) return;
+
+  minDtInput.value = String(minDt);
+  document.getElementById("set-max-dt").value = String(configuration.maxDt);
+  document.getElementById("set-adaptive").checked = true;
+  scopeWindowInput.value = String(configuration.windowMs);
+  scope.setWindowSeconds(configuration.windowMs / 1000);
+  if (configuration.duration !== null) scopeDuration.value = String(configuration.duration);
+  scopeMode.value = configuration.mode;
+  scopeMode.dispatchEvent(new Event("change", { bubbles: true }));
+  editor.status(preset === "step-response"
+    ? "Step response preset applied. Reset, start capture, then run."
+    : "Long-period preset applied.");
+});
 
 bind("btn-dc", async () => await showResult(transport.send("dc")));
 

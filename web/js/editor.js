@@ -56,7 +56,7 @@ export const BJT_PRESETS = {
 };
 
 export class Editor {
-  constructor({ transport, view, document, scope, onStatus, onDirty, onSave, onOpen, onNew, onScopeChange, onCircuitReset }) {
+  constructor({ transport, view, document, scope, onStatus, onDirty, onSave, onOpen, onNew, onScopeChange, onCircuitReset, onAddToScope }) {
     this._syncTail = Promise.resolve();
     this._syncDepth = 0;
     this.transport = transport;
@@ -70,6 +70,7 @@ export class Editor {
     this.onNew = onNew || (() => {});
     this.onScopeChange = onScopeChange || (() => {});
     this.onCircuitReset = onCircuitReset || (() => {});
+    this.onAddToScope = onAddToScope || (() => {});
     this.selected = null;
     this.selection = [];
     this.busy = false;
@@ -1086,6 +1087,9 @@ export class Editor {
     };
     if (element) {
       addItem(`Properties…`, () => { this.selected = element.id; this.view.selected = element.id; this.openProperties(); });
+      if (element.kind !== "wire" && element.kind !== "ground") {
+        addItem("Add to scope", () => this.onAddToScope(element.id));
+      }
       if (element.kind === "switch") {
         addItem(element.params.closed === 1 ? "Open switch" : "Close switch", () => this.toggleSwitch(element.id));
       }
