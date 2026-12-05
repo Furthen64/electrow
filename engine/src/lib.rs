@@ -5,6 +5,7 @@ pub mod json;
 pub mod models;
 pub mod share_links;
 pub mod solver;
+pub mod xml_export;
 pub mod xml_import;
 
 use json::Value;
@@ -243,6 +244,7 @@ impl Engine {
             "load_circuit" => self.load_circuit(&id, args),
             "export_circuit" => self.export_circuit(&id, args),
             "export_text" => self.export_text(&id, args),
+            "export_xml" => self.export_xml(&id, args),
             "encode_link" => self.encode_link(&id, args),
             "decode_link" => self.decode_link(&id, args),
             "topology_edit" => self.topology_edit(&id, args),
@@ -754,6 +756,34 @@ impl Engine {
             id,
             obj(&[
                 ("type", text("text")),
+                ("text", text(export.text)),
+                ("skipped", Value::Array(skipped)),
+                ("warnings", Value::Array(warnings)),
+            ]),
+        )
+    }
+
+    fn export_xml(&self, id: &str, _args: &Value) -> Value {
+        let export = xml_export::export_xml(&self.export_document());
+        let skipped = export
+            .skipped
+            .iter()
+            .map(|entry| {
+                obj(&[
+                    ("element_id", text(entry.id.clone())),
+                    ("reason", text(entry.reason.clone())),
+                ])
+            })
+            .collect();
+        let warnings = export
+            .warnings
+            .iter()
+            .map(|warning| text(warning.clone()))
+            .collect();
+        ok(
+            id,
+            obj(&[
+                ("type", text("xml")),
                 ("text", text(export.text)),
                 ("skipped", Value::Array(skipped)),
                 ("warnings", Value::Array(warnings)),
@@ -2413,6 +2443,22 @@ mod tests {
             skipped[0].get("reason").and_then(|r| r.as_str()),
             Some("missing geometry")
         );
+    }
+
+    #[test]
+    fn export_xml_command_emits_xml_result() {
+        let mut engine = Engine::new();
+        engine.handle(&request("x1", "create", &[]));
+        let response = engine.handle(&request("x2", "export_xml", &[]));
+        assert!(is_ok(&response));
+        let result = response.get("result").unwrap();
+        assert_eq!(result.get("type").and_then(Value::as_str), Some("xml"));
+        assert!(result
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap()
+            .starts_with("<circuit "));
+        assert!(result.get("warnings").and_then(Value::as_array).is_some());
     }
 
     #[test]

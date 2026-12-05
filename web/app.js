@@ -1224,13 +1224,15 @@ function isDirty() {
 }
 
 function fileExt(format) {
-  return format === "falstad-text" ? ".txt" : ".json";
+  if (format === "falstad-text") return ".txt";
+  if (format === "circuitjs-xml") return ".xml";
+  return ".json";
 }
 
 async function generateExport() {
   const format = document.getElementById("export-format").value || "electrow-json";
-  if (format === "falstad-text") {
-    const response = await transport.send("export_text", {});
+  if (format === "falstad-text" || format === "circuitjs-xml") {
+    const response = await transport.send(format === "falstad-text" ? "export_text" : "export_xml", {});
     if (!response.ok) {
       await showResult(response);
       return null;
@@ -1364,7 +1366,10 @@ bind("btn-export-download", async () => {
   const result = lastExport || await generateExport();
   if (!result) return;
   lastExport = result;
-  const blob = new Blob([result.text], { type: result.format === "falstad-text" ? "text/plain" : "application/json" });
+  const contentType = result.format === "falstad-text"
+    ? "text/plain"
+    : result.format === "circuitjs-xml" ? "application/xml" : "application/json";
+  const blob = new Blob([result.text], { type: contentType });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;

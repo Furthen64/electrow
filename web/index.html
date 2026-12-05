@@ -161,6 +161,41 @@
     </div>
 
     <main class="grid">
+      <details id="workspace-layout-controls" class="workspace-layout-controls">
+        <summary>Workspace layout</summary>
+        <div class="workspace-layout-form">
+          <label>Controls dock
+            <select id="workspace-controls-dock">
+              <option value="right">Right side</option>
+              <option value="bottom">Below schematic</option>
+            </select>
+          </label>
+          <label>Oscilloscope dock
+            <select id="workspace-scope-dock">
+              <option value="bottom">Below schematic</option>
+              <option value="right">Right side</option>
+            </select>
+          </label>
+          <label id="workspace-controls-size-label">Controls width
+            <input id="workspace-controls-size" type="range" min="260" max="520" step="10" value="320">
+          </label>
+          <label>Oscilloscope height
+            <input id="workspace-scope-size" type="range" min="200" max="500" step="10" value="280">
+          </label>
+          <label>Saved template
+            <select id="workspace-template-list">
+              <option value="">No saved templates</option>
+            </select>
+          </label>
+          <button id="workspace-template-load" type="button" disabled>Load</button>
+          <label>Template name
+            <input id="workspace-template-name" type="text" maxlength="48" placeholder="e.g. Scope focus">
+          </label>
+          <button id="workspace-template-save" type="button">Save current layout</button>
+          <button id="workspace-template-delete" type="button" disabled>Delete</button>
+          <span id="workspace-layout-status" class="hint" role="status" aria-live="polite"></span>
+        </div>
+      </details>
       <div class="schematic-row">
       <section class="panel schematic-panel" aria-label="Grid editor">
         <div class="toolbar">
@@ -480,6 +515,7 @@
           <label>Export as<select id="export-format">
             <option value="electrow-json">Electrow JSON</option>
             <option value="falstad-text">Falstad text</option>
+            <option value="circuitjs-xml">CircuitJS XML</option>
           </select></label>
         </div>
         <div class="button-row">

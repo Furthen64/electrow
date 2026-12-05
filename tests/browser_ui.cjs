@@ -292,6 +292,56 @@ async function main() {
     return fileOpened && editOpened && document.getElementById("menu-edit").hidden;
   })()`);
   results.push(report("top-bar File and Edit menus open and close correctly", topbarMenuBehavior));
+  const workspaceTemplates = await evaluate(`(() => {
+    const storageKey = "electrow.workspace-layouts.v1";
+    localStorage.removeItem(storageKey);
+    const controlsDock = document.getElementById("workspace-controls-dock");
+    const scopeDock = document.getElementById("workspace-scope-dock");
+    const dispatchChange = (select, value) => {
+      select.value = value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    dispatchChange(controlsDock, "bottom");
+    dispatchChange(scopeDock, "right");
+    document.getElementById("workspace-controls-size").value = "360";
+    document.getElementById("workspace-controls-size").dispatchEvent(new Event("input", { bubbles: true }));
+    document.getElementById("workspace-scope-size").value = "300";
+    document.getElementById("workspace-scope-size").dispatchEvent(new Event("input", { bubbles: true }));
+    document.getElementById("workspace-template-name").value = "Scope focus";
+    document.getElementById("workspace-template-save").click();
+    const list = document.getElementById("workspace-template-list");
+    const saved = [...list.options].some((option) => option.value === "Scope focus");
+    dispatchChange(controlsDock, "right");
+    dispatchChange(scopeDock, "bottom");
+    list.value = "Scope focus";
+    list.dispatchEvent(new Event("change", { bubbles: true }));
+    document.getElementById("workspace-template-load").click();
+    const controls = document.querySelector(".workspace-sidebar");
+    const scope = document.getElementById("scope-panel");
+    const restored = controlsDock.value === "bottom" && scopeDock.value === "right" &&
+      controls.parentElement.id === "workspace-bottom-dock" &&
+      scope.parentElement === controls &&
+      getComputedStyle(document.documentElement).getPropertyValue("--workspace-sidebar-height").trim() === "360px" &&
+      getComputedStyle(document.documentElement).getPropertyValue("--workspace-scope-height").trim() === "300px";
+    document.getElementById("workspace-template-delete").click();
+    const deleted = ![...list.options].some((option) => option.value === "Scope focus") &&
+      !JSON.parse(localStorage.getItem(storageKey)).templates.length;
+    dispatchChange(controlsDock, "right");
+    dispatchChange(scopeDock, "bottom");
+    localStorage.removeItem(storageKey);
+    return {
+      saved,
+      restored,
+      deleted,
+      schematicWidth: Math.round(document.querySelector(".schematic-panel").getBoundingClientRect().width)
+    };
+  })()`);
+  results.push(report(
+    "workspace docking keeps the schematic primary and named templates restore panel positions and sizes",
+    workspaceTemplates.saved && workspaceTemplates.restored && workspaceTemplates.deleted &&
+      workspaceTemplates.schematicWidth >= 420,
+    JSON.stringify(workspaceTemplates)
+  ));
   const openCircuitAction = await evaluate(`(() => {
     const picker = document.getElementById("file-picker");
     const originalClick = picker.click;
@@ -910,6 +960,13 @@ async function main() {
   results.push(report("Falstad text export renders dump", falstadOut.startsWith("$ ") && falstadOut.includes("\n"), `${falstadOut.length} chars`));
   const exportWarningsHidden = await evaluate(`document.getElementById('export-warnings').hidden`);
   results.push(report("Falstad export hides notes when nothing skipped", exportWarningsHidden === true, String(exportWarningsHidden)));
+  await evaluate(`document.getElementById('export-format').value = 'circuitjs-xml'`);
+  await click("btn-export");
+  await wait(300);
+  const xmlOut = await text("export-output");
+  results.push(report("CircuitJS XML export renders XML", xmlOut.startsWith('<circuit ') && xmlOut.includes('</circuit>'), `${xmlOut.length} chars`));
+  const xmlWarningsVisible = await evaluate(`!document.getElementById('export-warnings').hidden`);
+  results.push(report("CircuitJS XML describes ID/connectivity loss", xmlWarningsVisible === true, String(xmlWarningsVisible)));
   await evaluate(`document.getElementById('export-format').value = 'electrow-json'`);
 
   // Task 15: Save As refuses the current file name and creates a new one
