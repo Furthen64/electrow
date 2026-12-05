@@ -77,8 +77,29 @@ pub fn parse_document_value(value: &Value, diagnostics: &mut Vec<DocDiagnostic>)
                 ));
             }
             let mut seen = HashSet::new();
+            let mut relay_members: std::collections::HashMap<&str, (usize, usize)> =
+                std::collections::HashMap::new();
             for (index, element) in values.iter().enumerate() {
                 validate_element(element, index, &mut seen, diagnostics);
+                if let (Some(kind), Some(relay_id)) = (
+                    element.get("kind").and_then(Value::as_str),
+                    element.get("relay_id").and_then(Value::as_str),
+                ) {
+                    let pair = relay_members.entry(relay_id).or_default();
+                    match kind {
+                        "relay_coil" => pair.0 += 1,
+                        "relay_contact" => pair.1 += 1,
+                        _ => {}
+                    }
+                }
+            }
+            for (relay_id, (coils, contacts)) in relay_members {
+                if coils != 1 || contacts != 1 {
+                    diagnostics.push(DocDiagnostic::err(
+                        "invalid_relay_pair",
+                        format!("relay_id {relay_id:?} must identify exactly one coil and one contact set"),
+                    ));
+                }
             }
         }
         None => diagnostics.push(DocDiagnostic::err(
@@ -238,6 +259,30 @@ fn validate_element(
         ));
         return;
     };
+    let relay_id = element.get("relay_id").and_then(Value::as_str);
+    if element.get("relay_id").is_some()
+        && !matches!(relay_id, Some(value) if !value.is_empty() && value.len() <= MAX_ID_LEN)
+    {
+        diagnostics.push(DocDiagnostic::for_element(
+            "invalid_relay_id",
+            "relay_id must be a non-empty string of at most 128 chars",
+            id,
+        ));
+    }
+    if matches!(kind, "relay_coil" | "relay_contact") && relay_id.is_none() {
+        diagnostics.push(DocDiagnostic::for_element(
+            "missing_relay_id",
+            "paired relay coils and contacts require the same relay_id",
+            id,
+        ));
+    }
+    if !matches!(kind, "relay_coil" | "relay_contact") && relay_id.is_some() {
+        diagnostics.push(DocDiagnostic::for_element(
+            "unexpected_relay_id",
+            "relay_id is only valid for relay_coil and relay_contact",
+            id,
+        ));
+    }
 
     let Some(nodes) = element.get("nodes").and_then(Value::as_array) else {
         diagnostics.push(DocDiagnostic::for_element(
@@ -338,6 +383,24 @@ fn validate_element(
                     format!("parameter {key:?} {reason}"),
                     id,
                 ));
+            }
+            if matches!(kind, "relay_coil" | "relay_spdt") {
+                let params = element.get("params");
+                let pickup = params
+                    .and_then(|p| p.get("pickup_current_a"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.02);
+                let dropout = params
+                    .and_then(|p| p.get("dropout_current_a"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.01);
+                if pickup.is_finite() && dropout.is_finite() && dropout >= pickup {
+                    diagnostics.push(DocDiagnostic::for_element(
+                        "invalid_relay_hysteresis",
+                        "dropout_current_a must be less than pickup_current_a",
+                        id,
+                    ));
+                }
             }
         }
     }

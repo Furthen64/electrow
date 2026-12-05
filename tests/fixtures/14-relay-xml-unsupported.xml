@@ -1,0 +1,5 @@
+<circuit f="0" ts="5.0E-6" vr="5">
+  <relay x="0 0 80 0" f="0" p="1" in="0.2" cr="20" oc="0.02" ofc="0.015"/>
+  <relaycoil x="100 0 100 40" f="0" lb="k1" in="0.2" oc="0.02" cr="20" ofc="0.015"/>
+  <relaycontact x="140 0 180 0" f="0" lb="k1" ron="0.05" roff="1000000"/>
+</circuit>

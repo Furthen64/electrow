@@ -4,6 +4,7 @@
 //! editor uses. Solver behavior lives in `solver.rs`; keep this module free of
 //! numeric logic so the same metadata can be reused by docs/tooling.
 
+#[derive(Clone, Copy)]
 pub struct ParamSpec {
     pub key: &'static str,
     pub default: f64,
@@ -99,6 +100,73 @@ static SWITCH_PARAMS: &[ParamSpec] = &[
         label: "Resistance",
         unit: "ohm",
     },
+];
+
+static RELAY_COIL_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "resistance_ohm",
+        default: 1000.0,
+        positive: true,
+        binary: false,
+        description: "Coil winding resistance (ohms)",
+        label: "Coil resistance",
+        unit: "ohm",
+    },
+    ParamSpec {
+        key: "inductance_h",
+        default: 0.1,
+        positive: true,
+        binary: false,
+        description: "Coil inductance (H)",
+        label: "Coil inductance",
+        unit: "H",
+    },
+    ParamSpec {
+        key: "pickup_current_a",
+        default: 0.02,
+        positive: true,
+        binary: false,
+        description: "Current required to pick up the relay (A)",
+        label: "Pickup current",
+        unit: "A",
+    },
+    ParamSpec {
+        key: "dropout_current_a",
+        default: 0.01,
+        positive: true,
+        binary: false,
+        description: "Current below which the relay drops out (A)",
+        label: "Dropout current",
+        unit: "A",
+    },
+];
+
+static RELAY_CONTACT_PARAMS: &[ParamSpec] = &[ParamSpec {
+    key: "resistance_ohm",
+    default: 1e-3,
+    positive: true,
+    binary: false,
+    description: "Closed contact resistance (ohms)",
+    label: "Contact resistance",
+    unit: "ohm",
+}];
+
+static RELAY_SPDT_CONTACT_RESISTANCE: ParamSpec = ParamSpec {
+    key: "contact_resistance_ohm",
+    default: 1e-3,
+    positive: true,
+    binary: false,
+    description: "Closed contact resistance (ohms)",
+    label: "Contact resistance",
+    unit: "ohm",
+};
+
+static RELAY_SPDT_PARAMS: &[ParamSpec] = &[
+    RELAY_COIL_PARAMS[0],
+    RELAY_COIL_PARAMS[1],
+    RELAY_COIL_PARAMS[2],
+    RELAY_COIL_PARAMS[3],
+    RELAY_SPDT_CONTACT_RESISTANCE,
 ];
 
 static BJT_PARAMS: &[ParamSpec] = &[
@@ -1459,6 +1527,30 @@ pub static MODELS: &[ModelSpec] = &[
         nonlinear: false,
         description: "Ideal switch (closed = small resistance, open = no connection)",
         params: SWITCH_PARAMS,
+    },
+    ModelSpec {
+        kind: "relay_coil",
+        label: "Relay coil",
+        terminals: &["coil_a", "coil_b"],
+        nonlinear: false,
+        description: "Resistive-inductive coil; picks up at |i| >= pickup current, drops below dropout current; relay_id links one SPDT contact set",
+        params: RELAY_COIL_PARAMS,
+    },
+    ModelSpec {
+        kind: "relay_contact",
+        label: "Relay SPDT contacts",
+        terminals: &["common", "normally_open", "normally_closed"],
+        nonlinear: false,
+        description: "Normally-open/normally-closed contacts driven by the paired coil; |i| between dropout and pickup retains state",
+        params: RELAY_CONTACT_PARAMS,
+    },
+    ModelSpec {
+        kind: "relay_spdt",
+        label: "Standard SPDT relay",
+        terminals: &["coil_a", "coil_b", "common", "normally_open", "normally_closed"],
+        nonlinear: false,
+        description: "Integrated relay; picks up at |i| >= pickup current, drops below dropout current and retains state between thresholds",
+        params: RELAY_SPDT_PARAMS,
     },
     ModelSpec {
         kind: "bjt",

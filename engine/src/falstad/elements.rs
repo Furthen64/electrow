@@ -401,6 +401,7 @@ pub(crate) fn parse_element(
                     params,
                     geometry: Some(geometry),
                     winding_description: None,
+                    relay_id: None,
                 });
             }
             let phase = raw
@@ -449,6 +450,7 @@ pub(crate) fn parse_element(
                     params: ac_params,
                     geometry: Some(geometry),
                     winding_description: None,
+                    relay_id: None,
                 });
             }
             if phase != 0.0 {
@@ -474,6 +476,7 @@ pub(crate) fn parse_element(
                 params: ac_params,
                 geometry: Some(geometry),
                 winding_description: None,
+                relay_id: None,
             });
         }
         "current_source" => {
@@ -793,6 +796,7 @@ pub(crate) fn parse_element(
                 params,
                 geometry: Some(geometry),
                 winding_description: Some(description),
+                relay_id: None,
             };
             return Ok(element);
         }
@@ -861,5 +865,6 @@ pub(crate) fn parse_element(
         params,
         geometry: Some(geometry),
         winding_description: None,
+        relay_id: None,
     })
 }

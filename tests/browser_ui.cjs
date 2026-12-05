@@ -1881,6 +1881,53 @@ async function main() {
     JSON.stringify(openLoop)
   ));
 
+  const relayUi = await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    await e.newCircuit();
+    const d = e.document;
+    d.add("ground", 100, 100, 100, 100, "relay-ground", null, ["gnd"]);
+    const coilSupply = d.add("voltage_source", 100, 100, 100, 300, "relay-coil-supply", null, ["coil", "gnd"]);
+    const contactSupply = d.add("voltage_source", 400, 200, 400, 300, "relay-contact-supply", null, ["common", "gnd"]);
+    const relay = d.add("relay_spdt", 200, 160, 360, 200, "relay-ui", null, ["coil", "gnd", "common", "no", "nc"]);
+    d.add("resistor", 500, 140, 500, 200, "relay-no-load", null, ["no", "gnd"]);
+    d.add("resistor", 500, 200, 500, 260, "relay-nc-load", null, ["nc", "gnd"]);
+    d.setParam(coilSupply, "voltage_v", 48);
+    d.setParam(contactSupply, "voltage_v", 5);
+    d.setParam(relay, "resistance_ohm", 1000);
+    d.setParam(relay, "pickup_current_a", 0.02);
+    await e.sync();
+    e.selected = relay;
+    e.view.selected = relay;
+    e.openProperties();
+    const terminalLabels = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((item) => item.textContent);
+    const fields = [...document.querySelectorAll("#properties-panel .prop-input")];
+    const pickup = fields.find((field) => field.dataset.key === "pickup_current_a");
+    pickup.value = "30m";
+    pickup.dispatchEvent(new Event("change", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const step = await window.__electrow.transport.send("step", { dt_s: 0.000005, steps: 1000 });
+    const snapshot = await window.__electrow.transport.send("snapshot", {}, { silent: true });
+    return {
+      relayPlaced: d.find(relay)?.kind === "relay_spdt",
+      terminals: terminalLabels,
+      properties: fields.map((field) => field.dataset.key),
+      editedPickup: d.find(relay)?.params.pickup_current_a,
+      stepOk: step.ok,
+      time: snapshot.result?.simulation_time_s,
+      nodeVoltages: Object.fromEntries((snapshot.result?.nodes || []).map((node) => [node.id, node.voltage_v])),
+      engineHasRelay: snapshot.result?.elements?.some((element) => element.id === relay)
+    };
+  })()`);
+  results.push(report(
+    "standard SPDT relay places, exposes named coil/contact pins and editable thresholds, and steps",
+    relayUi.relayPlaced && relayUi.terminals.some((name) => name.startsWith("coil_a")) &&
+      relayUi.terminals.some((name) => name.startsWith("normally_open")) &&
+      relayUi.properties.includes("pickup_current_a") && relayUi.editedPickup === 0.03 &&
+      relayUi.stepOk && relayUi.time > 0 && relayUi.nodeVoltages.no > 4.9 &&
+      relayUi.nodeVoltages.nc < 0.1,
+    JSON.stringify(relayUi)
+  ));
+
   const repro = await evaluate(`(async () => {
     const e = window.__electrow.editor;
     const d = window.__electrow.documentModel;

@@ -32,6 +32,9 @@ export const TERMINALS = {
   led: 2,
   zener: 2,
   switch: 2,
+  relay_coil: 2,
+  relay_contact: 3,
+  relay_spdt: 5,
   bjt: 3,
   mosfet: 3,
   mosfet_body: 4,
@@ -167,6 +170,14 @@ export function transmissionLinePosts(element) {
 export function terminalPoints(element) {
   const { kind, x, y, x2, y2 } = element;
   if (kind === "ground") return [{ x, y }];
+  if (kind === "relay_coil") return [{ x, y }, { x, y: y + GRID * 2 }];
+  if (kind === "relay_contact") return [
+    { x, y }, { x: x2, y: y2 - GRID }, { x: x2, y: y2 + GRID },
+  ];
+  if (kind === "relay_spdt") return [
+    { x, y }, { x, y: y + GRID * 2 }, { x: x2, y: y2 },
+    { x: x2, y: y2 - GRID }, { x: x2, y: y2 + GRID },
+  ];
   if (
     kind === "voltage_rail" || kind === "variable_rail" || kind === "clock_source" ||
     kind === "sweep_source" || kind === "am_source" || kind === "fm_source" || kind === "noise_source"
@@ -293,6 +304,9 @@ export const DEFAULT_PARAMS = {
   led: { is_a: 93.2e-12, emission: 3.73 },
   zener: { is_a: 1.7143528192808883e-7, emission: 2, breakdown_v: 5.6 },
   switch: { closed: 1, resistance_ohm: 1e-3 },
+  relay_coil: { resistance_ohm: 1000, inductance_h: 0.1, pickup_current_a: 0.02, dropout_current_a: 0.01 },
+  relay_contact: { resistance_ohm: 1e-3 },
+  relay_spdt: { resistance_ohm: 1000, inductance_h: 0.1, pickup_current_a: 0.02, dropout_current_a: 0.01, contact_resistance_ohm: 1e-3 },
   bjt: { beta: 100, is_a: 1e-12, emission: 1, pnp: 0 },
   mosfet: { pnp: 0, vt: 1.5, beta: 0.02, body_diode: 0, max_vds_v: 0, max_id_a: 0 },
   mosfet_body: { pnp: 0, vt: 1.5, beta: 0.02, body_diode: 1, max_vds_v: 0, max_id_a: 0 },

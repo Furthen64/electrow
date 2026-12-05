@@ -345,6 +345,7 @@ fn make_element(
         params,
         geometry: Some(geometry),
         winding_description: None,
+        relay_id: None,
     }
 }
 
@@ -1160,6 +1161,23 @@ w 112 368 240 368 0
         assert_eq!(import.document.elements.len(), 0);
         assert_eq!(import.unsupported.len(), 1);
         assert_eq!(import.unsupported[0].type_token, "o");
+    }
+
+    #[test]
+    fn relay_xml_tags_are_reported_as_unsupported_not_dropped() {
+        let import = parse_xml_import(include_str!(
+            "../../tests/fixtures/14-relay-xml-unsupported.xml"
+        ))
+        .unwrap();
+        assert_eq!(import.document.elements.len(), 0);
+        assert_eq!(
+            import
+                .unsupported
+                .iter()
+                .map(|record| record.type_token.as_str())
+                .collect::<Vec<_>>(),
+            ["relay", "relaycoil", "relaycontact"]
+        );
     }
 
     #[test]

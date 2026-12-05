@@ -50,6 +50,7 @@ pub struct CircuitElement {
     pub params: HashMap<String, f64>,
     pub geometry: Option<Geometry>,
     pub winding_description: Option<String>,
+    pub relay_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

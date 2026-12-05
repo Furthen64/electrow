@@ -107,6 +107,7 @@ pub struct Element {
     pub nodes: Vec<String>,
     pub params: HashMap<String, f64>,
     pub winding_description: Option<String>,
+    pub relay_id: Option<String>,
 }
 
 impl Element {
@@ -123,6 +124,7 @@ impl Element {
             nodes,
             params,
             winding_description,
+            relay_id: None,
         }
     }
 
@@ -160,6 +162,20 @@ impl Element {
                 return Err(Diagnostic::InvalidValue {
                     element_id: self.id.clone(),
                     parameter: param.key.to_string(),
+                });
+            }
+        }
+        if matches!(self.kind.as_str(), "relay_coil" | "relay_spdt") {
+            let pickup = self.params.get("pickup_current_a").copied().unwrap_or(0.02);
+            let dropout = self
+                .params
+                .get("dropout_current_a")
+                .copied()
+                .unwrap_or(0.01);
+            if dropout >= pickup {
+                return Err(Diagnostic::InvalidValue {
+                    element_id: self.id.clone(),
+                    parameter: "dropout_current_a".to_string(),
                 });
             }
         }
@@ -1467,18 +1483,20 @@ impl Circuit {
         key: &str,
         value: f64,
     ) -> Result<(), Diagnostic> {
-        let element = self.elements.iter_mut().find(|e| e.id == element_id);
-        let element = match element {
-            Some(element) => element,
-            None => {
-                return Err(Diagnostic::InvalidValue {
-                    element_id: element_id.to_string(),
-                    parameter: "id".to_string(),
-                })
-            }
+        let Some(index) = self
+            .elements
+            .iter()
+            .position(|element| element.id == element_id)
+        else {
+            return Err(Diagnostic::InvalidValue {
+                element_id: element_id.to_string(),
+                parameter: "id".to_string(),
+            });
         };
-        element.params.insert(key.to_string(), value);
-        element.validate()?;
+        let mut candidate = self.elements[index].clone();
+        candidate.params.insert(key.to_string(), value);
+        candidate.validate()?;
+        self.elements[index] = candidate;
         self.refresh_diagnostics();
         Ok(())
     }
@@ -1511,6 +1529,32 @@ impl Circuit {
         candidate.validate()?;
         self.elements[index] = candidate;
         self.raw_nodes.insert(element_id.to_string(), nodes);
+        self.state.elements.remove(element_id);
+        self.analyze();
+        Ok(())
+    }
+
+    pub fn set_relay_id(&mut self, element_id: &str, relay_id: String) -> Result<(), Diagnostic> {
+        let Some(element) = self
+            .elements
+            .iter_mut()
+            .find(|element| element.id == element_id)
+        else {
+            return Err(Diagnostic::InvalidValue {
+                element_id: element_id.to_string(),
+                parameter: "id".to_string(),
+            });
+        };
+        if !matches!(element.kind.as_str(), "relay_coil" | "relay_contact")
+            || relay_id.is_empty()
+            || relay_id.len() > 128
+        {
+            return Err(Diagnostic::InvalidValue {
+                element_id: element_id.to_string(),
+                parameter: "relay_id".to_string(),
+            });
+        }
+        element.relay_id = Some(relay_id);
         self.state.elements.remove(element_id);
         self.analyze();
         Ok(())
@@ -1604,9 +1648,34 @@ impl Circuit {
 
     fn refresh_diagnostics(&mut self) {
         self.diagnostics.clear();
+        let mut relay_members: HashMap<String, (usize, usize)> = HashMap::new();
         for element in &self.elements {
             if let Err(diagnostic) = element.validate() {
                 self.diagnostics.push(diagnostic);
+            }
+            if matches!(element.kind.as_str(), "relay_coil" | "relay_contact")
+                && element.relay_id.as_deref().map_or(true, str::is_empty)
+            {
+                self.diagnostics.push(Diagnostic::InvalidValue {
+                    element_id: element.id.clone(),
+                    parameter: "relay_id".to_string(),
+                });
+            }
+            if let Some(relay_id) = &element.relay_id {
+                let pair = relay_members.entry(relay_id.clone()).or_default();
+                match element.kind.as_str() {
+                    "relay_coil" => pair.0 += 1,
+                    "relay_contact" => pair.1 += 1,
+                    _ => {}
+                }
+            }
+        }
+        for (relay_id, (coils, contacts)) in relay_members {
+            if coils != 1 || contacts != 1 {
+                self.diagnostics.push(Diagnostic::InvalidValue {
+                    element_id: relay_id,
+                    parameter: "relay_pair".to_string(),
+                });
             }
         }
         if !self.node_ids.is_empty()
@@ -2190,6 +2259,96 @@ impl Circuit {
                     matrix.stamp_current(a, b, ieq);
                     meta.insert(element.id.clone(), ElementMeta::Passive { g, ieq });
                 }
+                "relay_coil" | "relay_spdt" => {
+                    let coil_a = if element.kind == "relay_spdt" {
+                        idxs[0]
+                    } else {
+                        a
+                    };
+                    let coil_b = if element.kind == "relay_spdt" {
+                        idxs[1]
+                    } else {
+                        b
+                    };
+                    let resistance = element
+                        .params
+                        .get("resistance_ohm")
+                        .copied()
+                        .unwrap_or(1000.0);
+                    let inductance = element.params.get("inductance_h").copied().unwrap_or(0.1);
+                    if !resistance.is_finite() || resistance <= 0.0 {
+                        return Err(Diagnostic::InvalidValue {
+                            element_id: element.id.clone(),
+                            parameter: "resistance_ohm".to_string(),
+                        });
+                    }
+                    if !inductance.is_finite() || inductance <= 0.0 {
+                        return Err(Diagnostic::InvalidValue {
+                            element_id: element.id.clone(),
+                            parameter: "inductance_h".to_string(),
+                        });
+                    }
+                    let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
+                    let (g, ieq) = if dc {
+                        (1.0 / resistance, 0.0)
+                    } else {
+                        let conductance = 1.0 / (resistance + 2.0 * inductance / dt);
+                        (
+                            conductance,
+                            conductance
+                                * (previous.v + (2.0 * inductance / dt - resistance) * previous.i),
+                        )
+                    };
+                    matrix.stamp_conductance(coil_a, coil_b, g);
+                    matrix.stamp_current(coil_a, coil_b, ieq);
+                    if element.kind == "relay_spdt" {
+                        let contact_resistance = element
+                            .params
+                            .get("contact_resistance_ohm")
+                            .copied()
+                            .unwrap_or(1e-3);
+                        let picked = previous.g == 1.0;
+                        let contact = if picked { idxs[3] } else { idxs[4] };
+                        if !contact_resistance.is_finite() || contact_resistance <= 0.0 {
+                            return Err(Diagnostic::InvalidValue {
+                                element_id: element.id.clone(),
+                                parameter: "contact_resistance_ohm".to_string(),
+                            });
+                        }
+                        matrix.stamp_conductance(idxs[2], contact, 1.0 / contact_resistance);
+                    }
+                    meta.insert(element.id.clone(), ElementMeta::Passive { g, ieq });
+                }
+                "relay_contact" => {
+                    let relay_id = element.relay_id.as_deref().unwrap_or("");
+                    let picked = self
+                        .elements
+                        .iter()
+                        .find(|candidate| {
+                            candidate.kind == "relay_coil"
+                                && candidate.relay_id.as_deref() == Some(relay_id)
+                        })
+                        .and_then(|coil| state.elements.get(&coil.id))
+                        .map(|coil| coil.g == 1.0)
+                        .unwrap_or(false);
+                    let resistance = element
+                        .params
+                        .get("resistance_ohm")
+                        .copied()
+                        .unwrap_or(1e-3);
+                    if !resistance.is_finite() || resistance <= 0.0 {
+                        return Err(Diagnostic::InvalidValue {
+                            element_id: element.id.clone(),
+                            parameter: "resistance_ohm".to_string(),
+                        });
+                    }
+                    matrix.stamp_conductance(
+                        idxs[0],
+                        if picked { idxs[1] } else { idxs[2] },
+                        1.0 / resistance,
+                    );
+                    meta.insert(element.id.clone(), ElementMeta::None);
+                }
                 "transformer" => {
                     let primary_a = a;
                     let primary_b = idxs[2];
@@ -2767,6 +2926,28 @@ impl Circuit {
                     parameter: "delay_s".to_string(),
                 });
             }
+        }
+        for element in &self.elements {
+            if !matches!(element.kind.as_str(), "relay_coil" | "relay_spdt") {
+                continue;
+            }
+            let state_entry = state.elements.entry(element.id.clone()).or_default();
+            let current = state_entry.i.abs();
+            let pickup = element
+                .params
+                .get("pickup_current_a")
+                .copied()
+                .unwrap_or(0.02);
+            let dropout = element
+                .params
+                .get("dropout_current_a")
+                .copied()
+                .unwrap_or(0.01);
+            state_entry.g = if state_entry.g == 1.0 {
+                f64::from(current >= dropout)
+            } else {
+                f64::from(current >= pickup)
+            };
         }
         for (element_id, delay_s, sample) in pending_wave_samples {
             let history = self.transmission_history.entry(element_id).or_default();
@@ -4576,6 +4757,151 @@ mod tests {
         let vb = circuit.measurement("rb", "current").unwrap();
         assert!((va - 0.0).abs() < 1e-9);
         assert!((vb - 0.01).abs() < 1e-6);
+    }
+
+    #[test]
+    fn relay_coil_pickup_dropout_hysteresis_pin_order_and_reset() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("gnd", "ground", &["gnd"]),
+                op_add("coil_supply", "voltage_source", &["coil_drive", "gnd"]),
+                op_add("contact_supply", "voltage_source", &["common", "gnd"]),
+                op_add(
+                    "relay",
+                    "relay_spdt",
+                    &["coil_drive", "gnd", "common", "no", "nc"],
+                ),
+                op_add("no_load", "resistor", &["no", "gnd"]),
+                op_add("nc_load", "resistor", &["nc", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "coil_supply", VOLT, 12.0);
+        param(&mut circuit, "contact_supply", VOLT, 5.0);
+        param(&mut circuit, "relay", "resistance_ohm", 100.0);
+        param(&mut circuit, "relay", "inductance_h", 0.1);
+        param(&mut circuit, "relay", "pickup_current_a", 0.05);
+        param(&mut circuit, "relay", "dropout_current_a", 0.02);
+        param(&mut circuit, "relay", "contact_resistance_ohm", 0.01);
+        param(&mut circuit, "no_load", OHM, 1000.0);
+        param(&mut circuit, "nc_load", OHM, 1000.0);
+        circuit.settings.adaptive = false;
+        let result = circuit.step(5e-6, 1000);
+        assert!(!result.failed, "{:?}", result.diagnostics);
+        let current = circuit.measurement("relay", "current").unwrap();
+        assert!(current > 0.05, "coil current {current}");
+        assert_eq!(circuit.state.elements["relay"].g, 1.0);
+        assert!(voltage(&circuit, "no") > 4.9);
+        assert!(voltage(&circuit, "nc") < 0.1);
+
+        param(&mut circuit, "coil_supply", VOLT, 3.0);
+        let result = circuit.step(5e-6, 1000);
+        assert!(!result.failed, "{:?}", result.diagnostics);
+        assert!(circuit.state.elements["relay"].i > 0.02);
+        assert_eq!(circuit.state.elements["relay"].g, 1.0);
+        assert!(voltage(&circuit, "no") > 4.9);
+
+        param(&mut circuit, "coil_supply", VOLT, 0.0);
+        let result = circuit.step(5e-6, 1000);
+        assert!(!result.failed, "{:?}", result.diagnostics);
+        assert!(circuit.state.elements["relay"].i.abs() < 0.02);
+        assert_eq!(circuit.state.elements["relay"].g, 0.0);
+        assert!(voltage(&circuit, "nc") > 4.9);
+        circuit.reset();
+        assert_eq!(
+            circuit
+                .state
+                .elements
+                .get("relay")
+                .map(|state| state.g)
+                .unwrap_or(0.0),
+            0.0
+        );
+        let result = circuit.step(5e-6, 1000);
+        assert!(!result.failed, "{:?}", result.diagnostics);
+        let reset_current = circuit.state.elements["relay"].i;
+        circuit.reset();
+        let result = circuit.step(5e-6, 1000);
+        assert!(!result.failed, "{:?}", result.diagnostics);
+        assert!((circuit.state.elements["relay"].i - reset_current).abs() < 1e-12);
+        assert!(voltage(&circuit, "nc") > 4.9);
+    }
+
+    #[test]
+    fn paired_relay_coil_drives_separate_spdt_contacts_by_identity() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("gnd", "ground", &["gnd"]),
+                op_add("coil_supply", "voltage_source", &["drive", "gnd"]),
+                op_add("contact_supply", "voltage_source", &["common", "gnd"]),
+                op_add("coil", "relay_coil", &["drive", "gnd"]),
+                op_add("contacts", "relay_contact", &["common", "no", "nc"]),
+                op_add("no_load", "resistor", &["no", "gnd"]),
+                op_add("nc_load", "resistor", &["nc", "gnd"]),
+            ])
+            .unwrap();
+        circuit.set_relay_id("coil", "relay-a".into()).unwrap();
+        circuit.set_relay_id("contacts", "relay-a".into()).unwrap();
+        param(&mut circuit, "coil_supply", VOLT, 48.0);
+        param(&mut circuit, "contact_supply", VOLT, 5.0);
+        param(&mut circuit, "coil", "resistance_ohm", 1000.0);
+        param(&mut circuit, "coil", "inductance_h", 0.1);
+        param(&mut circuit, "coil", "pickup_current_a", 0.03);
+        param(&mut circuit, "coil", "dropout_current_a", 0.01);
+        param(&mut circuit, "contacts", OHM, 0.01);
+        param(&mut circuit, "no_load", OHM, 1000.0);
+        param(&mut circuit, "nc_load", OHM, 1000.0);
+        assert!(circuit.diagnostics.is_empty(), "{:?}", circuit.diagnostics);
+        let result = circuit.step(5e-6, 1000);
+        assert!(!result.failed, "{:?}", result.diagnostics);
+        assert!(circuit.state.elements["coil"].i > 0.03);
+        assert_eq!(circuit.state.elements["coil"].g, 1.0);
+        assert!(voltage(&circuit, "no") > 4.9);
+        assert!(voltage(&circuit, "nc") < 0.1);
+    }
+
+    #[test]
+    fn relay_pair_requires_one_coil_and_one_contact_with_shared_id() {
+        let mut coil = Element::new(
+            "coil".into(),
+            "relay_coil".into(),
+            vec!["a".into(), "b".into()],
+        );
+        coil.relay_id = Some("k1".into());
+        let mut contact = Element::new(
+            "contact".into(),
+            "relay_contact".into(),
+            vec!["c".into(), "no".into(), "nc".into()],
+        );
+        contact.relay_id = Some("k1".into());
+        let mut circuit = Circuit::new();
+        circuit.elements = vec![coil, contact];
+        circuit.analyze();
+        assert!(!circuit.diagnostics.iter().any(
+            |d| matches!(d, Diagnostic::InvalidValue { parameter, .. } if parameter == "relay_pair")
+        ));
+        circuit.elements.pop();
+        circuit.analyze();
+        assert!(circuit.diagnostics.iter().any(
+            |d| matches!(d, Diagnostic::InvalidValue { parameter, .. } if parameter == "relay_pair")
+        ));
+    }
+
+    #[test]
+    fn relay_hysteresis_edits_reject_invalid_order_without_mutating_state() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![op_add(
+                "relay",
+                "relay_spdt",
+                &["ca", "cb", "com", "no", "nc"],
+            )])
+            .unwrap();
+        assert!(circuit
+            .set_parameter("relay", "dropout_current_a", 0.03)
+            .is_err());
+        assert_eq!(circuit.elements[0].params["dropout_current_a"], 0.01);
     }
 
     #[test]

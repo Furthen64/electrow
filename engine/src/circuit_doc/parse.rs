@@ -135,5 +135,9 @@ fn parse_element_value(value: &json::Value) -> Option<CircuitElement> {
             .get("winding_description")
             .and_then(json::Value::as_str)
             .map(str::to_string),
+        relay_id: value
+            .get("relay_id")
+            .and_then(json::Value::as_str)
+            .map(str::to_string),
     })
 }

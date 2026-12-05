@@ -21,6 +21,9 @@ const COLORS = {
   led: "#ff6b6b",
   zener: "#ffcf70",
   switch: "#d6dee9",
+  relay_coil: "#b9a7ff",
+  relay_contact: "#b9a7ff",
+  relay_spdt: "#b9a7ff",
   ground: "#9fb0c3",
   bjt: "#8fd0b7",
   mosfet: "#b9a7ff",
@@ -394,6 +397,26 @@ const symbols = {
     line(ctx, (x1 + x2) / 2 - 8, y1, (x1 + x2) / 2 + 8, closed ? y1 : y1 - 14, 2, COLORS.switch);
     line(ctx, (x1 + x2) / 2 + 8, y1, x2, y2, 2, COLORS.switch);
     label(ctx, closed ? "closed" : "open", (x1 + x2) / 2, y1 - 22, COLORS.switch);
+  },
+  relay_coil(ctx, element) {
+    const [a, b] = terminalPoints(element);
+    drawWinding(ctx, a, b, { x: (a.x + b.x) / 2 + 20, y: (a.y + b.y) / 2 }, COLORS.relay_coil);
+    label(ctx, "COIL", (a.x + b.x) / 2 + 20, (a.y + b.y) / 2, COLORS.relay_coil);
+  },
+  relay_contact(ctx, element) {
+    const [common, normallyOpen, normallyClosed] = terminalPoints(element);
+    line(ctx, common.x, common.y, (normallyOpen.x + normallyClosed.x) / 2, common.y, 2, COLORS.relay_contact);
+    line(ctx, (normallyOpen.x + normallyClosed.x) / 2, common.y, normallyOpen.x, normallyOpen.y, 2, COLORS.relay_contact);
+    line(ctx, (normallyOpen.x + normallyClosed.x) / 2, common.y, normallyClosed.x, normallyClosed.y, 2, COLORS.relay_contact);
+    label(ctx, "SPDT NC/NO", (common.x + normallyOpen.x) / 2, common.y - 20, COLORS.relay_contact);
+  },
+  relay_spdt(ctx, element) {
+    const [coilA, coilB, common, normallyOpen, normallyClosed] = terminalPoints(element);
+    drawWinding(ctx, coilA, coilB, { x: coilA.x + 24, y: (coilA.y + coilB.y) / 2 }, COLORS.relay_spdt);
+    line(ctx, common.x, common.y, (normallyOpen.x + normallyClosed.x) / 2, common.y, 2, COLORS.relay_spdt);
+    line(ctx, (normallyOpen.x + normallyClosed.x) / 2, common.y, normallyOpen.x, normallyOpen.y, 2, COLORS.relay_spdt);
+    line(ctx, (normallyOpen.x + normallyClosed.x) / 2, common.y, normallyClosed.x, normallyClosed.y, 2, COLORS.relay_spdt);
+    label(ctx, "RELAY", (coilA.x + common.x) / 2, common.y - 28, COLORS.relay_spdt);
   },
   vactrol(ctx, element) {
     const [x1, y1, x2, y2] = endpoints(element);

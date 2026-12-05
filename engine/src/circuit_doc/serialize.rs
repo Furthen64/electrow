@@ -71,6 +71,9 @@ fn write_element(element: &CircuitElement) -> Value {
             Value::String(description.clone()),
         ));
     }
+    if let Some(relay_id) = &element.relay_id {
+        entries.push(("relay_id".to_string(), Value::String(relay_id.clone())));
+    }
     Value::Object(entries)
 }
 

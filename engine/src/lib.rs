@@ -248,6 +248,7 @@ impl Engine {
             "topology_edit" => self.topology_edit(&id, args),
             "parameter_edit" => self.parameter_edit(&id, args),
             "winding_description_edit" => self.winding_description_edit(&id, args),
+            "relay_id_edit" => self.relay_id_edit(&id, args),
             "model_list" => ok(&id, models::metadata_json()),
             "reset" => self.reset(&id, args),
             "dc" => self.dc(&id, args),
@@ -453,6 +454,11 @@ impl Engine {
             return fail(id, "bad_document", format!("{diagnostic:?}"));
         }
         for element in &document.elements {
+            if let Some(relay_id) = &element.relay_id {
+                if let Err(diagnostic) = self.circuit.set_relay_id(&element.id, relay_id.clone()) {
+                    return fail(id, "bad_document", format!("{diagnostic:?}"));
+                }
+            }
             if let Some(description) = &element.winding_description {
                 if let Err(diagnostic) = self.circuit.set_winding_description(
                     &element.id,
@@ -690,6 +696,7 @@ impl Engine {
                 nodes: element.nodes.clone(),
                 params: element.params.clone(),
                 winding_description: element.winding_description.clone(),
+                relay_id: element.relay_id.clone(),
                 geometry: self.layout.get(&element.id).cloned().or_else(|| {
                     self.loaded_document.as_ref().and_then(|doc| {
                         doc.elements
@@ -1028,6 +1035,41 @@ impl Engine {
         self.refresh_status();
         self.revision += 1;
         self.invalidate_acquisition();
+        self.bump_sequence();
+        ok(id, self.ack(id))
+    }
+
+    fn relay_id_edit(&mut self, id: &str, args: &Value) -> Value {
+        if let Err((code, message)) = self.check_base(args, true) {
+            return fail(id, code, message);
+        }
+        let element_id = args.get("element_id").and_then(Value::as_str).unwrap_or("");
+        let relay_id = match args.get("relay_id").and_then(Value::as_str) {
+            Some(value) if !value.is_empty() && value.len() <= circuit_doc::MAX_ID_LEN => {
+                value.to_string()
+            }
+            _ => {
+                return fail(
+                    id,
+                    "bad_request",
+                    "relay_id must be a non-empty string of at most 128 chars",
+                )
+            }
+        };
+        if let Err(diagnostic) = self.circuit.set_relay_id(element_id, relay_id.clone()) {
+            return fail(id, "invalid_value", format!("{diagnostic:?}"));
+        }
+        if let Some(document) = self.loaded_document.as_mut() {
+            if let Some(element) = document
+                .elements
+                .iter_mut()
+                .find(|element| element.id == element_id)
+            {
+                element.relay_id = Some(relay_id);
+            }
+        }
+        self.refresh_status();
+        self.revision += 1;
         self.bump_sequence();
         ok(id, self.ack(id))
     }
@@ -2478,6 +2520,51 @@ w 112 368 240 368 0
             .find(|e| e.id == "r1")
             .unwrap();
         assert_eq!(r1.params.get("resistance_ohm"), Some(&10000.0));
+    }
+
+    #[test]
+    fn relay_pair_identity_loads_and_exports_without_document_version_change() {
+        let relay_doc = r#"{
+          "format":"electrow-circuit","version":1,"circuit_id":"paired",
+          "elements":[
+            {"id":"ground","kind":"ground","nodes":["gnd"]},
+            {"id":"coil","kind":"relay_coil","relay_id":"k1","nodes":["drive","gnd"]},
+            {"id":"contacts","kind":"relay_contact","relay_id":"k1","nodes":["com","no","nc"]}
+          ]
+        }"#;
+        let mut engine = Engine::new();
+        engine.handle(&request("c1", "create", &[]));
+        let loaded = engine.handle(&request(
+            "c2",
+            "load_circuit",
+            &[("format", text("electrow-json")), ("dump", text(relay_doc))],
+        ));
+        assert_eq!(loaded.get("ok"), Some(&Value::Bool(true)));
+        assert!(!engine.circuit.diagnostics.iter().any(
+            |diagnostic| matches!(diagnostic, solver::Diagnostic::InvalidValue { parameter, .. } if parameter == "relay_pair")
+        ));
+        assert_eq!(
+            engine
+                .circuit
+                .elements
+                .iter()
+                .find(|element| element.id == "coil")
+                .unwrap()
+                .relay_id
+                .as_deref(),
+            Some("k1")
+        );
+        let exported = engine.handle(&request("c3", "export_circuit", &[]));
+        let result = exported.get("result").unwrap();
+        assert_eq!(result.get("version"), Some(&num(1.0)));
+        let elements = result.get("elements").and_then(Value::as_array).unwrap();
+        assert!(elements
+            .iter()
+            .filter(|element| matches!(
+                element.get("kind").and_then(Value::as_str),
+                Some("relay_coil" | "relay_contact")
+            ))
+            .all(|element| element.get("relay_id") == Some(&text("k1"))));
     }
 
     #[test]

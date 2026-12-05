@@ -12,12 +12,12 @@ mod validate;
 
 pub use parse::parse_document;
 pub use serialize::document_to_json;
-pub use validate::validate_circuit_options;
 pub use types::{
     CircuitDocument, CircuitElement, CircuitOptions, DocDiagnostic, Geometry, UnsupportedRecord,
     CIRCUIT_DOC_FORMAT, CIRCUIT_DOC_VERSION, MAX_DOCUMENT_BYTES, MAX_ELEMENTS, MAX_ID_LEN,
     MAX_TITLE_LEN,
 };
+pub use validate::validate_circuit_options;
 
 use std::collections::HashMap;
 
@@ -25,7 +25,10 @@ use std::collections::HashMap;
 /// Params are applied through `set_parameter` after topology assembly.
 pub fn document_operations(
     document: &CircuitDocument,
-) -> (Vec<crate::solver::Operation>, Vec<(String, HashMap<String, f64>)>) {
+) -> (
+    Vec<crate::solver::Operation>,
+    Vec<(String, HashMap<String, f64>)>,
+) {
     let mut operations = Vec::new();
     let mut param_edits = Vec::new();
     for element in &document.elements {
@@ -72,6 +75,41 @@ mod tests {
     }
 
     #[test]
+    fn relay_pair_identity_round_trips_in_v1_and_requires_one_of_each_element() {
+        let relay = r#"{
+          "format":"electrow-circuit","version":1,"circuit_id":"relay",
+          "elements":[
+            {"id":"coil","kind":"relay_coil","relay_id":"k1","nodes":["a","gnd"]},
+            {"id":"contacts","kind":"relay_contact","relay_id":"k1","nodes":["com","no","nc"]}
+          ]
+        }"#;
+        let doc = parse_document(relay).unwrap();
+        let exported = document_to_json(&doc).to_json();
+        assert_eq!(parse_document(&exported).unwrap(), doc);
+        let invalid = relay.replace(
+            "\"id\":\"coil\",\"kind\":\"relay_coil\",\"relay_id\":\"k1\"",
+            "\"id\":\"coil\",\"kind\":\"relay_coil\",\"relay_id\":\"other\"",
+        );
+        let diagnostics = parse_document(&invalid).unwrap_err();
+        assert!(diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "invalid_relay_pair"));
+    }
+
+    #[test]
+    fn relay_hysteresis_thresholds_are_ordered() {
+        let invalid = r#"{
+          "format":"electrow-circuit","version":1,"circuit_id":"relay",
+          "elements":[{"id":"relay","kind":"relay_spdt","nodes":["ca","cb","com","no","nc"],
+            "params":{"pickup_current_a":0.01,"dropout_current_a":0.02}}]
+        }"#;
+        assert!(parse_document(invalid)
+            .unwrap_err()
+            .iter()
+            .any(|d| d.code == "invalid_relay_hysteresis"));
+    }
+
+    #[test]
     fn export_is_stable() {
         let doc = sample_document();
         let first = document_to_json(&doc).to_json();
@@ -81,8 +119,10 @@ mod tests {
 
     #[test]
     fn rejects_unsupported_version() {
-        let err = parse_document(r#"{"format":"electrow-circuit","version":2,"circuit_id":"x","elements":[]}"#)
-            .unwrap_err();
+        let err = parse_document(
+            r#"{"format":"electrow-circuit","version":2,"circuit_id":"x","elements":[]}"#,
+        )
+        .unwrap_err();
         assert!(err.iter().any(|d| d.code == "unsupported_version"));
     }
 
@@ -125,7 +165,10 @@ mod tests {
 
     #[test]
     fn accepts_missing_optional_fields() {
-        let doc = parse_document(r#"{"format":"electrow-circuit","version":1,"circuit_id":"x","elements":[]}"#).unwrap();
+        let doc = parse_document(
+            r#"{"format":"electrow-circuit","version":1,"circuit_id":"x","elements":[]}"#,
+        )
+        .unwrap();
         assert!(doc.title.is_none());
         assert_eq!(doc.options.max_time_step_s, 5e-6);
     }

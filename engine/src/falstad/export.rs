@@ -725,6 +725,7 @@ mod tests {
                 flags: 0,
             }),
             winding_description: None,
+            relay_id: None,
         }
     }
 
@@ -1354,9 +1355,12 @@ mod tests {
 
     #[test]
     fn unsupported_kinds_are_skipped() {
-        let doc = document(vec![el("vactrol", "v1", 0, 0, 0, 100, HashMap::new())]);
+        let doc = document(vec![
+            el("vactrol", "v1", 0, 0, 0, 100, HashMap::new()),
+            el("relay_spdt", "relay", 0, 0, 80, 40, HashMap::new()),
+        ]);
         let export = export_text(&doc);
-        assert_eq!(export.skipped.len(), 1);
+        assert_eq!(export.skipped.len(), 2);
         assert!(export.skipped[0]
             .reason
             .contains("not supported by Falstad text export"));

@@ -46,6 +46,9 @@ export const PALETTE = [
   { label: "LED", group: "Common", kind: "led", defaults: {} },
   { label: "Zener", group: "Semiconductors", kind: "zener", defaults: {} },
   { label: "Switch", group: "Common", kind: "switch", defaults: {} },
+  { label: "Standard SPDT relay", group: "Magnetics & lines", kind: "relay_spdt", defaults: {} },
+  { label: "Relay coil", group: "Magnetics & lines", kind: "relay_coil", defaults: {} },
+  { label: "Relay contacts", group: "Magnetics & lines", kind: "relay_contact", defaults: {} },
   { label: "Ground", group: "Common", kind: "ground", defaults: {} },
 ];
 
@@ -685,6 +688,7 @@ export class Editor {
         nodes: [...element.nodes],
         params: { ...(element.params || {}) },
         ...(element.winding_description ? { winding_description: element.winding_description } : {}),
+        ...(element.relay_id ? { relay_id: element.relay_id } : {}),
       };
     });
     await this.loadFromDocument(elements);
@@ -708,6 +712,7 @@ export class Editor {
         nodes: [...element.nodes],
         params: { ...(element.params || {}) },
         ...(element.winding_description ? { winding_description: element.winding_description } : {}),
+        ...(element.relay_id ? { relay_id: element.relay_id } : {}),
       };
     });
     await this.loadFromDocument(elements);
@@ -828,6 +833,53 @@ export class Editor {
           if (event.key === "Enter") {
             event.preventDefault();
             apply();
+          }
+          if (element.kind === "relay_coil" || element.kind === "relay_contact") {
+            const row = document.createElement("label");
+            row.className = "prop-row";
+            const label = document.createElement("span");
+            label.textContent = "Relay identity";
+            const input = document.createElement("input");
+            input.type = "text";
+            input.className = "prop-input";
+            input.value = element.relay_id || "";
+            input.dataset.key = "relay_id";
+            input.placeholder = "shared-id";
+            const unit = document.createElement("span");
+            unit.className = "prop-unit";
+            unit.textContent = "pair";
+            const error = document.createElement("small");
+            error.className = "prop-error";
+            error.dataset.key = "relay_id";
+            row.append(label, input, unit, error);
+            fields.append(row);
+            const apply = async () => {
+              const value = input.value.trim();
+              if (!value) {
+                error.textContent = "required";
+                return;
+              }
+              const response = await this.transport.send("relay_id_edit", {
+                base_revision: this.transport.revision,
+                element_id: element.id,
+                relay_id: value,
+              });
+              if (!response.ok) {
+                error.textContent = response.error?.message || "invalid";
+                return;
+              }
+              element.relay_id = value;
+              error.textContent = "";
+              this.onDirty(true);
+              this.status(`Relay identity set to ${value}`);
+            };
+            input.addEventListener("change", apply);
+            input.addEventListener("keydown", (event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                apply();
+              }
+            });
           }
         });
       }

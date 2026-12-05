@@ -389,6 +389,24 @@ r 100 100 100 200 0 1000
     }
 
     #[test]
+    fn relay_text_records_are_reported_as_unsupported_not_dropped() {
+        let import = parse_falstad_text(include_str!(
+            "../../../tests/fixtures/13-relay-text-unsupported.txt"
+        ))
+        .unwrap();
+        assert_eq!(import.document.elements.len(), 0);
+        assert_eq!(import.unsupported.len(), 3);
+        assert_eq!(
+            import
+                .unsupported
+                .iter()
+                .map(|record| record.type_token.as_str())
+                .collect::<Vec<_>>(),
+            ["178", "425", "426"]
+        );
+    }
+
+    #[test]
     fn rejects_bad_options() {
         let err = parse_falstad_text("$ bogus 5.0E-6 10 63 10.0\nr 0 0 1 1 0 1000\n").unwrap_err();
         assert_eq!(err.code, "invalid_options_line");
