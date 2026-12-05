@@ -520,11 +520,14 @@ function renderScopeChannels() {
   }
 }
 
-function removeScopeChannel(id) {
+async function removeScopeChannel(id) {
   if (!scope.removeChannel(id)) return;
   if (id === "signal") {
     manualSignal = null;
-    void transport.send("unsubscribe", { stream_id: "scope-1" }, { silent: true });
+    await showResult(transport.send("unsubscribe", { stream_id: "scope-1" }, { silent: true }));
+  } else {
+    const result = await editor.subscribeSignals();
+    if (!result?.ok) await showResult(result);
   }
   renderScopeChannels();
   scope.draw();
@@ -626,6 +629,7 @@ function bindMenus() {
     "focus-preset": () => focusField("transistor-preset"),
     "demo": () => buildDividerDemo(),
     "demo-rl": () => buildRlDemo(),
+    "demo-induction": () => buildInductionTimingDemo(),
     "demo-rlc": () => buildRlcDemo(),
     "demo-bjt": () => buildBjtDemo(),
     "refresh-files": () => document.getElementById("btn-refresh-files").click(),
@@ -662,7 +666,7 @@ function bindMenus() {
 
 async function buildCircuitDemo(status, build) {
   await editor.newCircuit();
-  const signalElementId = build();
+  build();
   const syncResult = await editor.sync();
   if (!syncResult?.ok) {
     await showResult(syncResult);
@@ -673,7 +677,6 @@ async function buildCircuitDemo(status, build) {
     await showResult(stepResult);
     return;
   }
-  document.getElementById("signal-id").value = signalElementId;
   editor.status(status);
 }
 
@@ -687,7 +690,6 @@ async function buildDividerDemo() {
     documentModel.setParam(source, "voltage_v", 10);
     documentModel.setParam(upper, "resistance_ohm", 1000);
     documentModel.setParam(lower, "resistance_ohm", 1000);
-    return lower;
   });
 }
 
@@ -702,7 +704,22 @@ async function buildRlDemo() {
     documentModel.setParam(source, "voltage_v", 5);
     documentModel.setParam(resistor, "resistance_ohm", 10);
     documentModel.setParam(inductor, "inductance_h", 0.1);
-    return inductor;
+  });
+}
+
+async function buildInductionTimingDemo() {
+  await buildCircuitDemo("Induction Timing Demo ready — τ = L/R = 0.5 s; steady-state current is 5 A", () => {
+    documentModel.add("ground", 220, 300, 220, 300);
+    const source = documentModel.add("voltage_source", 220, 100, 220, 300);
+    const inductor = documentModel.add("inductor", 320, 100, 440, 100);
+    const resistor = documentModel.add("resistor", 520, 100, 640, 100);
+    documentModel.add("wire", 220, 100, 320, 100);
+    documentModel.add("wire", 440, 100, 520, 100);
+    documentModel.add("wire", 640, 100, 640, 300);
+    documentModel.add("wire", 640, 300, 220, 300);
+    documentModel.setParam(source, "voltage_v", 5);
+    documentModel.setParam(inductor, "inductance_h", 0.5);
+    documentModel.setParam(resistor, "resistance_ohm", 1);
   });
 }
 
@@ -718,7 +735,6 @@ async function buildRlcDemo() {
     documentModel.setParam(resistor, "resistance_ohm", 10);
     documentModel.setParam(inductor, "inductance_h", 0.1);
     documentModel.setParam(capacitor, "capacitance_f", 0.0001);
-    return inductor;
   });
 }
 
@@ -737,7 +753,6 @@ async function buildBjtDemo() {
     documentModel.setParam(collectorResistor, "resistance_ohm", 1000);
     documentModel.setParam(baseResistor, "resistance_ohm", 10000);
     documentModel.setParams(transistor, { beta: 200, is_a: 14.34e-15, pnp: 0 });
-    return transistor;
   });
 }
 
@@ -882,7 +897,7 @@ bind("btn-unsubscribe", async () => {
   renderScopeChannels();
   scope.draw();
 });
-function addScopeChannel(id) {
+async function addScopeChannel(id) {
   if (!id) {
     void showResult({ ok: false, error: { code: "bad_request", message: "Select an element first" } });
     return;
@@ -891,12 +906,20 @@ function addScopeChannel(id) {
   const current = quantity === "current";
   const power = quantity === "power";
   const prefix = current ? "i" : power ? "p" : "v";
-  scope.addChannel({
-    id: `${prefix}:${id}`,
+  const channelId = `${prefix}:${id}`;
+  const added = scope.addChannel({
+    id: channelId,
     unit: current ? "A" : power ? "W" : "V",
     label: `${quantity} ${id}`,
     source: "schematic",
   });
+  const result = await editor.subscribeSignals();
+  if (!result?.ok) {
+    if (added) scope.removeChannel(channelId);
+    renderScopeChannels();
+    scope.draw();
+    return;
+  }
   renderScopeChannels();
   scope.draw();
   editor.status(`Scope channel added: ${prefix}:${id}`);

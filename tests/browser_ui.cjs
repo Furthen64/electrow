@@ -376,11 +376,13 @@ async function main() {
     time: document.getElementById('stat-time').textContent,
     diagnostics: document.getElementById('diagnostics-list').textContent,
     measurements: document.getElementById('measurements-body').innerText,
-    nodes: document.getElementById('nodes-body').innerText
+    nodes: document.getElementById('nodes-body').innerText,
+    scopeChannels: window.__electrow.scope.signals.size
   })`);
   results.push(report("divider demo builds topology", divider.revision >= 5, `revision ${divider.revision}`));
   results.push(report("divider demo has a healthy solve", divider.diagnostics.includes("None"), divider.diagnostics));
   results.push(report("divider midpoint is 5 V", divider.measurements.includes("5.00000 V") && divider.nodes.includes("5.00000 V")));
+  results.push(report("divider demo does not add scope channels automatically", divider.scopeChannels === 0, `${divider.scopeChannels} channels`));
   const dividerPostHit = await evaluate(`(() => {
     const { editor, view } = window.__electrow;
     const wire = editor.document.elements.find((e) =>
@@ -513,6 +515,17 @@ async function main() {
         count: elements.length,
         kinds: elements.map((element) => element.kind),
         params: elements.map((element) => element.params),
+        scopeChannels: window.__electrow.scope.signals.size,
+        elements: elements.map((element) => ({
+          id: element.id,
+          kind: element.kind,
+          x: element.x,
+          y: element.y,
+          x2: element.x2,
+          y2: element.y2,
+          nodes: element.nodes,
+          params: element.params,
+        })),
         status: document.getElementById("editor-status").textContent,
         solver: snapshot?.status,
         closedLoop: snapshot?.closed_loop
@@ -524,8 +537,36 @@ async function main() {
     "RL demo builds a grounded source-resistor-inductor loop",
     rlDemo.count === 6 && rlDemo.kinds.includes("inductor") &&
       rlDemo.params.some((params) => params.inductance_h === 0.1) &&
-      rlDemo.status.includes("RL step") && rlDemo.closedLoop === true,
+      rlDemo.status.includes("RL step") && rlDemo.closedLoop === true &&
+      rlDemo.scopeChannels === 0,
     JSON.stringify(rlDemo)
+  ));
+  const inductionDemo = await loadCircuitDemo("demo-induction");
+  const inductionSource = inductionDemo.elements.find((element) => element.kind === "voltage_source");
+  const inductionInductor = inductionDemo.elements.find((element) => element.kind === "inductor");
+  const inductionResistor = inductionDemo.elements.find((element) => element.kind === "resistor");
+  const inductionGround = inductionDemo.elements.find((element) => element.kind === "ground");
+  const inductionWires = inductionDemo.elements.filter((element) => element.kind === "wire");
+  const inductionSeriesLoop = inductionWires.length === 4 &&
+    inductionSource.nodes[0] === inductionWires[0].nodes[0] &&
+    inductionWires[0].nodes[1] === inductionInductor.nodes[0] &&
+    inductionInductor.nodes[1] === inductionWires[1].nodes[0] &&
+    inductionWires[1].nodes[1] === inductionResistor.nodes[0] &&
+    inductionResistor.nodes[1] === inductionWires[2].nodes[0] &&
+    inductionWires[2].nodes[1] === inductionWires[3].nodes[0] &&
+    inductionWires[3].nodes[1] === inductionSource.nodes[1];
+  results.push(report(
+    "Induction Timing Demo builds the requested grounded 5 V series circuit",
+    inductionDemo.count === 8 &&
+      inductionSource.params.voltage_v === 5 &&
+      inductionInductor.params.inductance_h === 0.5 &&
+      inductionResistor.params.resistance_ohm === 1 &&
+      inductionGround.nodes[0] === inductionSource.nodes[1] &&
+      inductionSeriesLoop &&
+      inductionDemo.status.includes("0.5 s") &&
+      inductionDemo.scopeChannels === 0 &&
+      inductionDemo.closedLoop === true,
+    JSON.stringify(inductionDemo)
   ));
   const rlcDemo = await loadCircuitDemo("demo-rlc");
   results.push(report(
@@ -534,7 +575,8 @@ async function main() {
       rlcDemo.kinds.includes("capacitor") &&
       rlcDemo.params.some((params) => params.inductance_h === 0.1) &&
       rlcDemo.params.some((params) => params.capacitance_f === 0.0001) &&
-      rlcDemo.status.includes("RLC step") && rlcDemo.closedLoop === true,
+      rlcDemo.status.includes("RLC step") && rlcDemo.closedLoop === true &&
+      rlcDemo.scopeChannels === 0,
     JSON.stringify(rlcDemo)
   ));
   const bjtDemo = await loadCircuitDemo("demo-bjt");
@@ -543,13 +585,14 @@ async function main() {
     bjtDemo.count === 8 && bjtDemo.kinds.includes("bjt") &&
       bjtDemo.params.some((params) => params.resistance_ohm === 1000) &&
       bjtDemo.params.some((params) => params.resistance_ohm === 10000) &&
-      bjtDemo.status.includes("BJT switch") && bjtDemo.closedLoop === true,
+      bjtDemo.status.includes("BJT switch") && bjtDemo.closedLoop === true &&
+      bjtDemo.scopeChannels === 0,
     JSON.stringify(bjtDemo)
   ));
   await evaluate("document.querySelector('#menu-circuits [data-menu-action=demo]').click()");
   await wait(600);
 
-  const contextAddToScope = await evaluate(`(() => {
+  const contextAddToScope = await evaluate(`(async () => {
     const editor = window.__electrow.editor;
     const scope = window.__electrow.scope;
     const element = editor.document.elements.find((item) => item.kind === "resistor");
@@ -572,10 +615,12 @@ async function main() {
       .find((button) => button.textContent === "Add to scope");
     const offered = Boolean(addItem);
     addItem?.click();
+    await new Promise((resolve) => setTimeout(resolve, 150));
     return {
       ok: true,
       offered,
       channelRestored: scope.signals.has(channelId),
+      backendSubscription: document.getElementById("editor-status").textContent.includes("Scope channel added"),
       selected: editor.selected === element.id,
       status: document.getElementById("editor-status").textContent,
       menuClosed: menu.hidden
@@ -584,6 +629,7 @@ async function main() {
   results.push(report(
     "right-clicking a component offers Add to scope and adds its selected quantity",
     contextAddToScope.ok && contextAddToScope.offered && contextAddToScope.channelRestored &&
+    contextAddToScope.backendSubscription &&
       contextAddToScope.selected && contextAddToScope.status.includes("i:") && contextAddToScope.menuClosed,
     JSON.stringify(contextAddToScope)
   ));
@@ -1207,6 +1253,10 @@ async function main() {
     document.getElementById('signal-quantity').value = 'voltage';
     document.getElementById('btn-subscribe').click();
     await new Promise((resolve) => setTimeout(resolve, 200));
+    window.__electrow.editor.selected = 'r';
+    document.getElementById('signal-quantity').value = 'current';
+    document.getElementById('btn-scope-selected').click();
+    await new Promise((resolve) => setTimeout(resolve, 200));
     await window.__electrow.transport.send('step', { dt_s: 0.000005, steps: 1 });
     const snapR = await window.__electrow.transport.send('snapshot');
     const snap = snapR.result || {};
@@ -1265,6 +1315,12 @@ async function main() {
   const scopeControls = await evaluate(`(async () => {
     document.querySelector('#menu-circuits [data-menu-action=demo]').click();
     await new Promise((resolve) => setTimeout(resolve, 500));
+    const editor = window.__electrow.editor;
+    const resistor = editor.document.elements.find((element) => element.kind === "resistor");
+    document.getElementById("signal-quantity").value = "current";
+    await editor.onAddToScope(resistor.id);
+    document.getElementById("signal-quantity").value = "voltage";
+    await editor.onAddToScope(resistor.id);
     const s = window.__electrow.scope;
     const t = window.__electrow.transport;
     await t.send('run');
@@ -1745,6 +1801,9 @@ async function main() {
     d.setParam(pulse, 'pulse_width_s', 0.0001);
     d.setParam(resistor, 'resistance_ohm', 1000);
     await e.sync();
+    e.selected = resistor;
+    document.getElementById('signal-quantity').value = 'voltage';
+    await e.onAddToScope(resistor);
     await new Promise((resolve) => setTimeout(resolve, 150));
     const t = window.__electrow.transport;
     await t.send('step', { dt_s: 0.000005, steps: 10000 });
@@ -1802,6 +1861,9 @@ async function main() {
     d.setParam(sine, 'frequency_hz', 1000);
     d.setParam(resistor, 'resistance_ohm', 1000);
     await e.sync();
+    e.selected = resistor;
+    document.getElementById('signal-quantity').value = 'voltage';
+    await e.onAddToScope(resistor);
     await new Promise((resolve) => setTimeout(resolve, 150));
     const t = window.__electrow.transport;
     await t.send('step', { dt_s: 0.000005, steps: 3000 });

@@ -611,16 +611,37 @@ export class Editor {
 
   async subscribeSignals() {
     const signals = [];
+    const scopeSignals = [];
+    const signalIds = new Set();
+    const addSignal = (signal) => {
+      if (signals.length >= 60 || signalIds.has(signal.id)) return false;
+      signals.push(signal);
+      signalIds.add(signal.id);
+      return true;
+    };
+
+    for (const channel of this.scope.signals.values()) {
+      if (channel.source !== "schematic") continue;
+      const separator = channel.id.indexOf(":");
+      if (separator <= 0) continue;
+      const prefix = channel.id.slice(0, separator);
+      const element_id = channel.id.slice(separator + 1);
+      if (!this.document.find(element_id)) continue;
+      const quantity = prefix === "i" ? "current" : prefix === "p" ? "power" : "voltage";
+      const signal = { id: channel.id, element_id, quantity, unit: channel.unit };
+      if (addSignal(signal)) scopeSignals.push(signal);
+    }
+
     for (const element of this.document.elements) {
       if (signals.length >= 60) break;
-      signals.push({
+      addSignal({
         id: `i:${element.id}`,
         element_id: element.id,
         quantity: "current",
         unit: "A",
       });
       if (element.kind !== "ground" && signals.length < 60) {
-        signals.push({
+        addSignal({
           id: `v:${element.id}`,
           element_id: element.id,
           quantity: "voltage",
@@ -628,13 +649,19 @@ export class Editor {
         });
       }
     }
+    let result;
     if (!signals.length) {
-      await this.transport.send("unsubscribe", { stream_id: "schematic" }, { silent: true });
+      result = await this.transport.send("unsubscribe", { stream_id: "schematic" }, { silent: true });
     } else {
-      await this.transport.send("subscribe", { stream_id: "schematic", signals }, { silent: true });
+      result = await this.transport.send("subscribe", { stream_id: "schematic", signals }, { silent: true });
     }
-    this.scope.setSignals(signals);
+    if (!result?.ok) {
+      this.status(`Scope subscription update failed: ${result?.error?.message || "unknown error"}`);
+      return result;
+    }
+    this.scope.setSignals(scopeSignals);
     this.onScopeChange();
+    return result;
   }
 
   onSnapshot(snapshot) {
