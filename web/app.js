@@ -97,6 +97,18 @@ function setBadge(element, text, kind) {
   element.className = `badge badge-${kind}`;
 }
 
+let toastTimer = null;
+function showToast(message) {
+  const toast = document.getElementById("toast");
+  toast.textContent = message;
+  toast.hidden = false;
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    toast.hidden = true;
+    toastTimer = null;
+  }, 3000);
+}
+
 function renderRows(target, rows, emptyText) {
   target.replaceChildren();
   if (!rows.length) {
@@ -190,16 +202,20 @@ function updateSolverStatus(snapshot) {
   els.backendRevision.textContent = String(snapshot.revision ?? "—");
   const state = snapshot.status || "unknown";
   const diagnostics = snapshot.diagnostics || [];
-  const blocked = isOpenLoop(snapshot);
+  const hasCircuit = documentModel.elements.length > 0;
+  const blocked = hasCircuit && isOpenLoop(snapshot);
   const running = Boolean(snapshot.running) || state === "running";
   const primaryDiagnostic = diagnostics.find((item) => openLoopKinds.has(item.kind)) || diagnostics[0];
   setRunBlocked(blocked, blocked ? "Circuit is not connected — check the loop or press Reset" : "");
-  const circuitStatus = blocked ? "Check wiring" : running ? "Running" : state;
-  const circuitStatusKind =
-    blocked || state === "failed" ? "bad" : running || state === "ready" ? "good" : "muted";
+  const circuitStatus = !hasCircuit ? "No circuit" : blocked ? "Check wiring" : running ? "Running" : state;
+  let circuitStatusKind = "muted";
+  if (hasCircuit && (blocked || state === "failed")) circuitStatusKind = "bad";
+  else if (hasCircuit && (running || state === "ready")) circuitStatusKind = "good";
   setBadge(els.circuitSolverStatus, circuitStatus, circuitStatusKind);
   let circuitMessage;
-  if (blocked) {
+  if (!hasCircuit) {
+    circuitMessage = "Add components and wires, then run the solver.";
+  } else if (blocked) {
     circuitMessage = primaryDiagnostic
       ? diagnosticMessage(primaryDiagnostic)
       : "Connect the circuit into a closed loop before running.";
@@ -791,6 +807,10 @@ bind("btn-scope-csv", () => {
 });
 
 bind("btn-run", async () => {
+  if (!documentModel.elements.length) {
+    showToast("No circuit exist");
+    return;
+  }
   if (document.getElementById("btn-run").disabled) {
     await showResult({ ok: false, error: { code: "open_loop", message: "Circuit is not connected — nothing to run" } });
     return;
