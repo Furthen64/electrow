@@ -799,17 +799,9 @@ export class CircuitDocument {
     if (postIndex < 0 || postIndex >= element.nodes.length) return null;
     const nx = snap(x);
     const ny = snap(y);
-    const sharedNode = element.nodes[postIndex];
     return this.commit((elements) => {
       const target = elements.find((candidate) => candidate.id === id);
       movePostGeometry(target, postIndex, nx, ny);
-      for (const other of elements) {
-        if (other === target || other.kind !== "wire") continue;
-        for (let slot = 0; slot < other.nodes.length; slot += 1) {
-          if (other.nodes[slot] !== sharedNode) continue;
-          if (slot === 0) { other.x = nx; other.y = ny; } else { other.x2 = nx; other.y2 = ny; }
-        }
-      }
     });
   }
 

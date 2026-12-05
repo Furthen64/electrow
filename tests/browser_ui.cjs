@@ -381,6 +381,61 @@ async function main() {
   results.push(report("divider demo builds topology", divider.revision >= 5, `revision ${divider.revision}`));
   results.push(report("divider demo has a healthy solve", divider.diagnostics.includes("None"), divider.diagnostics));
   results.push(report("divider midpoint is 5 V", divider.measurements.includes("5.00000 V") && divider.nodes.includes("5.00000 V")));
+  const dividerPostHit = await evaluate(`(() => {
+    const { editor, view } = window.__electrow;
+    const wire = editor.document.elements.find((e) =>
+      e.kind === "wire" && e.x === 420 && e.y === 300 && e.x2 === 220 && e.y2 === 300);
+    const resistor = editor.document.elements.find((e) =>
+      e.kind === "resistor" && e.x === 420 && e.y === 100 && e.x2 === 420 && e.y2 === 300);
+    view.selection.clear();
+    view.selected = null;
+    const hit = view.findPostHit({ x: wire.x, y: wire.y });
+    view.selection.add(resistor.id);
+    const selectedHit = view.findPostHit({ x: wire.x, y: wire.y });
+    view.selection.clear();
+    view.selected = null;
+    const rect = document.getElementById("schematic").getBoundingClientRect();
+    return {
+      hit,
+      selectedHit,
+      wire: { id: wire.id, x: wire.x, y: wire.y, node: wire.nodes[0] },
+      resistor: { id: resistor.id, x: resistor.x2, y: resistor.y2, node: resistor.nodes[1] },
+      canvas: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+      camera: { ...view.camera, zoom: view.zoom },
+    };
+  })()`);
+  results.push(report("overlapping divider post hit targets topmost wire",
+    dividerPostHit.hit?.elementId === dividerPostHit.wire.id && dividerPostHit.hit?.postIndex === 0,
+    JSON.stringify(dividerPostHit.hit)));
+  results.push(report("selected overlapping component retains its post hit",
+    dividerPostHit.selectedHit?.elementId === dividerPostHit.resistor.id &&
+      dividerPostHit.selectedHit?.postIndex === 1,
+    JSON.stringify(dividerPostHit.selectedHit)));
+  const dividerScreenPoint = (x, y) => ({
+    x: dividerPostHit.canvas.left + dividerPostHit.canvas.width / 2 + (x - dividerPostHit.camera.x) * dividerPostHit.camera.zoom,
+    y: dividerPostHit.canvas.top + dividerPostHit.canvas.height / 2 + (y - dividerPostHit.camera.y) * dividerPostHit.camera.zoom,
+  });
+  const dividerStart = dividerScreenPoint(dividerPostHit.wire.x, dividerPostHit.wire.y);
+  const dividerDrop = dividerScreenPoint(dividerPostHit.wire.x + 40, dividerPostHit.wire.y + 40);
+  await send("Input.dispatchMouseEvent", { type: "mousePressed", x: dividerStart.x, y: dividerStart.y, button: "left", buttons: 1, pointerType: "mouse" });
+  await wait(50);
+  await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: dividerDrop.x, y: dividerDrop.y, buttons: 1, pointerType: "mouse" });
+  await wait(50);
+  await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: dividerDrop.x, y: dividerDrop.y, button: "left", buttons: 0, pointerType: "mouse" });
+  await wait(600);
+  const dividerDragged = await evaluate(`(() => ({
+    wire: window.__electrow.editor.document.find("${dividerPostHit.wire.id}"),
+    resistor: window.__electrow.editor.document.find("${dividerPostHit.resistor.id}"),
+  }))()`);
+  results.push(report("D5 endpoint drags away from lower resistor",
+    dividerDragged.wire.x === dividerPostHit.wire.x + 40 &&
+      dividerDragged.wire.y === dividerPostHit.wire.y + 40 &&
+      dividerDragged.resistor.x2 === dividerPostHit.resistor.x &&
+      dividerDragged.resistor.y2 === dividerPostHit.resistor.y &&
+      dividerDragged.wire.nodes[0] !== dividerDragged.resistor.nodes[1],
+    `${JSON.stringify(dividerDragged.wire.nodes)} vs ${JSON.stringify(dividerDragged.resistor.nodes)}`));
+  await evaluate("document.querySelector('#menu-circuits [data-menu-action=demo]').click()");
+  await wait(600);
   const circuitStatus = await evaluate(`({
     state: document.getElementById("circuit-solver-status").textContent,
     message: document.getElementById("circuit-solver-message").textContent,
@@ -1040,7 +1095,8 @@ async function main() {
   const findById = await evaluate(`window.__electrow.editor.findAndFocus('${rotSelId}').length`);
   results.push(report("find by id selects + focuses", findById === 1));
 
-  // post-drag via real pointer events: move resistor post1, wire endpoint follows
+  // post-drag via real pointer events: move resistor post1 without moving the
+  // connected wire, so geometry disconnects the terminal from that wire.
   const pre = (await exportElements()).find((e) => e.id === rotSelId);
   const wireSharing = (await exportElements()).find((e) => e.kind === "wire" && e.nodes.includes(pre.nodes[1]));
   const canvasRect = await evaluate(`(() => { const r = document.getElementById('schematic').getBoundingClientRect(); return {left: r.left, top: r.top, w: r.width, h: r.height}; })()`);
@@ -1066,9 +1122,13 @@ async function main() {
     `${JSON.stringify(pre.geometry)} -> ${JSON.stringify(postDragged.geometry)}`));
   const postFollowsDrag = JSON.stringify(postDragged.nodes) === JSON.stringify(pre.nodes) || !JSON.stringify(postDragged.nodes).includes(pre.nodes[1]);
   results.push(report("post-drag re-derives nodes to match geometry", postFollowsDrag, `${JSON.stringify(pre.nodes)} -> ${JSON.stringify(postDragged.nodes)}`));
-  const wireAfter = (await exportElements()).find((e) => e.kind === "wire" && e.nodes.includes(postDragged.nodes[1]));
-  const wireFollows = wireSharing ? (wireAfter && (wireAfter.geometry.x1 === postDragged.geometry.x2 && wireAfter.geometry.y1 === postDragged.geometry.y2 || wireAfter.geometry.x2 === postDragged.geometry.x2 && wireAfter.geometry.y2 === postDragged.geometry.y2)) : true;
-  results.push(report("wire endpoint re-renders at moved post", wireFollows, wireAfter ? JSON.stringify(wireAfter.geometry) : "no shared wire"));
+  const wireAfter = wireSharing ? (await exportElements()).find((e) => e.id === wireSharing.id) : null;
+  const wireStays = wireSharing ? wireAfter && JSON.stringify(wireAfter.geometry) === JSON.stringify(wireSharing.geometry) : true;
+  results.push(report("post drag moves only selected terminal", wireStays,
+    wireAfter ? `${JSON.stringify(wireSharing.geometry)} -> ${JSON.stringify(wireAfter.geometry)}` : "no shared wire"));
+  const wireDisconnected = wireSharing ? wireAfter && !wireAfter.nodes.includes(postDragged.nodes[1]) : true;
+  results.push(report("post drag disconnects stationary wire by geometry", wireDisconnected,
+    wireAfter ? `${JSON.stringify(postDragged.nodes)} vs ${JSON.stringify(wireAfter.nodes)}` : "no shared wire"));
 
   // rollback on stale sync: force stale revision, rotate, engine state wins
   const preStale = (await exportElements()).find((e) => e.id === rotSelId);

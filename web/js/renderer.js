@@ -221,16 +221,30 @@ export class SchematicView {
   findPostHit(world, radius = 8) {
     let best = null;
     if (!this.document) return null;
-    for (const element of this.document.elements) {
+    for (let elementIndex = 0; elementIndex < this.document.elements.length; elementIndex += 1) {
+      const element = this.document.elements[elementIndex];
+      const selected = this.selection.has(element.id);
       const posts = terminalPoints(element);
       posts.forEach((point, postIndex) => {
         const distance = Math.hypot(world.x - point.x, world.y - point.y);
-        if (distance <= radius && (!best || distance < best.distance)) {
-          best = { elementId: element.id, postIndex, x: point.x, y: point.y, distance };
+        const tiedWithBest = distance === best?.distance;
+        const winsTie = tiedWithBest && (
+          (selected && !best.selected) ||
+          (selected === best.selected && elementIndex > best.elementIndex)
+        );
+        if (distance <= radius && (!best || distance < best.distance || winsTie)) {
+          best = { elementId: element.id, postIndex, x: point.x, y: point.y, distance, selected, elementIndex };
         }
       });
     }
-    return best;
+    if (!best) return null;
+    return {
+      elementId: best.elementId,
+      postIndex: best.postIndex,
+      x: best.x,
+      y: best.y,
+      distance: best.distance,
+    };
   }
 
   // Abort an in-flight gesture without committing anything.

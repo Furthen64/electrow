@@ -103,17 +103,25 @@ check("resistor swap", rsToken && JSON.stringify(doc.find(r).nodes) === JSON.str
 doc.undo();
 
 // ---- movePost
-// resistor r at (100,100)-(200,100); move post 1
+// resistor r at (100,100)-(200,100); moving one post leaves connected elements
+// at their own geometry, so the node connection is broken.
 const rNodesBefore = JSON.stringify(doc.find(r).nodes);
 const mpToken = doc.movePost(r, 1, 240, 140);
 check("movePost token", !!mpToken);
 const rMoved = doc.find(r);
 check("movePost geometry", rMoved.x2 === 240 && rMoved.y2 === 140, `${rMoved.x2},${rMoved.y2}`);
-// wire sharing node nB at post0... wire w has node nB at slot0; its endpoint should follow
 const wMoved = doc.find(w);
-check("movePost wire endpoint follows", wMoved.x === 240 && wMoved.y === 140, `${wMoved.x},${wMoved.y}`);
+check("movePost leaves connected wire geometry alone", wMoved.x === 200 && wMoved.y === 100, `${wMoved.x},${wMoved.y}`);
 check("movePost assigns node from new position", rMoved.nodes[1] === nodeId(240, 140) && rMoved.nodes[1] !== JSON.parse(rNodesBefore)[1]);
-check("movePost keeps moved wire connected", rMoved.nodes[1] === wMoved.nodes[0]);
+check("movePost disconnects from stationary wire", rMoved.nodes[1] !== wMoved.nodes[0]);
+doc.undo();
+
+const wireNodesBefore = JSON.stringify(doc.find(w).nodes);
+doc.movePost(w, 0, 240, 140);
+const wireMoved = doc.find(w);
+check("movePost moves only selected wire endpoint", wireMoved.x === 240 && wireMoved.y === 140);
+check("movePost does not move connected resistor", doc.find(r).x2 === 200 && doc.find(r).y2 === 100);
+check("movePost wire endpoint detaches from resistor", wireMoved.nodes[0] !== doc.find(r).nodes[1] && wireMoved.nodes[0] !== JSON.parse(wireNodesBefore)[0]);
 doc.undo();
 
 // bjt derived post 2 (emitter) -> adjusts x2/y2
