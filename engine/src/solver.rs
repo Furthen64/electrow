@@ -794,6 +794,30 @@ fn clamp_compliance_vd(previous_vd: f64, vd: f64, max_voltage_v: f64) -> f64 {
     }
 }
 
+fn stamp_bjt_junction(
+    matrix: &mut Matrix,
+    terminals: [usize; 3],
+    junction_nodes: [usize; 2],
+    polarity: f64,
+    terminal_coefficients: [f64; 3],
+    voltage: f64,
+    current: f64,
+    conductance: f64,
+) {
+    let [base, junction] = junction_nodes;
+    for (terminal, coefficient) in terminals.into_iter().zip(terminal_coefficients) {
+        if let Some(row) = matrix.node_row(terminal) {
+            if let Some(column) = matrix.node_row(base) {
+                matrix.a[row][column] += coefficient * conductance;
+            }
+            if let Some(column) = matrix.node_row(junction) {
+                matrix.a[row][column] -= coefficient * conductance;
+            }
+            matrix.b[row] += coefficient * polarity * (conductance * voltage - current);
+        }
+    }
+}
+
 fn sweep_phase(
     time_s: f64,
     min_frequency_hz: f64,
@@ -2581,21 +2605,37 @@ impl Circuit {
                     let is = element.params.get("is_a").copied().unwrap_or(1e-12);
                     let emission = element.params.get("emission").copied().unwrap_or(1.0);
                     let thermal = emission * 0.025865;
-                    let exponent = (previous.v / thermal).clamp(-100.0, 50.0);
-                    let exp = exponent.exp();
-                    let current = is * (exp - 1.0);
-                    let g = is * exp / thermal;
-                    let ieq = current - g * previous.v;
+                    let alpha = beta / (beta + 1.0);
+                    let exp_be = (previous.v / thermal).clamp(-100.0, 50.0).exp();
+                    let exp_bc = (previous.v2 / thermal).clamp(-100.0, 50.0).exp();
+                    let current_be = is * (exp_be - 1.0);
+                    let current_bc = is * (exp_bc - 1.0);
+                    let conductance_be = is * exp_be / thermal;
+                    let conductance_bc = is * exp_bc / thermal;
                     let collector = idxs[1];
                     let emitter = idxs[2];
-                    matrix.stamp_conductance(a, emitter, g);
-                    if pnp == 1.0 {
-                        matrix.stamp_current(emitter, a, ieq);
-                        matrix.stamp_current(emitter, collector, beta * current);
-                    } else {
-                        matrix.stamp_current(a, emitter, ieq);
-                        matrix.stamp_current(collector, emitter, beta * current);
-                    }
+                    let polarity = if pnp == 0.0 { 1.0 } else { -1.0 };
+                    let terminals = [a, collector, emitter];
+                    stamp_bjt_junction(
+                        matrix,
+                        terminals,
+                        [a, emitter],
+                        polarity,
+                        [1.0 - alpha, alpha, -1.0],
+                        previous.v,
+                        current_be,
+                        conductance_be,
+                    );
+                    stamp_bjt_junction(
+                        matrix,
+                        terminals,
+                        [a, collector],
+                        polarity,
+                        [1.0 - alpha, -1.0, alpha],
+                        previous.v2,
+                        current_bc,
+                        conductance_bc,
+                    );
                     meta.insert(element.id.clone(), ElementMeta::None);
                 }
                 "mosfet" | "mosfet_body" => {
@@ -2821,13 +2861,20 @@ impl Circuit {
                             .get(self.node_index.get(&element.nodes[2]).copied().unwrap_or(0))
                             .copied()
                             .unwrap_or(0.0);
+                        let collector = voltages
+                            .get(self.node_index.get(&element.nodes[1]).copied().unwrap_or(0))
+                            .copied()
+                            .unwrap_or(0.0);
                         let pn = if pnp == 0.0 { 1.0 } else { -1.0 };
-                        let vj = pn * (base - emitter);
                         let thermal = emission * 0.025865;
-                        let exponent = (vj / thermal).clamp(-100.0, 50.0);
-                        let current = is * (exponent.exp() - 1.0);
-                        entry.i = beta * current;
-                        entry.v = vj;
+                        let vbe = pn * (base - emitter);
+                        let vbc = pn * (base - collector);
+                        let current_be = is * ((vbe / thermal).clamp(-100.0, 50.0).exp() - 1.0);
+                        let current_bc = is * ((vbc / thermal).clamp(-100.0, 50.0).exp() - 1.0);
+                        let alpha = beta / (beta + 1.0);
+                        entry.i = alpha * current_be - current_bc;
+                        entry.v = vbe;
+                        entry.v2 = vbc;
                     }
                     "mosfet" | "mosfet_body" => {
                         let pnp = element.params.get("pnp").copied().unwrap_or(0.0);
@@ -3024,19 +3071,30 @@ impl Circuit {
                     .get(self.node_index.get(&element.nodes[0]).copied().unwrap_or(0))
                     .copied()
                     .unwrap_or(0.0);
+                let collector = voltages
+                    .get(self.node_index.get(&element.nodes[1]).copied().unwrap_or(0))
+                    .copied()
+                    .unwrap_or(0.0);
                 let emitter = voltages
                     .get(self.node_index.get(&element.nodes[2]).copied().unwrap_or(0))
                     .copied()
                     .unwrap_or(0.0);
-                let new_vj = pn * (base - emitter);
+                let new_vbe = pn * (base - emitter);
+                let new_vbc = pn * (base - collector);
                 let previous = working.elements.entry(id.clone()).or_default();
-                change = (new_vj - previous.v).abs();
+                change = (new_vbe - previous.v)
+                    .abs()
+                    .max((new_vbc - previous.v2).abs());
                 let limit = self.settings.max_diode_step_v;
-                previous.v = if change > limit {
-                    previous.v + (new_vj - previous.v).signum() * limit
-                } else {
-                    new_vj
+                let clamp = |new: f64, old: f64| {
+                    if (new - old).abs() > limit {
+                        old + (new - old).signum() * limit
+                    } else {
+                        new
+                    }
                 };
+                previous.v = clamp(new_vbe, previous.v);
+                previous.v2 = clamp(new_vbc, previous.v2);
             }
             "mosfet" | "mosfet_body" => {
                 let beta = element.params.get("beta").copied().unwrap_or(0.02);
@@ -3367,6 +3425,41 @@ mod tests {
         param(&mut circuit, "v1", VOLT, 10.0);
         param(&mut circuit, "r1", OHM, 1000.0);
         param(&mut circuit, "c1", CAP, 1e-6);
+        circuit
+    }
+
+    fn common_emitter_bjt(pnp: bool, base_resistance: f64, collector_resistance: f64) -> Circuit {
+        let mut circuit = Circuit::new();
+        let operations = if pnp {
+            vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("ve", "voltage_source", &["e", "gnd"]),
+                op_add("rb", "resistor", &["gnd", "b"]),
+                op_add("rc", "resistor", &["gnd", "c"]),
+                op_add("q1", "bjt", &["b", "c", "e"]),
+            ]
+        } else {
+            vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("vb", "voltage_source", &["vbase", "gnd"]),
+                op_add("vc", "voltage_source", &["vcollector", "gnd"]),
+                op_add("rb", "resistor", &["vbase", "b"]),
+                op_add("rc", "resistor", &["vcollector", "c"]),
+                op_add("q1", "bjt", &["b", "c", "gnd"]),
+            ]
+        };
+        circuit.apply_operations(operations).unwrap();
+        if pnp {
+            param(&mut circuit, "ve", VOLT, 10.0);
+        } else {
+            param(&mut circuit, "vb", VOLT, 10.0);
+            param(&mut circuit, "vc", VOLT, 10.0);
+        }
+        param(&mut circuit, "rb", OHM, base_resistance);
+        param(&mut circuit, "rc", OHM, collector_resistance);
+        param(&mut circuit, "q1", "beta", 100.0);
+        param(&mut circuit, "q1", IS, 1e-12);
+        param(&mut circuit, "q1", "pnp", if pnp { 1.0 } else { 0.0 });
         circuit
     }
 
@@ -5044,9 +5137,69 @@ mod tests {
         assert!(base_voltage > 0.4 && base_voltage < 0.8);
         let ic = circuit.measurement("q1", "current").unwrap();
         assert!(ic > 0.0);
-        let ib_recomputed = 1e-12 * ((base_voltage / 0.025865).exp() - 1.0);
-        assert!((ic - 100.0 * ib_recomputed).abs() < 1e-4);
+        let base_current = (10.0 - base_voltage) / 1_000_000.0;
+        let gain = ic / base_current;
+        assert!(gain > 90.0 && gain < 110.0, "active gain {gain}");
         assert!(collector_voltage > 0.0 && collector_voltage < 10.0);
+    }
+
+    #[test]
+    fn bjt_cutoff_has_only_reverse_junction_leakage() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("vcc", "voltage_source", &["vcc", "gnd"]),
+                op_add("rc", "resistor", &["vcc", "c"]),
+                op_add("rb", "resistor", &["b", "gnd"]),
+                op_add("q1", "bjt", &["b", "c", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "vcc", VOLT, 5.0);
+        param(&mut circuit, "rc", OHM, 10_000.0);
+        param(&mut circuit, "rb", OHM, 1_000.0);
+        param(&mut circuit, "q1", IS, 1e-12);
+        let outcome = circuit.step(5e-6, 100);
+        assert!(!outcome.failed, "{:?}", outcome.diagnostics);
+        let leakage = circuit.measurement("q1", "current").unwrap();
+        assert!(leakage > 0.0 && leakage < 1e-10, "cutoff current {leakage}");
+        assert!(voltage(&circuit, "c") > 4.999);
+    }
+
+    #[test]
+    fn bjt_saturation_clamps_collector_to_base_emitter_region() {
+        let mut circuit = common_emitter_bjt(false, 10_000.0, 1_000.0);
+        let outcome = circuit.step(5e-6, 100);
+        assert!(
+            !outcome.failed,
+            "bjt saturation failed: {:?}",
+            outcome.diagnostics
+        );
+        let base = voltage(&circuit, "b");
+        let collector = voltage(&circuit, "c");
+        let collector_current = circuit.measurement("q1", "current").unwrap();
+        let load_current = (10.0 - collector) / 1_000.0;
+        assert!(collector < base, "collector {collector}, base {base}");
+        assert!(collector_current > 0.008 && collector_current <= load_current + 1e-6);
+        assert!((collector_current - load_current).abs() < 1e-5);
+    }
+
+    #[test]
+    fn bjt_pnp_is_the_polarity_mirror_of_npn() {
+        let mut npn = common_emitter_bjt(false, 1_000_000.0, 1_000.0);
+        let mut pnp = common_emitter_bjt(true, 1_000_000.0, 1_000.0);
+        let npn_outcome = npn.step(5e-6, 100);
+        let pnp_outcome = pnp.step(5e-6, 100);
+        assert!(!npn_outcome.failed, "NPN: {:?}", npn_outcome.diagnostics);
+        assert!(!pnp_outcome.failed, "PNP: {:?}", pnp_outcome.diagnostics);
+        for (npn_node, pnp_node) in [("b", "b"), ("c", "c")] {
+            let npn_voltage = voltage(&npn, npn_node);
+            let pnp_voltage = voltage(&pnp, pnp_node);
+            assert!((npn_voltage - (10.0 - pnp_voltage)).abs() < 1e-6);
+        }
+        let npn_current = npn.measurement("q1", "current").unwrap();
+        let pnp_current = pnp.measurement("q1", "current").unwrap();
+        assert!((npn_current - pnp_current).abs() < 1e-9);
     }
 
     #[test]

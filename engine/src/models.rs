@@ -184,8 +184,8 @@ static BJT_PARAMS: &[ParamSpec] = &[
         default: 1e-12,
         positive: true,
         binary: false,
-        description: "Base-emitter saturation current (A)",
-        label: "Saturation current",
+        description: "Shared base-emitter/base-collector junction saturation current (A)",
+        label: "Junction saturation current",
         unit: "A",
     },
     ParamSpec {
@@ -1557,7 +1557,7 @@ pub static MODELS: &[ModelSpec] = &[
         label: "BJT",
         terminals: &["base", "collector", "emitter"],
         nonlinear: true,
-        description: "Simplified BJT: Shockley BE + beta-controlled collector current",
+        description: "Simplified two-junction Ebers-Moll BJT with beta-derived forward/reverse gain",
         params: BJT_PARAMS,
     },
     ModelSpec {

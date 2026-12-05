@@ -21,7 +21,7 @@ Conventions: positive current flows from terminal 0 to terminal 1 (or across the
 | `led` | anode, cathode | Shockley model with a current-driven display in the schematic |
 | `zener` | anode, cathode | Diode with reverse breakdown approximated by a translated exponential |
 | `switch` | a, b | Ideal switch: closed = small resistance, open = no connection |
-| `bjt` | base, collector, emitter | Simplified BJT, Shockley BE + beta-controlled collector current |
+| `bjt` | base, collector, emitter | Simplified two-junction Ebers–Moll BJT |
 | `mosfet` | gate, source, drain | Simplified square-law MOSFET; optional body diodes tied to source (NMOS) or drain (PMOS) |
 | `mosfet_body` | gate, source, drain, body | Simplified MOSFET with an explicit bulk terminal and body diodes |
 | `vactrol` | led_anode, led_cathode, cell_a, cell_b | Resistive optocoupler: LED drives an isolated first-order conductance cell |
@@ -44,9 +44,9 @@ Conventions: positive current flows from terminal 0 to terminal 1 (or across the
 | `zener` | `breakdown_v` | 5.6 | positive |
 | `switch` | `closed` | 1.0 | binary (0 or 1) |
 | `switch` | `resistance_ohm` | 1e-3 | positive (used when closed) |
-| `bjt` | `beta` | 100.0 | positive |
-| `bjt` | `is_a` | 1e-12 | positive |
-| `bjt` | `emission` | 1.0 | positive |
+| `bjt` | `beta` | 100.0 | positive (used to derive forward and reverse transport factors) |
+| `bjt` | `is_a` | 1e-12 | positive (shared base-emitter/base-collector junction scale) |
+| `bjt` | `emission` | 1.0 | positive (shared junction emission coefficient) |
 | `bjt` | `pnp` | 0.0 | binary (0 = NPN, 1 = PNP) |
 | `mosfet` | `pnp` | 0.0 | binary (0 = NMOS, 1 = PMOS) |
 | `mosfet` | `vt` | 1.5 | finite |
@@ -67,12 +67,20 @@ Unsupported kinds are rejected at `add` time with `invalid_value` / `kind`. Unsu
 ### `switch`
 Closed: stamps `G = 1 / resistance_ohm` (default 1e-3 ohm). Open: no stamp (no connection). Current measurement: `(Va - Vb) / R` when closed, else 0. Toggling via `set_parameter("closed", 0.0 | 1.0)`; only binary values are accepted.
 
-### `bjt` (simplified)
-NPN/PNP via `pnp`. Physical forward-bias junction voltage: `vj = pn * (Vb - Ve)` with `pn = +1` (NPN) or `-1` (PNP). Shockley base-emitter: `Ib = is_a * (exp(vj / Vt) - 1)`, `Vt = emission * 0.025865`, exponent clamped to [-100, 50]. Collector current: `Ic = beta * Ib` (active region only, no saturation or Early effect).
+### `bjt` (simplified two-junction Ebers–Moll)
+`pnp` sets polarity `pn = +1` for NPN and `-1` for PNP. The two forward-oriented junction voltages are `vbe = pn * (Vb - Ve)` and `vbc = pn * (Vb - Vc)`. Both use `I(v) = is_a * (exp(clamp(v / Vt, -100, 50)) - 1)`, with `Vt = emission * 0.025865`; their differential conductances are the corresponding limited exponential derivative. `Ibe` and `Ibc` denote those transformed-polarity junction currents. The shared `is_a` is a backward-compatible approximation for both junction saturation currents.
 
-Stamping: BE companion conductance `g = is * exp(vj/Vt) / Vt` between base and emitter; a current source for `Ib` (base→emitter for NPN, emitter→base for PNP) and a current source for `Ic` (collector→emitter for NPN, emitter→collector for PNP). `current` measurement: `Ic`. `voltage` measurement: `Vc - Ve`.
+The transport factors are both `alpha = beta / (beta + 1)`. Terminal currents, positive when leaving the respective physical terminal, are:
 
-Limits: no saturation model (Ic grows with Ib even when Vc < Ve), no collector resistance, beta is DC only. Not PSpice-equivalent.
+```
+Ib = pn * (1 - alpha) * (Ibe + Ibc)
+Ic = pn * (alpha * Ibe - Ibc)
+Ie = pn * (-Ibe + alpha * Ibc)
+```
+
+These currents sum to zero. With both junctions reverse-biased the collector-base junction contributes finite reverse leakage (cutoff); with forward BE bias and reverse BC bias the collector current is approximately `beta * Ib` (forward-active); with both junctions forward-biased the BC current counteracts collector current, naturally clamping it in saturation. Each junction is linearized and stamped into the shared Newton solve. The per-step junction-voltage limiter and finite exponent clamp bound updates. `current` reports polarity-normalized `alpha * Ibe - Ibc`, so equivalent NPN/PNP operation has the same positive reading. `voltage` remains `Vc - Ve`.
+
+Limitations: no Early effect, junction capacitance, avalanche, noise, series resistance or temperature model; forward and reverse gains are assumed equal, and both junctions share the same `is_a` and `emission`. This is not a vendor or SPICE model.
 
 ### `mosfet` and `mosfet_body` (simplified)
 Falstad-style square-law model. Terminal order is gate, source, drain, followed by body for `mosfet_body`. For the three-terminal kind, body is tied internally to source for NMOS and drain for PMOS. Body diodes are disabled by default on `mosfet` to preserve existing documents; `mosfet_body` defaults to enabled. `body_diode` can explicitly enable or disable them on either kind.
@@ -101,7 +109,11 @@ Regression tests live in `engine/src/solver.rs` and `engine/src/models.rs`.
 
 - `switch_conducts_only_when_closed`: open switch blocks current (0 V across resistor); closed switch conducts with `R = 1e-3`.
 - `switch_toggle_rejects_invalid_binary_value`: `closed = 0.5` rejected.
-- `bjt_converges_and_scales_with_beta`: NPN driven from 1 MΩ base resistor; `Vb` in [0.4, 0.8] V and `Ic ≈ beta * Ib` consistent with the Shockley equation.
+- `bjt_cutoff_has_only_reverse_junction_leakage`: grounded base/emitter and reverse-biased collector-base junction produce only pA-scale leakage.
+- `bjt_converges_and_scales_with_beta`: NPN in forward-active operation; measured collector/base current gain is approximately the configured beta.
+- `bjt_saturation_clamps_collector_to_base_emitter_region`: overdriven NPN collector is clamped below the base, and collector current agrees with the collector load.
+- `bjt_pnp_is_the_polarity_mirror_of_npn`: mirrored NPN/PNP bias points and polarity-normalized collector currents agree.
+- `bjt_switching_fixture`: legacy active-region fixture (`tests/fixtures/06-bjt-switching.json`) remains valid.
 - `mosfet_linear_region_matches_analytic_ids`: NMOS in linear region (VGS = 5 V, VDS = 3 V, vt = 1.5, beta = 0.02); `ids` matches the analytic `beta * ((vgs - vt) * vds - vds^2 / 2)` within 5 mA.
 - `mosfet_body_diode_clamps_nmos_and_pmos_loads`: both polarities forward-bias the correctly oriented body diode.
 - `mosfet_body_terminal_controls_diode_mapping`: an explicit grounded body prevents the implicit source-tied NMOS diode path.
@@ -115,5 +127,5 @@ Regression tests live in `engine/src/solver.rs` and `engine/src/models.rs`.
 
 - Controlled sources (VCCS/CCCS), op-amps, digital gates: not in this slice; deferred pending demand.
 - MOSFET body effect, `rds`, avalanche, trapping and gate capacitances are not implemented.
-- BJT saturation and early effects: not implemented.
+- BJT Early effect and junction capacitance: not implemented.
 - Saturation-limited transconductance / gate capacitances: not implemented.
