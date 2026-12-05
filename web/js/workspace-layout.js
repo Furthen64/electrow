@@ -16,7 +16,8 @@ if (
 
 schematicRow.after(scopePanel);
 workspaceSidebar.append(propertiesPanel);
-topbarMenus.append(...[...menubar.querySelectorAll(".menu")].slice(0, 2));
+topbarMenus.append(...menubar.querySelectorAll(".menu"));
+menubar.hidden = true;
 
 document.addEventListener("click", (event) => {
   const menuItem = event.target.closest("[data-menu-action]");

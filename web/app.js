@@ -27,7 +27,7 @@ const editor = new Editor({
   },
   onDirty: (dirty = true) => setDirty(dirty),
   onSave: () => saveFile(),
-  onOpen: () => loadFile(),
+  onOpen: () => openCircuitFilePicker(),
   onNew: () => newCircuit(),
   onScopeChange: () => renderScopeChannels(),
   onCircuitReset: () => {
@@ -518,7 +518,7 @@ function bindMenus() {
 
   const actions = {
     "new": () => newCircuit(),
-    "open": () => loadFile(),
+    "open": () => openCircuitFilePicker(),
     "save": () => saveFile(),
     "focus-import": () => focusField("dump-input"),
     "export": () => document.getElementById("btn-export").click(),
@@ -1168,9 +1168,21 @@ bind("btn-print", async () => {
   await showResult({ ok: true, result: { type: "print", data_length: data.length } });
 });
 
-bind("btn-open-file", async () => {
+function openCircuitFilePicker() {
   document.getElementById("file-picker").click();
-});
+}
+
+function revealImportPanel() {
+  const expertPanels = document.getElementById("expert-panels");
+  if (expertPanels.hidden) {
+    expertPanels.hidden = false;
+    document.querySelector('[data-menu-action="toggle-expert-panels"]')
+      .setAttribute("aria-checked", "true");
+  }
+  document.getElementById("import-panel").scrollIntoView({ block: "start" });
+}
+
+bind("btn-open-file", openCircuitFilePicker);
 
 document.getElementById("file-picker")?.addEventListener("change", async (event) => {
   const file = event.target.files?.[0];
@@ -1180,7 +1192,11 @@ document.getElementById("file-picker")?.addEventListener("change", async (event)
   const dumpInput = document.getElementById("dump-input");
   dumpInput.value = text;
   document.getElementById("dump-format").value = "auto";
+  revealImportPanel();
   await runImportPreview();
+  if (!document.getElementById("import-report").hidden) {
+    document.getElementById("import-report").scrollIntoView({ block: "nearest" });
+  }
 });
 
 (function bindDragDrop() {

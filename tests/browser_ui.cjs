@@ -247,13 +247,20 @@ async function main() {
       panel.querySelector("[data-body]").hidden;
   })()`);
   results.push(report("Properties stays compact until a component is selected", idleProperties));
-  const menuLabels = await evaluate(`[...document.querySelectorAll('#topbar-menus .menu-trigger, #menubar .menu-trigger')].map(button => button.textContent.trim())`);
   const expectedMenus = ["File", "Edit", "View", "Components", "Sources", "Circuits", "Simulation", "Help"];
-  const topbarMenuLabels = await evaluate(`[...document.querySelectorAll('#topbar-menus .menu-trigger')].map(button => button.textContent.trim())`);
+  const topbarMenuLayout = await evaluate(`({
+    labels: [...document.querySelectorAll('#topbar-menus .menu-trigger')].map(button => button.textContent.trim()),
+    secondaryRowHidden: document.getElementById("menubar").hidden,
+    oneRow: new Set([...document.querySelectorAll('#topbar-menus .menu-trigger')]
+      .map(button => Math.round(button.getBoundingClientRect().top))).size === 1,
+    viewportWidth: document.documentElement.clientWidth
+  })`);
   results.push(report(
-    "File and Edit menus replace the brand in the top bar",
-    topbarMenuLabels.join("|") === "File|Edit" && expectedMenus.every((label) => menuLabels.includes(label)),
-    `${menuLabels.join(" | ")}; top bar: ${topbarMenuLabels.join(" | ")}`
+    "all application menus share one top-bar row",
+    topbarMenuLayout.labels.join("|") === expectedMenus.join("|") &&
+      topbarMenuLayout.secondaryRowHidden &&
+      (topbarMenuLayout.viewportWidth <= 900 || topbarMenuLayout.oneRow),
+    JSON.stringify(topbarMenuLayout)
   ));
   const topbarMenuBehavior = await evaluate(`(() => {
     const fileTrigger = document.querySelector('#topbar-menus [aria-controls="menu-file"]');
@@ -267,6 +274,27 @@ async function main() {
     return fileOpened && editOpened && document.getElementById("menu-edit").hidden;
   })()`);
   results.push(report("top-bar File and Edit menus open and close correctly", topbarMenuBehavior));
+  const openCircuitAction = await evaluate(`(() => {
+    const picker = document.getElementById("file-picker");
+    const originalClick = picker.click;
+    let clicks = 0;
+    picker.click = () => { clicks += 1; };
+    document.querySelector('#menu-file [data-menu-action="open"]').click();
+    const menuOpensPicker = clicks === 1;
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "o", ctrlKey: true }));
+    const shortcutOpensPicker = clicks === 2;
+    picker.click = originalClick;
+    return {
+      menuOpensPicker,
+      shortcutOpensPicker,
+      acceptsText: picker.accept.includes(".txt"),
+      acceptsJson: picker.accept.includes(".json")
+    };
+  })()`);
+  results.push(report("File > Open and Ctrl+O request the browser file picker",
+    openCircuitAction.menuOpensPicker && openCircuitAction.shortcutOpensPicker &&
+      openCircuitAction.acceptsText && openCircuitAction.acceptsJson,
+    JSON.stringify(openCircuitAction)));
   const adminPage = await evaluate(`fetch('/admin').then(response => response.ok)`);
   const adminEntries = await evaluate(`fetch('/api/logs').then(response => response.json()).then(data => data.entries.length)`);
   results.push(report("admin page and log endpoint respond", adminPage && adminEntries > 0, `${adminEntries} log entries`));
@@ -530,10 +558,11 @@ async function main() {
   await wait(500);
   const cleared = await exportCount();
   results.push(report("ctrl+n clears the editor", cleared === 0, `${cleared} elements`));
-  await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', {key: 'o', ctrlKey: true, bubbles: true}))`);
+  await evaluate(`document.getElementById('file-name').value = '${name}'`);
+  await click("btn-load-file");
   await wait(500);
   const restored = await exportCount();
-  results.push(report("ctrl+o restores elements", restored === redone, `${restored} elements`));
+  results.push(report("saved backend circuit loads from its file name", restored === redone, `${restored} elements`));
 
   await evaluate(`document.getElementById('build-kind').value = 'bjt'`);
   await evaluate(`document.getElementById('build-id').value = 'q1'`);
@@ -573,7 +602,7 @@ async function main() {
 
   const beforeMenu = await exportCount();
   await evaluate(`(() => {
-    const trigger = [...document.querySelectorAll('#menubar .menu-trigger')].find(button => button.textContent.trim() === 'Components');
+    const trigger = [...document.querySelectorAll('#topbar-menus .menu-trigger')].find(button => button.textContent.trim() === 'Components');
     trigger.click();
     const item = [...document.querySelectorAll('#menu-components [data-menu-action]')].find(button => button.dataset.menuAction === 'place:resistor');
     item.click();
@@ -640,7 +669,8 @@ async function main() {
   await wait(500);
   await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', {key: 'n', ctrlKey: true, bubbles: true}))`);
   await wait(400);
-  await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', {key: 'o', ctrlKey: true, bubbles: true}))`);
+  await evaluate(`document.getElementById('file-name').value = '${propsName}'`);
+  await click("btn-load-file");
   await wait(600);
   const reloaded = (await exportElements()).find((e) => e.kind === "bjt");
   results.push(report("valid edit survives save/reload", reloaded?.params?.emission === 2.5,
@@ -1472,6 +1502,21 @@ async function main() {
       !document.getElementById('tool-select').classList.contains('active');
   })()`);
   results.push(report("W activates the Wire tool", wireHotkey));
+  const groundHotkey = await evaluate(`(() => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "g", bubbles: true }));
+    const placementStarted = window.__electrow.view.placement?.kind === "ground";
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    const placementCancelled = !window.__electrow.view.placement;
+    const input = document.createElement("input");
+    document.body.append(input);
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "g", bubbles: true }));
+    const ignoredWhileTyping = !window.__electrow.view.placement;
+    input.remove();
+    return { placementStarted, placementCancelled, ignoredWhileTyping };
+  })()`);
+  results.push(report("G starts ground placement without intercepting text entry",
+    groundHotkey.placementStarted && groundHotkey.placementCancelled && groundHotkey.ignoredWhileTyping,
+    JSON.stringify(groundHotkey)));
 
   const openLoop = await evaluate(`(async () => {
     const e = window.__electrow.editor;
