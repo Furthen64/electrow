@@ -158,7 +158,7 @@ impl Element {
         }
         for param in spec.params {
             let value = self.params.get(param.key).copied().unwrap_or(param.default);
-            if models::check_param_value(param, value).is_some() {
+            if models::check_model_param_value(&self.kind, param, value).is_some() {
                 return Err(Diagnostic::InvalidValue {
                     element_id: self.id.clone(),
                     parameter: param.key.to_string(),
@@ -818,6 +818,58 @@ fn stamp_bjt_junction(
     }
 }
 
+fn jfet_calc(
+    terminal_voltages: [f64; 3],
+    idss: f64,
+    pinch_off: f64,
+    p_channel: f64,
+) -> (usize, usize, f64, f64, f64, f64) {
+    let bounded = terminal_voltages.map(|voltage| voltage.clamp(-1e6, 1e6));
+    let polarity = if p_channel == 0.0 { 1.0 } else { -1.0 };
+    let source = if polarity * bounded[1] <= polarity * bounded[2] {
+        1
+    } else {
+        2
+    };
+    let drain = if source == 1 { 2 } else { 1 };
+    let vgs_raw = polarity * (bounded[0] - bounded[source]);
+    let vds = (polarity * (bounded[drain] - bounded[source])).clamp(0.0, 1e6);
+    let vgs = vgs_raw.clamp(-pinch_off, 0.0);
+    let overdrive = (1.0 + vgs / pinch_off).clamp(0.0, 1.0);
+    let cutoff = vgs_raw <= -pinch_off;
+    let (channel_current, gm, gds) = if cutoff {
+        (1e-8 * vds, 0.0, 1e-8)
+    } else {
+        let saturation_vds = (pinch_off + vgs).max(0.0);
+        if vds >= saturation_vds {
+            (
+                idss * overdrive * overdrive + 1e-8 * (vds - saturation_vds),
+                (2.0 * idss * overdrive / pinch_off).min(1e12),
+                1e-8,
+            )
+        } else {
+            let normalized_vds = vds / pinch_off;
+            (
+                idss * (2.0 * overdrive * normalized_vds - normalized_vds * normalized_vds),
+                (2.0 * idss * normalized_vds / pinch_off).min(1e12),
+                (2.0 * idss / pinch_off * (overdrive - normalized_vds)).max(1e-8),
+            )
+        }
+    };
+    let signed_current = polarity * channel_current;
+    let physical_vgs = bounded[0] - bounded[source];
+    let physical_vds = bounded[drain] - bounded[source];
+    let equivalent_source = signed_current - gm * physical_vgs - gds * physical_vds;
+    (
+        source,
+        drain,
+        channel_current,
+        gm,
+        gds,
+        equivalent_source.clamp(-1e12, 1e12),
+    )
+}
+
 fn sweep_phase(
     time_s: f64,
     min_frequency_hz: f64,
@@ -1272,7 +1324,7 @@ impl Circuit {
         let voltage = a - b;
         if quantity == "voltage" {
             return match element.kind.as_str() {
-                "bjt" => {
+                "bjt" | "darlington" => {
                     let collector = self
                         .state
                         .node_voltages
@@ -1287,7 +1339,7 @@ impl Circuit {
                         .unwrap_or(0.0);
                     Some(collector - emitter)
                 }
-                "mosfet" | "mosfet_body" => {
+                "mosfet" | "mosfet_body" | "jfet" => {
                     let source = self
                         .state
                         .node_voltages
@@ -2598,20 +2650,27 @@ impl Circuit {
                     matrix.stamp_conductance(idxs[0], target, 1.0 / resistance);
                     meta.insert(element.id.clone(), ElementMeta::None);
                 }
-                "bjt" => {
+                "bjt" | "darlington" => {
                     let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
                     let beta = element.params.get("beta").copied().unwrap_or(100.0);
                     let pnp = element.params.get("pnp").copied().unwrap_or(0.0);
                     let is = element.params.get("is_a").copied().unwrap_or(1e-12);
                     let emission = element.params.get("emission").copied().unwrap_or(1.0);
-                    let thermal = emission * 0.025865;
+                    let thermal_be = emission
+                        * 0.025865
+                        * if element.kind == "darlington" {
+                            2.0
+                        } else {
+                            1.0
+                        };
+                    let thermal_bc = emission * 0.025865;
                     let alpha = beta / (beta + 1.0);
-                    let exp_be = (previous.v / thermal).clamp(-100.0, 50.0).exp();
-                    let exp_bc = (previous.v2 / thermal).clamp(-100.0, 50.0).exp();
+                    let exp_be = (previous.v / thermal_be).clamp(-100.0, 50.0).exp();
+                    let exp_bc = (previous.v2 / thermal_bc).clamp(-100.0, 50.0).exp();
                     let current_be = is * (exp_be - 1.0);
                     let current_bc = is * (exp_bc - 1.0);
-                    let conductance_be = is * exp_be / thermal;
-                    let conductance_bc = is * exp_bc / thermal;
+                    let conductance_be = is * exp_be / thermal_be;
+                    let conductance_bc = is * exp_bc / thermal_bc;
                     let collector = idxs[1];
                     let emitter = idxs[2];
                     let polarity = if pnp == 0.0 { 1.0 } else { -1.0 };
@@ -2636,6 +2695,30 @@ impl Circuit {
                         current_bc,
                         conductance_bc,
                     );
+                    meta.insert(element.id.clone(), ElementMeta::None);
+                }
+                "jfet" => {
+                    let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
+                    let idss = element.params.get("idss_a").copied().unwrap_or(0.01);
+                    let pinch_off = element.params.get("pinch_off_v").copied().unwrap_or(4.0);
+                    let p_channel = element.params.get("p_channel").copied().unwrap_or(0.0);
+                    let (source, drain, _ids, gm, gds, equivalent) = jfet_calc(
+                        [previous.v, previous.v2, previous.v3],
+                        idss,
+                        pinch_off,
+                        p_channel,
+                    );
+                    let gate = idxs[0];
+                    let source_node = idxs[source];
+                    let drain_node = idxs[drain];
+                    matrix.stamp_diag(drain_node, gds);
+                    matrix.stamp_offdiag(drain_node, source_node, -gds - gm);
+                    matrix.stamp_offdiag(drain_node, gate, gm);
+                    matrix.stamp_diag(source_node, gds + gm);
+                    matrix.stamp_offdiag(source_node, drain_node, -gds);
+                    matrix.stamp_offdiag(source_node, gate, -gm);
+                    matrix.stamp_rhs(drain_node, equivalent);
+                    matrix.stamp_rhs(source_node, -equivalent);
                     meta.insert(element.id.clone(), ElementMeta::None);
                 }
                 "mosfet" | "mosfet_body" => {
@@ -2848,7 +2931,7 @@ impl Circuit {
                     }
                 }
                 _ => match element.kind.as_str() {
-                    "bjt" => {
+                    "bjt" | "darlington" => {
                         let pnp = element.params.get("pnp").copied().unwrap_or(0.0);
                         let beta = element.params.get("beta").copied().unwrap_or(100.0);
                         let is = element.params.get("is_a").copied().unwrap_or(1e-12);
@@ -2866,11 +2949,18 @@ impl Circuit {
                             .copied()
                             .unwrap_or(0.0);
                         let pn = if pnp == 0.0 { 1.0 } else { -1.0 };
-                        let thermal = emission * 0.025865;
+                        let thermal_be = emission
+                            * 0.025865
+                            * if element.kind == "darlington" {
+                                2.0
+                            } else {
+                                1.0
+                            };
+                        let thermal_bc = emission * 0.025865;
                         let vbe = pn * (base - emitter);
                         let vbc = pn * (base - collector);
-                        let current_be = is * ((vbe / thermal).clamp(-100.0, 50.0).exp() - 1.0);
-                        let current_bc = is * ((vbc / thermal).clamp(-100.0, 50.0).exp() - 1.0);
+                        let current_be = is * ((vbe / thermal_be).clamp(-100.0, 50.0).exp() - 1.0);
+                        let current_bc = is * ((vbc / thermal_bc).clamp(-100.0, 50.0).exp() - 1.0);
                         let alpha = beta / (beta + 1.0);
                         entry.i = alpha * current_be - current_bc;
                         entry.v = vbe;
@@ -2898,6 +2988,31 @@ impl Circuit {
                             Self::mosfet_calc(vs, pnp, vt, beta);
                         entry.i = ids;
                         entry.v = vs[0];
+                    }
+                    "jfet" => {
+                        let voltages = [
+                            voltages
+                                .get(self.node_index.get(&element.nodes[0]).copied().unwrap_or(0))
+                                .copied()
+                                .unwrap_or(0.0),
+                            voltages
+                                .get(self.node_index.get(&element.nodes[1]).copied().unwrap_or(0))
+                                .copied()
+                                .unwrap_or(0.0),
+                            voltages
+                                .get(self.node_index.get(&element.nodes[2]).copied().unwrap_or(0))
+                                .copied()
+                                .unwrap_or(0.0),
+                        ];
+                        let p_channel = element.params.get("p_channel").copied().unwrap_or(0.0);
+                        let (source, _drain, ids, _gm, _gds, _rs) = jfet_calc(
+                            voltages,
+                            element.params.get("idss_a").copied().unwrap_or(0.01),
+                            element.params.get("pinch_off_v").copied().unwrap_or(4.0),
+                            p_channel,
+                        );
+                        entry.i = ids;
+                        entry.v = voltages[0] - voltages[source];
                     }
                     "switch_spdt" => {
                         let position = element.params.get("position").copied().unwrap_or(0.0);
@@ -3064,7 +3179,7 @@ impl Circuit {
                     Self::vactrol_advance_conductance(element, previous.g, target, dt)
                 };
             }
-            "bjt" => {
+            "bjt" | "darlington" => {
                 let pnp = element.params.get("pnp").copied().unwrap_or(0.0);
                 let pn = if pnp == 0.0 { 1.0 } else { -1.0 };
                 let base = voltages
@@ -3095,6 +3210,27 @@ impl Circuit {
                 };
                 previous.v = clamp(new_vbe, previous.v);
                 previous.v2 = clamp(new_vbc, previous.v2);
+            }
+            "jfet" => {
+                let mut nodes = [0.0; 3];
+                for (index, node) in element.nodes.iter().take(3).enumerate() {
+                    nodes[index] = voltages
+                        .get(self.node_index.get(node).copied().unwrap_or(0))
+                        .copied()
+                        .unwrap_or(0.0)
+                        .clamp(-1e6, 1e6);
+                }
+                let previous = working.elements.entry(id).or_default();
+                change = nodes
+                    .iter()
+                    .zip([previous.v, previous.v2, previous.v3])
+                    .map(|(new, old)| (new - old).abs())
+                    .fold(0.0_f64, f64::max);
+                const LIMIT: f64 = 0.5;
+                let clamp = |new: f64, old: f64| new.clamp(old - LIMIT, old + LIMIT);
+                previous.v = clamp(nodes[0], previous.v);
+                previous.v2 = clamp(nodes[1], previous.v2);
+                previous.v3 = clamp(nodes[2], previous.v3);
             }
             "mosfet" | "mosfet_body" => {
                 let beta = element.params.get("beta").copied().unwrap_or(0.02);
@@ -3181,7 +3317,15 @@ impl Circuit {
             .filter(|(_, e)| {
                 matches!(
                     e.kind.as_str(),
-                    "diode" | "led" | "zener" | "bjt" | "mosfet" | "mosfet_body" | "vactrol"
+                    "diode"
+                        | "led"
+                        | "zener"
+                        | "bjt"
+                        | "darlington"
+                        | "jfet"
+                        | "mosfet"
+                        | "mosfet_body"
+                        | "vactrol"
                 ) || is_voltage_limited_current(e)
             })
             .map(|(index, _)| index)
@@ -3242,7 +3386,15 @@ impl Circuit {
             .filter(|(_, e)| {
                 matches!(
                     e.kind.as_str(),
-                    "diode" | "led" | "zener" | "bjt" | "mosfet" | "mosfet_body" | "vactrol"
+                    "diode"
+                        | "led"
+                        | "zener"
+                        | "bjt"
+                        | "darlington"
+                        | "jfet"
+                        | "mosfet"
+                        | "mosfet_body"
+                        | "vactrol"
                 ) || is_voltage_limited_current(e)
             })
             .map(|(index, _)| index)
@@ -5200,6 +5352,161 @@ mod tests {
         let npn_current = npn.measurement("q1", "current").unwrap();
         let pnp_current = pnp.measurement("q1", "current").unwrap();
         assert!((npn_current - pnp_current).abs() < 1e-9);
+    }
+
+    #[test]
+    fn jfet_reaches_idss_at_zero_gate_bias_and_pinches_off() {
+        let make_circuit = |gate_voltage| {
+            let mut circuit = Circuit::new();
+            circuit
+                .apply_operations(vec![
+                    op_add("ground", "ground", &["gnd"]),
+                    op_add("vcc", "voltage_source", &["vcc", "gnd"]),
+                    op_add("rg", "resistor", &["vcc", "d"]),
+                    op_add("vg", "voltage_source", &["g", "gnd"]),
+                    op_add("j1", "jfet", &["g", "gnd", "d"]),
+                ])
+                .unwrap();
+            param(&mut circuit, "vcc", VOLT, 20.0);
+            param(&mut circuit, "rg", OHM, 1000.0);
+            param(&mut circuit, "vg", VOLT, gate_voltage);
+            param(&mut circuit, "j1", "idss_a", 0.01);
+            param(&mut circuit, "j1", "pinch_off_v", 4.0);
+            circuit
+        };
+        let mut conducting = make_circuit(0.0);
+        let outcome = conducting.step(5e-6, 100);
+        assert!(
+            !outcome.failed,
+            "JFET IDSS solve: {:?}",
+            outcome.diagnostics
+        );
+        let ids = conducting.measurement("j1", "current").unwrap();
+        assert!(
+            (ids - 0.01).abs() < 2e-5,
+            "IDSS={ids}, state={:?}, nodes={:?}",
+            conducting.state.elements.get("j1"),
+            conducting.node_voltages()
+        );
+        assert!(voltage(&conducting, "d") > 9.9);
+
+        let mut cutoff = make_circuit(-5.0);
+        let outcome = cutoff.step(5e-6, 100);
+        assert!(
+            !outcome.failed,
+            "JFET cutoff solve: {:?}",
+            outcome.diagnostics
+        );
+        let cutoff_current = cutoff.measurement("j1", "current").unwrap();
+        assert!(cutoff_current >= 0.0 && cutoff_current < 2e-7);
+        assert!(voltage(&cutoff, "d") > 9.99);
+    }
+
+    #[test]
+    fn jfet_p_channel_is_the_voltage_polarity_mirror() {
+        let biased_jfet = |p_channel: f64| {
+            let polarity = if p_channel == 0.0 { 1.0 } else { -1.0 };
+            let mut circuit = Circuit::new();
+            circuit
+                .apply_operations(vec![
+                    op_add("ground", "ground", &["gnd"]),
+                    op_add("vg", "voltage_source", &["g", "gnd"]),
+                    op_add("vd", "voltage_source", &["d", "gnd"]),
+                    op_add("j1", "jfet", &["g", "gnd", "d"]),
+                ])
+                .unwrap();
+            param(&mut circuit, "vg", VOLT, -polarity);
+            param(&mut circuit, "vd", VOLT, 2.0 * polarity);
+            param(&mut circuit, "j1", "idss_a", 0.01);
+            param(&mut circuit, "j1", "pinch_off_v", 4.0);
+            param(&mut circuit, "j1", "p_channel", p_channel);
+            let outcome = circuit.step(5e-6, 100);
+            assert!(
+                !outcome.failed,
+                "JFET polarity solve: {:?}",
+                outcome.diagnostics
+            );
+            circuit
+        };
+        let n_channel = biased_jfet(0.0);
+        let p_channel = biased_jfet(1.0);
+        for node in ["g", "d"] {
+            assert!(
+                (voltage(&n_channel, node) + voltage(&p_channel, node)).abs() < 1e-9,
+                "polarity mismatch at {node}"
+            );
+        }
+        let n_current = n_channel.measurement("j1", "current").unwrap();
+        let p_current = p_channel.measurement("j1", "current").unwrap();
+        assert!(
+            (n_current - 0.005).abs() < 1e-8,
+            "linear-region ID={n_current}"
+        );
+        assert!((n_current - p_current).abs() < 1e-9);
+    }
+
+    #[test]
+    fn darlington_has_composite_gain_and_two_junction_be_drop() {
+        let biased_device = |kind| {
+            let mut circuit = Circuit::new();
+            circuit
+                .apply_operations(vec![
+                    op_add("ground", "ground", &["gnd"]),
+                    op_add("vcc", "voltage_source", &["vcc", "gnd"]),
+                    op_add("rc", "resistor", &["vcc", "c"]),
+                    op_add("rb", "resistor", &["vcc", "b"]),
+                    op_add("q1", kind, &["b", "c", "gnd"]),
+                ])
+                .unwrap();
+            param(&mut circuit, "vcc", VOLT, 10.0);
+            param(&mut circuit, "rc", OHM, 1000.0);
+            param(&mut circuit, "rb", OHM, 1_000_000.0);
+            param(&mut circuit, "q1", "beta", 1000.0);
+            let outcome = circuit.step(5e-6, 100);
+            assert!(!outcome.failed, "{kind} solve: {:?}", outcome.diagnostics);
+            circuit
+        };
+        let circuit = biased_device("darlington");
+        let bjt = biased_device("bjt");
+        let base = voltage(&circuit, "b");
+        assert!(
+            (0.9..1.5).contains(&base),
+            "two-junction base voltage {base}"
+        );
+        assert!(base > voltage(&bjt, "b") + 0.4);
+        let collector_current = circuit.measurement("q1", "current").unwrap();
+        let base_current = (10.0 - base) / 1_000_000.0;
+        let gain = collector_current / base_current;
+        assert!((800.0..1200.0).contains(&gain), "composite gain {gain}");
+        assert!(voltage(&circuit, "c") > 0.0);
+    }
+
+    #[test]
+    fn darlington_saturation_clamps_collector_and_remains_finite() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("vcc", "voltage_source", &["vcc", "gnd"]),
+                op_add("rc", "resistor", &["vcc", "c"]),
+                op_add("rb", "resistor", &["vcc", "b"]),
+                op_add("q1", "darlington", &["b", "c", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "vcc", VOLT, 10.0);
+        param(&mut circuit, "rc", OHM, 1000.0);
+        param(&mut circuit, "rb", OHM, 10_000.0);
+        let outcome = circuit.step(5e-6, 100);
+        assert!(
+            !outcome.failed,
+            "Darlington saturation: {:?}",
+            outcome.diagnostics
+        );
+        let collector = voltage(&circuit, "c");
+        let base = voltage(&circuit, "b");
+        let current = circuit.measurement("q1", "current").unwrap();
+        assert!(collector < base, "collector={collector}, base={base}");
+        assert!(current.is_finite() && current > 0.008 && current <= 0.0101);
     }
 
     #[test]

@@ -3,6 +3,10 @@ import { GRID, snap, nodeId, formatEngineering, parseEngineering } from "./circu
 export const PALETTE = [
   { label: "NPN", group: "Common", kind: "bjt", defaults: { pnp: 0 } },
   { label: "PNP", group: "Semiconductors", kind: "bjt", defaults: { pnp: 1 } },
+  { label: "N-channel JFET", group: "Semiconductors", kind: "jfet", defaults: { p_channel: 0 } },
+  { label: "P-channel JFET", group: "Semiconductors", kind: "jfet", defaults: { p_channel: 1 } },
+  { label: "NPN Darlington", group: "Semiconductors", kind: "darlington", defaults: { pnp: 0 } },
+  { label: "PNP Darlington", group: "Semiconductors", kind: "darlington", defaults: { pnp: 1 } },
   { label: "NMOS", group: "Common", kind: "mosfet", defaults: { pnp: 0 } },
   { label: "PMOS", group: "Semiconductors", kind: "mosfet", defaults: { pnp: 1 } },
   {

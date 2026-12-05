@@ -466,7 +466,17 @@ export class SchematicView {
 
   drawLeads(ctx, element) {
     const { kind } = element;
-    if (kind === "bjt") {
+    if (kind === "bjt" || kind === "darlington") {
+      const cx = (element.x + element.x2) / 2;
+      const cy = (element.y + element.y2) / 2;
+      ctx.beginPath();
+      ctx.moveTo(element.x2, element.y2 + GRID * 2);
+      ctx.lineTo(element.x2, cy + 10);
+      ctx.lineTo(cx + 18, cy + 10);
+      ctx.strokeStyle = this.t.lead;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    } else if (kind === "jfet") {
       const cx = (element.x + element.x2) / 2;
       const cy = (element.y + element.y2) / 2;
       ctx.beginPath();
@@ -506,6 +516,8 @@ export class SchematicView {
     if (registry) return registry.terminals || [];
     const table = {
       bjt: ["base", "collector", "emitter"],
+      darlington: ["base", "collector", "emitter"],
+      jfet: ["gate", "source", "drain"],
       mosfet: ["gate", "source", "drain"],
       mosfet_body: ["gate", "source", "drain", "body"],
       vactrol: ["led_anode", "led_cathode", "cell_a", "cell_b"],

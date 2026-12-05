@@ -208,6 +208,75 @@ static BJT_PARAMS: &[ParamSpec] = &[
     },
 ];
 
+static JFET_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "idss_a",
+        default: 0.01,
+        positive: true,
+        binary: false,
+        description: "Drain current at VGS = 0 in saturation (A)",
+        label: "IDSS",
+        unit: "A",
+    },
+    ParamSpec {
+        key: "pinch_off_v",
+        default: 4.0,
+        positive: true,
+        binary: false,
+        description: "Magnitude of gate-source voltage at channel cutoff (V)",
+        label: "Pinch-off voltage",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "p_channel",
+        default: 0.0,
+        positive: false,
+        binary: true,
+        description: "0.0 = N-channel, 1.0 = P-channel",
+        label: "P-channel",
+        unit: "1",
+    },
+];
+
+static DARLINGTON_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "beta",
+        default: 10000.0,
+        positive: true,
+        binary: false,
+        description: "Effective composite DC current gain",
+        label: "Composite current gain (β)",
+        unit: "1",
+    },
+    ParamSpec {
+        key: "is_a",
+        default: 1e-12,
+        positive: true,
+        binary: false,
+        description: "Effective composite junction saturation current (A)",
+        label: "Effective saturation current",
+        unit: "A",
+    },
+    ParamSpec {
+        key: "emission",
+        default: 1.0,
+        positive: true,
+        binary: false,
+        description: "Emission coefficient per base-emitter junction",
+        label: "Junction emission coefficient",
+        unit: "1",
+    },
+    ParamSpec {
+        key: "pnp",
+        default: 0.0,
+        positive: false,
+        binary: true,
+        description: "0.0 = NPN, 1.0 = PNP",
+        label: "PNP variant",
+        unit: "1",
+    },
+];
+
 static MOSFET_PARAMS: &[ParamSpec] = &[
     ParamSpec {
         key: "pnp",
@@ -1561,6 +1630,22 @@ pub static MODELS: &[ModelSpec] = &[
         params: BJT_PARAMS,
     },
     ModelSpec {
+        kind: "jfet",
+        label: "JFET",
+        terminals: &["gate", "source", "drain"],
+        nonlinear: true,
+        description: "Depletion-mode Shockley JFET with explicit IDSS and pinch-off voltage",
+        params: JFET_PARAMS,
+    },
+    ModelSpec {
+        kind: "darlington",
+        label: "Darlington",
+        terminals: &["base", "collector", "emitter"],
+        nonlinear: true,
+        description: "Effective two-junction Darlington approximation with composite gain",
+        params: DARLINGTON_PARAMS,
+    },
+    ModelSpec {
         kind: "mosfet",
         label: "MOSFET",
         terminals: &["gate", "source", "drain"],
@@ -1728,6 +1813,8 @@ mod tests {
             "zener",
             "switch",
             "bjt",
+            "jfet",
+            "darlington",
             "mosfet",
             "vactrol",
         ] {
@@ -1747,6 +1834,32 @@ mod tests {
                 assert!(param.default.is_finite());
             }
         }
+    }
+
+    #[test]
+    fn new_semiconductor_parameters_have_finite_model_limits() {
+        let jfet = model_spec("jfet").unwrap();
+        assert!(check_model_param_value("jfet", jfet.param("idss_a").unwrap(), 1e-12).is_none());
+        assert!(
+            check_model_param_value("jfet", jfet.param("pinch_off_v").unwrap(), 1e-6).is_none()
+        );
+        assert!(check_model_param_value("jfet", jfet.param("pinch_off_v").unwrap(), 0.0).is_some());
+        let darlington = model_spec("darlington").unwrap();
+        assert!(
+            check_model_param_value("darlington", darlington.param("beta").unwrap(), 1e9).is_none()
+        );
+        assert!(
+            check_model_param_value("darlington", darlington.param("beta").unwrap(), 1e10)
+                .is_some()
+        );
+        assert!(
+            check_model_param_value("darlington", darlington.param("emission").unwrap(), 1e-3)
+                .is_none()
+        );
+        assert!(
+            check_model_param_value("darlington", darlington.param("emission").unwrap(), 1e-4)
+                .is_some()
+        );
     }
 
     #[test]
@@ -1852,6 +1965,23 @@ pub fn check_param_value(spec: &ParamSpec, value: f64) -> Option<&'static str> {
         return Some("must be non-negative");
     }
     None
+}
+
+pub fn check_model_param_value(kind: &str, spec: &ParamSpec, value: f64) -> Option<&'static str> {
+    if let Some(reason) = check_param_value(spec, value) {
+        return Some(reason);
+    }
+    match (kind, spec.key) {
+        ("jfet", "idss_a") if value > 1e6 => Some("must be at most 1e6 A"),
+        ("jfet", "pinch_off_v") if !(1e-6..=1e6).contains(&value) => {
+            Some("must be in [1e-6, 1e6] V")
+        }
+        ("darlington", "beta") if value > 1e9 => Some("must be at most 1e9"),
+        ("darlington", "is_a") if value > 1e-3 => Some("must be at most 1e-3 A"),
+        ("darlington", "emission") if value < 1e-3 => Some("must be at least 1e-3"),
+        ("darlington", "emission") if value > 100.0 => Some("must be at most 100"),
+        _ => None,
+    }
 }
 
 pub fn param_spec(kind: &str, key: &str) -> Option<&'static ParamSpec> {

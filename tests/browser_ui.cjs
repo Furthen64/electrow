@@ -1928,6 +1928,65 @@ async function main() {
     JSON.stringify(relayUi)
   ));
 
+  const semiconductorEditor = await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    await e.newCircuit();
+    return true;
+  })()`);
+  await placeOnCanvas("N-channel JFET", -120, 0);
+  const jfetEditor = await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    const jfet = e.document.elements.find((element) => element.kind === "jfet");
+    const terminals = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((item) => item.textContent);
+    const fields = [...document.querySelectorAll("#properties-panel .prop-input")];
+    const pinchOff = fields.find((field) => field.dataset.key === "pinch_off_v");
+    if (pinchOff) {
+      pinchOff.value = "5";
+      pinchOff.dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+    return {
+      exists: Boolean(jfet),
+      terminals,
+      fields: fields.map((field) => field.dataset.key),
+      editedPinchOff: e.document.find(jfet?.id)?.params.pinch_off_v
+    };
+  })()`);
+  await placeOnCanvas("NPN Darlington", 120, 0);
+  const darlingtonEditor = await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    const device = e.document.elements.find((element) => element.kind === "darlington");
+    const terminals = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((item) => item.textContent);
+    const fields = [...document.querySelectorAll("#properties-panel .prop-input")];
+    const beta = fields.find((field) => field.dataset.key === "beta");
+    if (beta) {
+      beta.value = "2k";
+      beta.dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+    return {
+      exists: Boolean(device),
+      terminals,
+      fields: fields.map((field) => field.dataset.key),
+      editedBeta: e.document.find(device?.id)?.params.beta
+    };
+  })()`);
+  results.push(report(
+    "JFET and Darlington palette placement exposes named terminals and editable model properties",
+    semiconductorEditor && jfetEditor.exists &&
+      jfetEditor.terminals.some((name) => name.startsWith("gate")) &&
+      jfetEditor.terminals.some((name) => name.startsWith("source")) &&
+      jfetEditor.terminals.some((name) => name.startsWith("drain")) &&
+      jfetEditor.fields.includes("idss_a") && jfetEditor.fields.includes("pinch_off_v") &&
+      jfetEditor.editedPinchOff === 5 &&
+      darlingtonEditor.exists &&
+      darlingtonEditor.terminals.some((name) => name.startsWith("base")) &&
+      darlingtonEditor.terminals.some((name) => name.startsWith("collector")) &&
+      darlingtonEditor.terminals.some((name) => name.startsWith("emitter")) &&
+      darlingtonEditor.fields.includes("beta") && darlingtonEditor.editedBeta === 2000,
+    JSON.stringify({ jfetEditor, darlingtonEditor })
+  ));
+
   const repro = await evaluate(`(async () => {
     const e = window.__electrow.editor;
     const d = window.__electrow.documentModel;

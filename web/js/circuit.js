@@ -36,6 +36,8 @@ export const TERMINALS = {
   relay_contact: 3,
   relay_spdt: 5,
   bjt: 3,
+  jfet: 3,
+  darlington: 3,
   mosfet: 3,
   mosfet_body: 4,
   vactrol: 4,
@@ -184,7 +186,7 @@ export function terminalPoints(element) {
   ) {
     return [{ x, y }];
   }
-  if (kind === "bjt" || kind === "mosfet") {
+  if (kind === "bjt" || kind === "jfet" || kind === "darlington" || kind === "mosfet") {
     return [{ x, y }, { x: x2, y: y2 }, { x: x2, y: y2 + GRID * 2 }];
   }
   if (kind === "mosfet_body") {
@@ -308,6 +310,8 @@ export const DEFAULT_PARAMS = {
   relay_contact: { resistance_ohm: 1e-3 },
   relay_spdt: { resistance_ohm: 1000, inductance_h: 0.1, pickup_current_a: 0.02, dropout_current_a: 0.01, contact_resistance_ohm: 1e-3 },
   bjt: { beta: 100, is_a: 1e-12, emission: 1, pnp: 0 },
+  jfet: { idss_a: 0.01, pinch_off_v: 4, p_channel: 0 },
+  darlington: { beta: 10000, is_a: 1e-12, emission: 1, pnp: 0 },
   mosfet: { pnp: 0, vt: 1.5, beta: 0.02, body_diode: 0, max_vds_v: 0, max_id_a: 0 },
   mosfet_body: { pnp: 0, vt: 1.5, beta: 0.02, body_diode: 1, max_vds_v: 0, max_id_a: 0 },
   transformer: {
@@ -388,6 +392,8 @@ export const TERMINAL_SWAP_PAIRS = {
   zener: [[0, 1]],
   switch: [[0, 1]],
   bjt: [[1, 2]],
+  jfet: [[1, 2]],
+  darlington: [[1, 2]],
   mosfet: [[1, 2]],
   mosfet_body: [[1, 2]],
   vactrol: [[0, 1], [2, 3]],
@@ -477,7 +483,7 @@ function movePostGeometry(element, postIndex, nx, ny) {
     element.y = ny;
     return;
   }
-  if (kind === "bjt" || kind === "mosfet") {
+  if (kind === "bjt" || kind === "jfet" || kind === "darlington" || kind === "mosfet") {
     if (postIndex === 0) { element.x = nx; element.y = ny; }
     else if (postIndex === 1) { element.x2 = nx; element.y2 = ny; }
     else { element.x2 = nx; element.y2 = ny - GRID * 2; }

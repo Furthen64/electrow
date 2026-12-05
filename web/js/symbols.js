@@ -26,6 +26,8 @@ const COLORS = {
   relay_spdt: "#b9a7ff",
   ground: "#9fb0c3",
   bjt: "#8fd0b7",
+  jfet: "#8fd0b7",
+  darlington: "#8fd0b7",
   mosfet: "#b9a7ff",
   vactrol: "#f0a6c8",
   transformer: "#c3a6ff",
@@ -527,6 +529,42 @@ const symbols = {
     line(ctx, cx + 18 * Math.cos(a), cy + 18 * Math.sin(a), x2, y2, 2, COLORS.bjt);
     const variant = element.params.pnp === 1 ? "PNP" : "NPN";
     label(ctx, variant, cx, cy - 24, COLORS.bjt);
+  },
+  darlington(ctx, element) {
+    symbols.bjt(ctx, element);
+    const cx = (element.x + element.x2) / 2;
+    const cy = (element.y + element.y2) / 2;
+    label(ctx, "DARL", cx, cy - 38, COLORS.darlington);
+  },
+  jfet(ctx, element) {
+    const [x1, y1, x2, y2] = endpoints(element);
+    const a = angle(element);
+    const cx = (x1 + x2) / 2;
+    const cy = (y1 + y2) / 2;
+    const isP = element.params.p_channel === 1;
+    const color = COLORS.jfet;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(a);
+    line(ctx, -18, 0, -6, 0, 2, color);
+    line(ctx, -6, -12, -6, 12, 3, color);
+    line(ctx, 6, -12, 6, 12, 2, color);
+    line(ctx, 6, -10, 14, -10, 2, color);
+    line(ctx, 6, 10, 14, 10, 2, color);
+    const arrowDirection = isP ? -1 : 1;
+    const arrowX = isP ? -2 : 2;
+    ctx.beginPath();
+    ctx.moveTo(arrowX, 0);
+    ctx.lineTo(arrowX - arrowDirection * 7, -4);
+    ctx.lineTo(arrowX - arrowDirection * 7, 4);
+    ctx.closePath();
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.restore();
+    line(ctx, x1, y1, cx - 18 * Math.cos(a), cy - 18 * Math.sin(a), 2, color);
+    line(ctx, cx + 14 * Math.cos(a), cy + 10 * Math.sin(a), x2, y2, 2, color);
+    const variant = isP ? "P-JFET" : "N-JFET";
+    label(ctx, variant, cx, cy - 24, color);
   },
   mosfet(ctx, element) {
     const [x1, y1, x2, y2] = endpoints(element);

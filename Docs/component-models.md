@@ -1,6 +1,6 @@
 # Component models (Task 04)
 
-Implemented: wires, ground, resistors, independent voltage/current sources, switches, capacitors, inductors, diodes, simplified BJTs and MOSFETs (including body diodes and a bulk-terminal variant), and a four-terminal Vactrol optocoupler (Task 10). The model registry in `engine/src/models.rs` is the single source of truth for supported kinds, terminal mapping, parameter defaults and validation rules; the solver consumes it in `engine/src/solver.rs`.
+Implemented: wires, ground, resistors, independent voltage/current sources, switches, capacitors, inductors, diodes, simplified BJTs, N/P JFETs, NPN/PNP Darlingtons and MOSFETs (including body diodes and a bulk-terminal variant), and a four-terminal Vactrol optocoupler (Task 10). The model registry in `engine/src/models.rs` is the single source of truth for supported kinds, terminal mapping, parameter defaults and validation rules; the solver consumes it in `engine/src/solver.rs`.
 
 All models are idealized; they are not SPICE equivalence. Nonlinear models use the same Newton-style iteration as the diode: clamp per-step voltage changes, iterate until `|ΔV| <= convergence_tolerance_v` or `max_iterations` is hit, roll back on failure.
 
@@ -22,6 +22,8 @@ Conventions: positive current flows from terminal 0 to terminal 1 (or across the
 | `zener` | anode, cathode | Diode with reverse breakdown approximated by a translated exponential |
 | `switch` | a, b | Ideal switch: closed = small resistance, open = no connection |
 | `bjt` | base, collector, emitter | Simplified two-junction Ebers–Moll BJT |
+| `jfet` | gate, source, drain | Depletion JFET, polarity selected by `p_channel` |
+| `darlington` | base, collector, emitter | Effective composite-gain, two-junction BE Darlington approximation |
 | `mosfet` | gate, source, drain | Simplified square-law MOSFET; optional body diodes tied to source (NMOS) or drain (PMOS) |
 | `mosfet_body` | gate, source, drain, body | Simplified MOSFET with an explicit bulk terminal and body diodes |
 | `vactrol` | led_anode, led_cathode, cell_a, cell_b | Resistive optocoupler: LED drives an isolated first-order conductance cell |
@@ -48,6 +50,13 @@ Conventions: positive current flows from terminal 0 to terminal 1 (or across the
 | `bjt` | `is_a` | 1e-12 | positive (shared base-emitter/base-collector junction scale) |
 | `bjt` | `emission` | 1.0 | positive (shared junction emission coefficient) |
 | `bjt` | `pnp` | 0.0 | binary (0 = NPN, 1 = PNP) |
+| `jfet` | `idss_a` | 0.01 | positive, at most 1e6 A |
+| `jfet` | `pinch_off_v` | 4.0 | [1e-6, 1e6] V |
+| `jfet` | `p_channel` | 0.0 | binary (0 = N-channel, 1 = P-channel) |
+| `darlington` | `beta` | 10000.0 | positive, at most 1e9 |
+| `darlington` | `is_a` | 1e-12 | positive, at most 1e-3 A |
+| `darlington` | `emission` | 1.0 | [1e-3, 100] |
+| `darlington` | `pnp` | 0.0 | binary (0 = NPN, 1 = PNP) |
 | `mosfet` | `pnp` | 0.0 | binary (0 = NMOS, 1 = PMOS) |
 | `mosfet` | `vt` | 1.5 | finite |
 | `mosfet` | `beta` | 0.02 | positive |
@@ -82,6 +91,26 @@ These currents sum to zero. With both junctions reverse-biased the collector-bas
 
 Limitations: no Early effect, junction capacitance, avalanche, noise, series resistance or temperature model; forward and reverse gains are assumed equal, and both junctions share the same `is_a` and `emission`. This is not a vendor or SPICE model.
 
+### `jfet` (depletion-mode Shockley model)
+
+Terminal order is gate, source, drain. `p_channel = 0` selects N-channel and `1` selects P-channel. For calculation, voltages are polarity-normalized (`pn = +1` for N, `-1` for P), and source/drain are exchanged if necessary so the normalized drain-source voltage is non-negative. The normalized gate-source voltage is limited to `[-pinch_off_v, 0]`; forward gate drive does not model a gate junction.
+
+Let `Vp = pinch_off_v`, `VGS` be the normalized gate-source voltage, `VDS >= 0` the normalized drain-source voltage, and `VDS,sat = max(Vp + VGS, 0)`. In the conducting linear region:
+
+```
+ID = IDSS * (2 * (1 + VGS/Vp) * VDS/Vp - (VDS/Vp)^2)
+```
+
+In saturation, `ID = IDSS * (1 + VGS/Vp)^2`, with a small `1e-8 S` output conductance beyond the knee. At cutoff (`VGS <= -Vp`), the same small conductance bounds the off-state. Thus `IDSS` is the nominal saturation current at `VGS = 0`, not a guaranteed value when the external load forces the device into its linear region. N/P polarity mirrors are equivalent; the `current` measurement reports positive normalized channel current while `voltage` reports physical `Vdrain - Vsource`.
+
+The solver uses the analytic piecewise derivatives in Newton stamps, limits terminal voltage updates to 0.5 V per iteration, bounds internal terminal voltages and constrains model parameter ranges to keep numerical values finite. Limitations: no gate-junction current or breakdown, channel-length modulation beyond the small fixed output conductance, capacitances, noise, temperature behavior, vendor catalogs or additional JFET variants.
+
+### `darlington` (effective composite BJT)
+
+Three terminals are base, collector, emitter. `pnp` selects NPN/PNP. The model retains the BJT two-junction Ebers–Moll transport stamping and polarity behavior, with the configured `beta` interpreted as effective composite gain. The base-emitter branch uses twice the configured emission thermal voltage (`2 * emission * 0.025865 V`) to represent two series BE junction drops; the base-collector branch remains a single junction. Defaults are `beta = 10000`, `is_a = 1e-12 A`, and `emission = 1`. Exponents are clamped to the same finite range as `bjt`; `beta`, `is_a` and `emission` are range-limited to keep linearized stamps finite (`beta <= 1e9`, `is_a <= 1e-3 A`, `1e-3 <= emission <= 100`).
+
+This is a three-terminal effective approximation, not an internally resolved pair of BJTs: it has no hidden intermediate base node, separate transistor gains/saturation currents, unequal component temperatures, storage time or parasitics. It is intentionally a separate kind from `bjt`; legacy `bjt` documents and their defaults are not reinterpreted.
+
 ### `mosfet` and `mosfet_body` (simplified)
 Falstad-style square-law model. Terminal order is gate, source, drain, followed by body for `mosfet_body`. For the three-terminal kind, body is tied internally to source for NMOS and drain for PMOS. Body diodes are disabled by default on `mosfet` to preserve existing documents; `mosfet_body` defaults to enabled. `body_diode` can explicitly enable or disable them on either kind.
 
@@ -113,6 +142,10 @@ Regression tests live in `engine/src/solver.rs` and `engine/src/models.rs`.
 - `bjt_converges_and_scales_with_beta`: NPN in forward-active operation; measured collector/base current gain is approximately the configured beta.
 - `bjt_saturation_clamps_collector_to_base_emitter_region`: overdriven NPN collector is clamped below the base, and collector current agrees with the collector load.
 - `bjt_pnp_is_the_polarity_mirror_of_npn`: mirrored NPN/PNP bias points and polarity-normalized collector currents agree.
+- `jfet_reaches_idss_at_zero_gate_bias_and_pinches_off`: saturation current at zero gate bias and depletion cutoff are checked numerically.
+- `jfet_p_channel_is_the_voltage_polarity_mirror`: complementary channel operation produces mirrored terminal voltages and equal normalized current.
+- `darlington_has_composite_gain_and_two_junction_be_drop`: verifies gain and a base-emitter voltage above a single-junction BJT operating point.
+- `darlington_saturation_clamps_collector_and_remains_finite`: verifies collector clamping under overdrive.
 - `bjt_switching_fixture`: legacy active-region fixture (`tests/fixtures/06-bjt-switching.json`) remains valid.
 - `mosfet_linear_region_matches_analytic_ids`: NMOS in linear region (VGS = 5 V, VDS = 3 V, vt = 1.5, beta = 0.02); `ids` matches the analytic `beta * ((vgs - vt) * vds - vds^2 / 2)` within 5 mA.
 - `mosfet_body_diode_clamps_nmos_and_pmos_loads`: both polarities forward-bias the correctly oriented body diode.
@@ -122,6 +155,8 @@ Regression tests live in `engine/src/solver.rs` and `engine/src/models.rs`.
 - `vactrol_fixture`: driven LED pulls down a 10 kΩ load after 10 ms (`tests/fixtures/10-vactrol.json`).
 - `unsupported_kind_is_rejected_at_add_time`: unknown kinds are rejected by `apply_operations`.
 - `models::tests::registry_covers_supported_kinds`: the registry lists every supported kind.
+
+JFET and Darlington placement, named terminal labels and properties controls are provided through the registry-backed browser editor. No repository import fixture confirms their Falstad dump identifiers/parameter layouts yet, so import deliberately remains unsupported: unknown textual element tokens produce `unsupported_record` with an `unknown dump type` reason, while unrecognized numeric element IDs produce `unsupported_record` with a `numeric type id ... is not supported` reason. Do not silently map these records to `bjt` or `mosfet`.
 
 ## Open questions / deferred
 

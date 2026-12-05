@@ -377,7 +377,7 @@ fn validate_element(
                 ));
                 continue;
             };
-            if let Some(reason) = models::check_param_value(param, number) {
+            if let Some(reason) = models::check_model_param_value(kind, param, number) {
                 diagnostics.push(DocDiagnostic::for_element(
                     "invalid_param",
                     format!("parameter {key:?} {reason}"),
