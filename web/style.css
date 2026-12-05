@@ -428,7 +428,19 @@ button.tool.active { background: var(--accent-dark); border-color: var(--accent)
   touch-action: none;
 }
 .schematic-canvas { height: 420px; cursor: default; }
-.scope-canvas { height: clamp(140px, 17vh, 185px); cursor: crosshair; }
+.scope-canvas { height: clamp(210px, 24vh, 280px); cursor: crosshair; }
+.scope-controls { margin: 0 0 0.3rem; }
+.scope-controls > summary {
+  width: fit-content;
+  padding: 0.15rem 0.35rem;
+  color: var(--muted);
+  font-size: 0.75rem;
+  cursor: pointer;
+  list-style: none;
+}
+.scope-controls > summary::-webkit-details-marker { display: none; }
+.scope-controls > summary::after { content: " v"; }
+.scope-controls[open] > summary::after { content: " ^"; }
 .scope-toolbar {
   position: relative;
   display: flex;
@@ -467,10 +479,15 @@ button.tool.active { background: var(--accent-dark); border-color: var(--accent)
   background: var(--panel);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
 }
-#scope-panel { padding: 0.6rem; }
-#scope-panel h2 { margin-bottom: 0.25rem; }
-#scope-panel > .hint { margin: 0.2rem 0 0.35rem; font-size: 0.75rem; }
-#scope-readout, #scope-measure-readout, #scope-trigger-info { margin: 0.2rem 0 0; font-size: 0.75rem; }
+#scope-panel { padding: 0.35rem; }
+.scope-readouts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.6rem;
+  min-height: 1.1rem;
+  color: var(--muted);
+  font-size: 0.7rem;
+}
 
 .log-toolbar label { flex-direction: row; align-items: center; gap: 0.4rem; flex: 0 0 auto; }
 .log-toolbar input[type="checkbox"] { width: auto; }

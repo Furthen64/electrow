@@ -320,7 +320,7 @@ export class Scope {
     } else {
       parts.push("Place both cursors to measure");
     }
-    return signal ? parts.join(" · ") : "A/B measurement: no channels.";
+    return signal ? parts.join(" · ") : "";
   }
 
   addSample(time, values) {
@@ -487,7 +487,7 @@ export class Scope {
   }
 
   cursorReadout(start, latest, rect) {
-    if (this.cursorX === null) return "Move the cursor over the scope to read values.";
+    if (this.cursorX === null) return "";
     const left = 44;
     const right = rect.width - 10;
     const ratio = Math.min(1, Math.max(0, (this.cursorX - left) / Math.max(1e-12, right - left)));
@@ -521,17 +521,29 @@ export class Scope {
     const top = 10;
     const bottom = rect.height - 24;
 
-    const groups = new Map();
     const plotted = new Map();
     let latest = 0;
     for (const signal of this.signals.values()) {
       const samples = this.samples(signal);
       plotted.set(signal.id, samples);
+      for (const [time, value] of samples) {
+        latest = Math.max(latest, time);
+      }
+    }
+    const defaultStart = this.captureStartTime ?? Math.max(0, latest - this.windowSeconds);
+    const defaultEnd = this.captureComplete && this.captureEndTime !== null
+      ? this.captureEndTime
+      : latest;
+    const start = this.viewRange?.start ?? defaultStart;
+    const plotEnd = this.viewRange?.end ?? defaultEnd;
+    this.plotRange = { start, end: plotEnd };
+    const groups = new Map();
+    for (const signal of this.signals.values()) {
       const unit = signal.unit || "V";
       if (!groups.has(unit)) groups.set(unit, { min: Infinity, max: -Infinity });
       const group = groups.get(unit);
-      for (const [time, value] of samples) {
-        latest = Math.max(latest, time);
+      for (const [time, value] of plotted.get(signal.id)) {
+        if (time < start || time > plotEnd) continue;
         const scaled = value * signal.scale;
         if (Number.isFinite(scaled)) {
           group.min = Math.min(group.min, scaled);
@@ -550,13 +562,6 @@ export class Scope {
         group.max += pad;
       }
     }
-    const defaultStart = this.captureStartTime ?? Math.max(0, latest - this.windowSeconds);
-    const defaultEnd = this.captureComplete && this.captureEndTime !== null
-      ? this.captureEndTime
-      : latest;
-    const start = this.viewRange?.start ?? defaultStart;
-    const plotEnd = this.viewRange?.end ?? defaultEnd;
-    this.plotRange = { start, end: plotEnd };
     const x = (time) => left + ((time - start) / Math.max(1e-12, plotEnd - start)) * (right - left);
     const y = (value, unit) => {
       const group = groups.get(unit || "V");

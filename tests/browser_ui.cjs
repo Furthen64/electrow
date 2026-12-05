@@ -217,14 +217,20 @@ async function main() {
     return {
       panelVisible: panelRect.top >= 0 && panelRect.bottom <= window.innerHeight,
       chartHeight: Math.round(canvasRect.height),
+      controlsCollapsed: !document.getElementById("scope-controls").open,
+      headingRemoved: !panel.querySelector("h2"),
+      helperTextRemoved: !panel.querySelector(":scope > .hint"),
       advancedControlsClosed: !panel.querySelector(".scope-analysis").open,
       hasTriggerControls: Boolean(document.getElementById("trigger-channel")),
-      hasStatistics: Boolean(document.getElementById("scope-stats"))
+      hasStatistics: Boolean(document.getElementById("scope-stats")),
+      accessibleName: document.getElementById("scope").getAttribute("aria-label")
     };
   })()`);
-  results.push(report("oscilloscope plot stays visible with advanced controls collapsed",
-    scopeWorkspace.panelVisible && scopeWorkspace.chartHeight >= 140 &&
-      scopeWorkspace.advancedControlsClosed && scopeWorkspace.hasTriggerControls && scopeWorkspace.hasStatistics,
+  results.push(report("scope panel prioritizes the waveform over collapsed controls",
+    scopeWorkspace.panelVisible && scopeWorkspace.chartHeight >= 210 &&
+      scopeWorkspace.controlsCollapsed && scopeWorkspace.headingRemoved && scopeWorkspace.helperTextRemoved &&
+      scopeWorkspace.advancedControlsClosed && scopeWorkspace.hasTriggerControls &&
+      scopeWorkspace.hasStatistics && scopeWorkspace.accessibleName === "Oscilloscope waveform",
     JSON.stringify(scopeWorkspace)));
 
   const paletteLabels = await evaluate("[...document.querySelectorAll('#palette button')].map(b => b.textContent.trim())");
@@ -419,12 +425,34 @@ async function main() {
   });
   const dividerStart = dividerScreenPoint(dividerPostHit.wire.x, dividerPostHit.wire.y);
   const dividerDrop = dividerScreenPoint(dividerPostHit.wire.x + 40, dividerPostHit.wire.y + 40);
+  await evaluate(`(() => {
+    const view = window.__electrow.view;
+    view.__originalDrawTerminals = view.drawTerminals;
+    view.__postPreviewProbe = null;
+    view.drawTerminals = function(ctx, element, voltages) {
+      if (this.pointer?.mode === "post" && element.id === "${dividerPostHit.wire.id}") {
+        this.__postPreviewProbe = { x: element.x, y: element.y, x2: element.x2, y2: element.y2 };
+      }
+      return this.__originalDrawTerminals.call(this, ctx, element, voltages);
+    };
+  })()`);
   await send("Input.dispatchMouseEvent", { type: "mousePressed", x: dividerStart.x, y: dividerStart.y, button: "left", buttons: 1, pointerType: "mouse" });
   await wait(50);
   await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: dividerDrop.x, y: dividerDrop.y, buttons: 1, pointerType: "mouse" });
-  await wait(50);
+  await wait(100);
+  const livePostPreview = await evaluate("window.__electrow.view.__postPreviewProbe");
+  results.push(report("terminal drag redraws the component before release",
+    livePostPreview?.x === dividerPostHit.wire.x + 40 &&
+      livePostPreview?.y === dividerPostHit.wire.y + 40,
+    JSON.stringify(livePostPreview)));
   await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: dividerDrop.x, y: dividerDrop.y, button: "left", buttons: 0, pointerType: "mouse" });
   await wait(600);
+  await evaluate(`(() => {
+    const view = window.__electrow.view;
+    view.drawTerminals = view.__originalDrawTerminals;
+    delete view.__originalDrawTerminals;
+    delete view.__postPreviewProbe;
+  })()`);
   const dividerDragged = await evaluate(`(() => ({
     wire: window.__electrow.editor.document.find("${dividerPostHit.wire.id}"),
     resistor: window.__electrow.editor.document.find("${dividerPostHit.resistor.id}"),
@@ -1416,6 +1444,43 @@ async function main() {
     "dragging across the scope zooms to a time range and Reset zoom restores auto view",
     scopeZoom.zoomed && scopeZoom.reset && scopeZoom.resetButtonPresent,
     JSON.stringify(scopeZoom)
+  ));
+
+  const scopeVerticalScale = await evaluate(`(() => {
+    const s = window.__electrow.scope;
+    s.setContinuous();
+    s.clear();
+    const signal = [...s.signals.values()][0];
+    if (!signal) return { ok: false, reason: "no scope channel" };
+    signal.scale = 1;
+    s.addAcquisition({ samples: [
+      { time_s: 0.5, values: { [signal.id]: 100 }, gap_before: false },
+      { time_s: 1, values: { [signal.id]: 2 }, gap_before: false },
+      { time_s: 1.5, values: { [signal.id]: 4 }, gap_before: false },
+      { time_s: 2, values: { [signal.id]: 3 }, gap_before: false }
+    ] });
+    s.viewRange = { start: 1, end: 2 };
+    const labels = [];
+    const originalFillText = s.ctx.fillText;
+    s.ctx.fillText = function(text, ...args) {
+      labels.push(String(text));
+      return originalFillText.call(this, text, ...args);
+    };
+    s.draw();
+    s.ctx.fillText = originalFillText;
+    const axisLabels = labels.filter((text) => text.endsWith(\` \${signal.unit}\`));
+    return {
+      ok: true,
+      axisLabels,
+      excludedOldPeak: !axisLabels.includes(\`100 \${signal.unit}\`),
+      usesVisibleMinMax: axisLabels.includes(\`4.00 \${signal.unit}\`) &&
+        axisLabels.includes(\`2.00 \${signal.unit}\`)
+    };
+  })()`);
+  results.push(report(
+    "scope vertical auto-scale uses only samples in the visible time window",
+    scopeVerticalScale.ok && scopeVerticalScale.excludedOldPeak && scopeVerticalScale.usesVisibleMinMax,
+    JSON.stringify(scopeVerticalScale)
   ));
 
   const scopeCursors = await evaluate(`(() => {

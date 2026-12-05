@@ -1,4 +1,4 @@
-import { GRID, snap, nodeId, terminalPoints, elementBox, routeOrthogonal } from "./circuit.js";
+import { GRID, snap, nodeId, terminalPoints, elementBox, routeOrthogonal, movePostGeometry } from "./circuit.js";
 import { drawSymbol, hitTest, COLORS } from "./symbols.js";
 import { canvasTheme } from "./theme.js";
 
@@ -361,13 +361,21 @@ export class SchematicView {
 
     for (const element of this.document.elements) {
       const preview = this.preview?.ids?.includes(element.id) ? this.preview : null;
-      const shifted = preview
+      let shifted = preview
         ? { ...element, x: element.x + preview.dx, y: element.y + preview.dy,
             x2: element.x2 + preview.dx, y2: element.y2 + preview.dy }
         : element;
+      const postPreview =
+        this.pointer?.mode === "post" &&
+        this.pointer.id === element.id &&
+        this.postPreview;
+      if (postPreview) {
+        shifted = { ...shifted };
+        movePostGeometry(shifted, this.pointer.postIndex, postPreview.x, postPreview.y);
+      }
       const current = currents.get(`i:${element.id}`) || 0;
       drawSymbol(ctx, shifted, { selected: this.selection.has(element.id), current });
-      this.drawTerminals(ctx, shifted, voltages);
+      this.drawTerminals(ctx, shifted, postPreview ? new Map() : voltages);
       this.drawCurrent(ctx, shifted, current);
     }
 

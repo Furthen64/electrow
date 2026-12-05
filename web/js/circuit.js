@@ -488,7 +488,7 @@ function resolveJunctionNode(elements, p, preferred, freshId) {
   return preferred || nodeId(p.x, p.y);
 }
 
-function movePostGeometry(element, postIndex, nx, ny) {
+export function movePostGeometry(element, postIndex, nx, ny) {
   const kind = element.kind;
   if (kind === "ground") {
     element.x = nx;

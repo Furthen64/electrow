@@ -392,9 +392,9 @@
       </section>
 
       <section id="scope-panel" class="panel panel-wide">
-        <h2>Oscilloscope</h2>
-        <p class="hint">Continuous mode rolls; timed capture preserves up to 65,536 samples per channel. Drag across the plot to zoom, or enable A/B cursor mode to place and drag measurement cursors.</p>
-        <div class="scope-toolbar">
+        <details id="scope-controls" class="scope-controls">
+          <summary>Controls</summary>
+          <div class="scope-toolbar">
           <label class="scope-mode-control">Acquisition
             <select id="scope-mode">
               <option value="continuous">Continuous</option>
@@ -435,12 +435,15 @@
                 <tbody id="scope-stats"><tr><td colspan="6" class="muted">No channels.</td></tr></tbody>
               </table>
             </div>
-          </details>
+            </details>
+            </div>
+        </details>
+        <canvas id="scope" class="scope-canvas" tabindex="0" aria-label="Oscilloscope waveform"></canvas>
+        <div class="scope-readouts" aria-live="polite">
+            <span id="scope-readout"></span>
+            <span id="scope-measure-readout"></span>
+            <span id="scope-trigger-info"></span>
         </div>
-        <canvas id="scope" class="scope-canvas" tabindex="0"></canvas>
-        <p id="scope-readout" class="hint">Move the cursor over the scope to read values.</p>
-        <p id="scope-measure-readout" class="hint">A/B measurement: no channels.</p>
-        <p id="scope-trigger-info" class="hint"></p>
         <pre id="scope-csv" class="output" hidden></pre>
       </section>
 
