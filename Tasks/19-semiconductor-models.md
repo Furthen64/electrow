@@ -2,7 +2,7 @@
 
 ## Current behavior
 
-Electrow has a Shockley diode, a simplified BJT, a simplified square-law MOSFET with body-diode support and an explicit bulk-terminal variant, and a four-terminal Vactrol. The MOSFET registry includes generic small-signal and power NMOS presets with optional voltage/current rating warnings. These are simplified built-in models, not vendor device models. Custom diode, BJT and MOSFET model definitions are not yet supported; Vactrol records still lack import support.
+Electrow has a Shockley diode, a simplified BJT, a simplified square-law MOSFET with body-diode support and an explicit bulk-terminal variant, a four-terminal Vactrol and a gate-triggered latching SCR. The MOSFET registry includes generic small-signal and power NMOS presets with optional voltage/current rating warnings. These are simplified built-in models, not vendor device models. Custom diode, BJT and MOSFET model definitions are not yet supported; Vactrol and SCR records still lack import support.
 
 ## Work
 
@@ -12,8 +12,9 @@ Electrow has a Shockley diode, a simplified BJT, a simplified square-law MOSFET 
 - [x] Extend the simplified BJT across cutoff, forward-active and saturation with a two-junction Ebers–Moll model. Use shared BE/BC Shockley parameters, beta-derived equal forward/reverse transport factors, finite exponent limiting and polarity-normalized NPN/PNP behavior. Early effect, junction capacitance and additional presets remain deferred.
 - [x] Add an N/P depletion JFET with named gate/source/drain pins and explicit `IDSS` / pinch-off parameters; cover cutoff, linear and saturation regions with polarity-symmetric, finite solver behavior.
 - [x] Add a distinct three-terminal NPN/PNP Darlington with high composite gain and a two-junction effective base-emitter drop. Leave legacy `bjt` behavior and stored parameters unchanged.
-- [ ] Keep Falstad dump import unsupported for JFET and Darlington until an existing repository import fixture confirms the dump token and parameter layout. These records currently report `unsupported_record` diagnostics rather than being substituted; see [component-models.md](../Docs/component-models.md).
-- [ ] Add remaining common device variants as separate slices: SCR, DIAC, TRIAC, varactor, tunnel diode, unijunction and triode when fixtures establish their switching or operating regions.
+- [x] Add a three-terminal SCR with anode/cathode/gate pins, gate-current triggering, latching, holding-current dropout and deterministic reset. Its simplified threshold and finite-conductance model is documented in [component-models.md](../Docs/component-models.md).
+- [ ] Keep Falstad dump import unsupported for JFET, Darlington and SCR until an existing repository import fixture confirms each dump token and parameter layout. These records currently report `unsupported_record` diagnostics rather than being substituted; see [component-models.md](../Docs/component-models.md).
+- [ ] Add remaining common device variants as separate slices: DIAC, TRIAC, varactor, tunnel diode, unijunction and triode when fixtures establish their switching or operating regions. SCR is implemented; its Falstad dump import remains unsupported without a confirming fixture.
 - [ ] Support custom diode, BJT and MOSFET model definitions in documents, import and the properties dialog. Report parameters whose physical effects the engine cannot reproduce.
 - [ ] Treat fork-specific BJT avalanche and noise as a distinct follow-up with a repeatable seed and hysteresis tests. Track Vactrol placement in [Task 12](12-component-palette-and-properties.md) and dump support in [Task 23](23-subcircuits-examples-and-import-coverage.md).
 
@@ -23,7 +24,8 @@ Electrow has a Shockley diode, a simplified BJT, a simplified square-law MOSFET 
 - [x] Verify both generic NMOS presets use valid model parameters and that rating exceedances produce nonfatal warnings.
 - [x] Verify BJT cutoff leakage, forward-active gain, saturation collector clamping and PNP polarity equivalence; retain the legacy `06-bjt-switching.json` fixture.
 - [x] Verify JFET `IDSS`, pinch-off cutoff and N/P polarity symmetry, and Darlington composite gain, two-junction base-emitter behavior and saturation.
-- [x] Expose both models through registry metadata, validation/defaults, schematic placement, named pins and editable properties. No existing import fixture confirms their dump variants, so import remains explicitly unsupported.
+- [x] Verify SCR forward blocking, gate-trigger pickup, gate-removed latching, holding-current dropout, reset/repeatability and rejected-step rollback; expose its three named pins and editable thresholds through the standard palette/property path.
+- [x] Expose JFET, Darlington and SCR through registry metadata, validation/defaults, schematic placement, named pins and editable properties. No existing import fixture confirms their dump variants, so import remains explicitly unsupported.
 - [ ] Round-trip supported named models and compare the imported circuit with an equivalent Electrow-built circuit.
 
 Electrow entry points are [models.rs](../engine/src/models.rs), [solver.rs](../engine/src/solver.rs), [Falstad element mapping](../engine/src/falstad/elements.rs) and [fixture validation](../engine/tests/validation.rs). The implemented BJT equations, operating-region behavior, remaining simplifications and focused numerical tests are documented in [component-models.md](../Docs/component-models.md). CircuitJS behavior references include `DiodeModel.java`, `LEDElm.java`, `ZenerElm.java`, `TransistorElm.java`, `MosfetElm.java` and `BjtAvalancheModel.java`.

@@ -5,6 +5,7 @@ export const PALETTE = [
   { label: "PNP", group: "Semiconductors", kind: "bjt", defaults: { pnp: 1 } },
   { label: "N-channel JFET", group: "Semiconductors", kind: "jfet", defaults: { p_channel: 0 } },
   { label: "P-channel JFET", group: "Semiconductors", kind: "jfet", defaults: { p_channel: 1 } },
+  { label: "SCR", group: "Semiconductors", kind: "scr", defaults: {} },
   { label: "NPN Darlington", group: "Semiconductors", kind: "darlington", defaults: { pnp: 0 } },
   { label: "PNP Darlington", group: "Semiconductors", kind: "darlington", defaults: { pnp: 1 } },
   { label: "NMOS", group: "Common", kind: "mosfet", defaults: { pnp: 0 } },

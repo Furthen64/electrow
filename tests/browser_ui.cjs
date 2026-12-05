@@ -228,9 +228,9 @@ async function main() {
     JSON.stringify(scopeWorkspace)));
 
   const paletteLabels = await evaluate("[...document.querySelectorAll('#palette button')].map(b => b.textContent.trim())");
-  const expectedPalette = ["NPN", "PNP", "NMOS", "PMOS", "Vactrol", "Resistor", "Sweep source", "Diode", "LED", "Zener", "Switch", "Ground"];
+  const expectedPalette = ["NPN", "PNP", "NMOS", "PMOS", "Vactrol", "SCR", "Resistor", "Sweep source", "Diode", "LED", "Zener", "Switch", "Ground"];
   const palette = paletteLabels.length;
-  results.push(report("palette renders NPN/PNP/NMOS/PMOS/Vactrol and existing components",
+  results.push(report("palette renders NPN/PNP/NMOS/PMOS/Vactrol/SCR and existing components",
     expectedPalette.every((label) => paletteLabels.includes(label)), paletteLabels.join("|")));
   const paletteCategories = await evaluate(`(() => {
     const row = document.querySelector(".schematic-row");
@@ -1985,6 +1985,36 @@ async function main() {
       darlingtonEditor.terminals.some((name) => name.startsWith("emitter")) &&
       darlingtonEditor.fields.includes("beta") && darlingtonEditor.editedBeta === 2000,
     JSON.stringify({ jfetEditor, darlingtonEditor })
+  ));
+  await placeOnCanvas("SCR", -120, 120);
+  const scrEditor = await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    const device = e.document.elements.find((element) => element.kind === "scr");
+    const terminals = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((item) => item.textContent);
+    const fields = [...document.querySelectorAll("#properties-panel .prop-input")];
+    const holding = fields.find((field) => field.dataset.key === "holding_current_a");
+    if (holding) {
+      holding.value = "8m";
+      holding.dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+    return {
+      exists: Boolean(device),
+      terminals,
+      fields: fields.map((field) => field.dataset.key),
+      editedHolding: e.document.find(device?.id)?.params.holding_current_a
+    };
+  })()`);
+  results.push(report(
+    "SCR palette placement exposes named anode/cathode/gate pins and editable thresholds",
+    scrEditor.exists &&
+      scrEditor.terminals.some((name) => name.startsWith("anode")) &&
+      scrEditor.terminals.some((name) => name.startsWith("cathode")) &&
+      scrEditor.terminals.some((name) => name.startsWith("gate")) &&
+      scrEditor.fields.includes("gate_trigger_current_a") &&
+      scrEditor.fields.includes("holding_current_a") &&
+      scrEditor.editedHolding === 0.008,
+    JSON.stringify(scrEditor)
   ));
 
   const repro = await evaluate(`(async () => {

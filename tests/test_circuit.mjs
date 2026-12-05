@@ -4,6 +4,7 @@ import {
   terminalPoints,
   TERMINAL_SWAP_PAIRS,
   GRID,
+  nodeId,
 } from "../web/js/circuit.js";
 
 let failures = 0;
@@ -49,7 +50,7 @@ doc.undo();
 // originals untouched by duplicate
 check("originals unchanged", JSON.stringify(doc.find(r).nodes) === origNodes);
 
-// ---- rotate: terminal identity stable
+// ---- rotate: connectivity follows terminal geometry
 const before = doc.find(t);
 const nodesBefore = JSON.stringify(before.nodes);
 const geoBefore = [before.x, before.y, before.x2, before.y2].join(",");
@@ -58,7 +59,11 @@ const cyBefore = (before.y + before.y2) / 2;
 const token = doc.rotateSelection([t], 90);
 check("rotate token", !!token);
 const after = doc.find(t);
-check("rotate nodes unchanged", JSON.stringify(after.nodes) === nodesBefore);
+check(
+  "rotate nodes follow geometry",
+  JSON.stringify(after.nodes) === JSON.stringify(terminalPoints(after).map(({ x, y }) => nodeId(x, y))),
+);
+check("rotate moved terminal nodes", JSON.stringify(after.nodes) !== nodesBefore);
 check("rotate center stable", Math.abs((after.x + after.x2) / 2 - cxBefore) <= GRID / 2 && Math.abs((after.y + after.y2) / 2 - cyBefore) <= GRID / 2, `${geoBefore} -> ${[after.x,after.y,after.x2,after.y2].join(",")}`);
 // terminal points count unchanged
 check("rotate terminal count", terminalPoints(after).length === terminalPoints(before).length);
@@ -73,7 +78,11 @@ const preCx = (preMirror.x + preMirror.x2) / 2;
 const mToken = doc.mirrorSelection([t], "horizontal");
 check("mirror token", !!mToken);
 const m = doc.find(t);
-check("mirror nodes unchanged", JSON.stringify(m.nodes) === nodesBefore);
+check(
+  "mirror nodes follow geometry",
+  JSON.stringify(m.nodes) === JSON.stringify(terminalPoints(m).map(({ x, y }) => nodeId(x, y))),
+);
+check("mirror moved terminal nodes", JSON.stringify(m.nodes) !== nodesBefore);
 check("mirror horizontal swaps x", m.x + preMirror.x === 2 * preCx && m.x2 + preMirror.x2 === 2 * preCx, `${m.x},${m.x2} vs ${preMirror.x},${preMirror.x2}`);
 doc.undo();
 
@@ -100,10 +109,11 @@ const mpToken = doc.movePost(r, 1, 240, 140);
 check("movePost token", !!mpToken);
 const rMoved = doc.find(r);
 check("movePost geometry", rMoved.x2 === 240 && rMoved.y2 === 140, `${rMoved.x2},${rMoved.y2}`);
-check("movePost nodes unchanged", JSON.stringify(rMoved.nodes) === rNodesBefore);
 // wire sharing node nB at post0... wire w has node nB at slot0; its endpoint should follow
 const wMoved = doc.find(w);
 check("movePost wire endpoint follows", wMoved.x === 240 && wMoved.y === 140, `${wMoved.x},${wMoved.y}`);
+check("movePost assigns node from new position", rMoved.nodes[1] === nodeId(240, 140) && rMoved.nodes[1] !== JSON.parse(rNodesBefore)[1]);
+check("movePost keeps moved wire connected", rMoved.nodes[1] === wMoved.nodes[0]);
 doc.undo();
 
 // bjt derived post 2 (emitter) -> adjusts x2/y2
@@ -112,9 +122,17 @@ const tBefore = { ...doc.find(t) };
 doc.movePost(t, 2, 500, 500);
 const tMoved = doc.find(t);
 check("movePost bjt emitter", tMoved.x2 === 500 && tMoved.y2 === 500 - 2 * GRID, `${tMoved.x2},${tMoved.y2}`);
-check("movePost bjt nodes unchanged", JSON.stringify(tMoved.nodes) === tNodesBefore);
 const emitter = terminalPoints(tMoved)[2];
 check("movePost emitter point", emitter.x === 500 && emitter.y === 500, `${emitter.x},${emitter.y}`);
+const tPoints = terminalPoints(tMoved);
+check("movePost bjt fixed terminal keeps its node", tMoved.nodes[0] === JSON.parse(tNodesBefore)[0]);
+check(
+  "movePost bjt derived posts follow geometry",
+  tMoved.nodes[1] === nodeId(tPoints[1].x, tPoints[1].y) &&
+    tMoved.nodes[2] === nodeId(emitter.x, emitter.y) &&
+    tMoved.nodes[1] !== JSON.parse(tNodesBefore)[1] &&
+    tMoved.nodes[2] !== JSON.parse(tNodesBefore)[2],
+);
 doc.undo();
 
 // ---- clipboard insert
@@ -148,7 +166,8 @@ check("insertCopies originals intact", doc.find(r).x === 100 && doc.find(r).y ==
   const moved = d2.find(dup[0]);
   check("acceptance move+rotate pin order stable", moved.nodes.join(",") === dupA.nodes.join(","));
   check("acceptance move+rotate id stable", moved.id === dup[0]);
-  check("acceptance internal conn survives move+rotate", d2.find(dup[1]).nodes[0] === moved.nodes[1]);
+  check("acceptance moved pins follow geometry", JSON.stringify(moved.nodes) === JSON.stringify(terminalPoints(moved).map(({ x, y }) => nodeId(x, y))));
+  check("acceptance moved device disconnects from stationary wire", d2.find(dup[1]).nodes[0] !== moved.nodes[1]);
   check("acceptance original pin order stable", JSON.stringify(orig[0].nodes) === JSON.stringify(["nC","nD","nE"]));
 }
 
@@ -175,7 +194,9 @@ check("insertCopies originals intact", doc.find(r).x === 100 && doc.find(r).y ==
   const d4 = new CircuitDocument();
   const r4 = d4.add("resistor", 100, 100, 200, 100, null, null, ["nA", "nB"]);
   d4.moveSelection([r4], 60, 40);
-  check("plain move keeps logical nodes", JSON.stringify(d4.find(r4).nodes) === JSON.stringify(["nA", "nB"]));
+  const moved = d4.find(r4);
+  check("plain move nodes follow geometry", JSON.stringify(moved.nodes) === JSON.stringify([nodeId(160, 140), nodeId(260, 140)]));
+  check("plain move leaves old positions disconnected", JSON.stringify(moved.nodes) !== JSON.stringify(["nA", "nB"]));
 }
 
 {

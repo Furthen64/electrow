@@ -745,7 +745,7 @@ function buildTerminalInputs(kind) {
   const container = document.getElementById("build-nodes");
   container.replaceChildren();
   const registry = editor.registryFor(kind);
-  const terminals = registry?.terminals || { bjt: ["base","collector","emitter"], mosfet: ["gate","source","drain"], mosfet_body: ["gate","source","drain","body"], vactrol: ["led_anode","led_cathode","cell_a","cell_b"] }[kind] || ["a","b"];
+  const terminals = registry?.terminals || { bjt: ["base","collector","emitter"], mosfet: ["gate","source","drain"], mosfet_body: ["gate","source","drain","body"], vactrol: ["led_anode","led_cathode","cell_a","cell_b"], scr: ["anode","cathode","gate"] }[kind] || ["a","b"];
   for (let index = 0; index < terminals.length; index += 1) {
     const wrap = document.createElement("label");
     wrap.className = "build-node-field";

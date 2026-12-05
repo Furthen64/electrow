@@ -213,6 +213,13 @@ pub struct ElementState {
     pub v5: f64,
     pub coil_i: Vec<f64>,
     pub coil_v: Vec<f64>,
+    pub scr_latched: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScrStepState {
+    VerifyPickup,
+    Settled,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1040,6 +1047,7 @@ impl Circuit {
                                 v5: 0.0,
                                 coil_i: Vec::new(),
                                 coil_v: Vec::new(),
+                                scr_latched: false,
                             },
                         );
                     }
@@ -1063,6 +1071,7 @@ impl Circuit {
                                 v5: 0.0,
                                 coil_i: Vec::new(),
                                 coil_v: Vec::new(),
+                                scr_latched: false,
                             },
                         );
                     }
@@ -1097,6 +1106,7 @@ impl Circuit {
                                 v5: 0.0,
                                 coil_i: Vec::new(),
                                 coil_v: Vec::new(),
+                                scr_latched: false,
                             },
                         );
                     }
@@ -2589,6 +2599,49 @@ impl Circuit {
                     matrix.stamp_current(a, b, ieq);
                     meta.insert(element.id.clone(), ElementMeta::Passive { g, ieq });
                 }
+                "scr" => {
+                    let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
+                    let on_voltage = element.params.get("on_voltage_v").copied().unwrap_or(1.0);
+                    let on_resistance = element
+                        .params
+                        .get("on_resistance_ohm")
+                        .copied()
+                        .unwrap_or(1.0);
+                    let off_conductance = element
+                        .params
+                        .get("off_conductance_s")
+                        .copied()
+                        .unwrap_or(1e-9);
+                    let anode_cathode = (previous.v - previous.v2).clamp(-1e6, 1e6);
+                    if previous.scr_latched && anode_cathode > on_voltage {
+                        let conductance = 1.0 / on_resistance;
+                        matrix.stamp_conductance(a, b, conductance);
+                        matrix.stamp_current(a, b, -conductance * on_voltage);
+                    } else {
+                        matrix.stamp_conductance(a, b, off_conductance);
+                    }
+
+                    let gate_forward_voltage = element
+                        .params
+                        .get("gate_forward_voltage_v")
+                        .copied()
+                        .unwrap_or(0.6);
+                    let gate_resistance = element
+                        .params
+                        .get("gate_resistance_ohm")
+                        .copied()
+                        .unwrap_or(100.0);
+                    let gate = idxs[2];
+                    let gate_cathode = (previous.v3 - previous.v2).clamp(-1e6, 1e6);
+                    if gate_cathode > gate_forward_voltage {
+                        let conductance = 1.0 / gate_resistance;
+                        matrix.stamp_conductance(gate, b, conductance);
+                        matrix.stamp_current(gate, b, -conductance * gate_forward_voltage);
+                    } else {
+                        matrix.stamp_conductance(gate, b, off_conductance);
+                    }
+                    meta.insert(element.id.clone(), ElementMeta::None);
+                }
                 "vactrol" => {
                     let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
                     let (led_current, g_led) = Self::vactrol_led_current(previous.v);
@@ -2931,6 +2984,32 @@ impl Circuit {
                     }
                 }
                 _ => match element.kind.as_str() {
+                    "scr" => {
+                        let cathode = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
+                        let gate = self.node_index.get(&element.nodes[2]).copied().unwrap_or(0);
+                        let cathode_voltage = voltages.get(cathode).copied().unwrap_or(0.0);
+                        let gate_voltage = voltages.get(gate).copied().unwrap_or(0.0);
+                        let on_voltage = element.params.get("on_voltage_v").copied().unwrap_or(1.0);
+                        let on_resistance = element
+                            .params
+                            .get("on_resistance_ohm")
+                            .copied()
+                            .unwrap_or(1.0);
+                        let off_conductance = element
+                            .params
+                            .get("off_conductance_s")
+                            .copied()
+                            .unwrap_or(1e-9);
+                        let anode_cathode = voltage.clamp(-1e6, 1e6);
+                        entry.i = if entry.scr_latched && anode_cathode > on_voltage {
+                            (anode_cathode - on_voltage) / on_resistance
+                        } else {
+                            off_conductance * anode_cathode
+                        };
+                        entry.v = voltages.get(a).copied().unwrap_or(0.0);
+                        entry.v2 = cathode_voltage;
+                        entry.v3 = gate_voltage;
+                    }
                     "bjt" | "darlington" => {
                         let pnp = element.params.get("pnp").copied().unwrap_or(0.0);
                         let beta = element.params.get("beta").copied().unwrap_or(100.0);
@@ -3131,6 +3210,7 @@ impl Circuit {
         working: &mut State,
         dt: f64,
         dc: bool,
+        scr_transitions: &mut HashMap<String, ScrStepState>,
     ) -> f64 {
         let element = &self.elements[index];
         let id = element.id.clone();
@@ -3149,6 +3229,106 @@ impl Circuit {
                 } else {
                     new_voltage
                 };
+            }
+            "scr" => {
+                let anode = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
+                let cathode = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
+                let gate = self.node_index.get(&element.nodes[2]).copied().unwrap_or(0);
+                let va = voltages.get(anode).copied().unwrap_or(0.0).clamp(-1e6, 1e6);
+                let vk = voltages
+                    .get(cathode)
+                    .copied()
+                    .unwrap_or(0.0)
+                    .clamp(-1e6, 1e6);
+                let vg = voltages.get(gate).copied().unwrap_or(0.0).clamp(-1e6, 1e6);
+                let previous = working.elements.entry(id.clone()).or_default();
+                let on_voltage = element.params.get("on_voltage_v").copied().unwrap_or(1.0);
+                let was_on_branch = previous.scr_latched
+                    && (previous.v - previous.v2).clamp(-1e6, 1e6) > on_voltage;
+                let raw_change = (va - previous.v)
+                    .abs()
+                    .max((vk - previous.v2).abs())
+                    .max((vg - previous.v3).abs());
+                let limit = self.settings.max_diode_step_v;
+                let clamp = |new: f64, old: f64| {
+                    if (new - old).abs() > limit {
+                        old + (new - old).signum() * limit
+                    } else {
+                        new
+                    }
+                };
+                previous.v = clamp(va, previous.v);
+                previous.v2 = clamp(vk, previous.v2);
+                previous.v3 = clamp(vg, previous.v3);
+                change = raw_change;
+
+                if !dc {
+                    let vak = (va - vk).clamp(-1e6, 1e6);
+                    let on_resistance = element
+                        .params
+                        .get("on_resistance_ohm")
+                        .copied()
+                        .unwrap_or(1.0);
+                    let holding_current = element
+                        .params
+                        .get("holding_current_a")
+                        .copied()
+                        .unwrap_or(5e-3);
+                    let anode_current = if vak > on_voltage {
+                        (vak - on_voltage) / on_resistance
+                    } else {
+                        0.0
+                    };
+                    let transition = if previous.scr_latched
+                        && scr_transitions.get(&id).copied() == Some(ScrStepState::VerifyPickup)
+                    {
+                        if was_on_branch {
+                            scr_transitions.insert(id.clone(), ScrStepState::Settled);
+                            anode_current < holding_current
+                        } else {
+                            false
+                        }
+                    } else if previous.scr_latched {
+                        !scr_transitions.contains_key(&id) && anode_current < holding_current
+                    } else {
+                        let gate_forward_voltage = element
+                            .params
+                            .get("gate_forward_voltage_v")
+                            .copied()
+                            .unwrap_or(0.6);
+                        let gate_resistance = element
+                            .params
+                            .get("gate_resistance_ohm")
+                            .copied()
+                            .unwrap_or(100.0);
+                        let trigger_current = element
+                            .params
+                            .get("gate_trigger_current_a")
+                            .copied()
+                            .unwrap_or(1e-3);
+                        let gate_voltage = (vg - vk).clamp(-1e6, 1e6);
+                        let gate_current =
+                            ((gate_voltage - gate_forward_voltage) / gate_resistance).max(0.0);
+                        vak > 0.0
+                            && !scr_transitions.contains_key(&id)
+                            && gate_current >= trigger_current
+                    };
+                    if transition {
+                        previous.scr_latched = !previous.scr_latched;
+                        let transition_state = if previous.scr_latched {
+                            ScrStepState::VerifyPickup
+                        } else {
+                            ScrStepState::Settled
+                        };
+                        scr_transitions.insert(id, transition_state);
+                        change = change.max(self.settings.convergence_tolerance_v * 2.0);
+                    } else if previous.scr_latched
+                        && was_on_branch
+                        && scr_transitions.get(&id).copied() == Some(ScrStepState::VerifyPickup)
+                    {
+                        scr_transitions.insert(id, ScrStepState::Settled);
+                    }
+                }
             }
             "vactrol" => {
                 let anode = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
@@ -3320,6 +3500,7 @@ impl Circuit {
                     "diode"
                         | "led"
                         | "zener"
+                        | "scr"
                         | "bjt"
                         | "darlington"
                         | "jfet"
@@ -3331,6 +3512,7 @@ impl Circuit {
             .map(|(index, _)| index)
             .collect();
         let mut iterations = 0;
+        let mut scr_transitions = HashMap::new();
         let mut matrix = std::mem::take(&mut self.scratch);
         loop {
             let stamp_start = if self.perf.enabled {
@@ -3354,7 +3536,14 @@ impl Circuit {
             let voltages = self.extract_voltages(&solution);
             let mut max_change = 0.0;
             for &index in &nonlinear_indices {
-                let change = self.update_nonlinear(index, &voltages, &mut working, dt, false);
+                let change = self.update_nonlinear(
+                    index,
+                    &voltages,
+                    &mut working,
+                    dt,
+                    false,
+                    &mut scr_transitions,
+                );
                 if change > max_change {
                     max_change = change;
                 }
@@ -3389,6 +3578,7 @@ impl Circuit {
                     "diode"
                         | "led"
                         | "zener"
+                        | "scr"
                         | "bjt"
                         | "darlington"
                         | "jfet"
@@ -3402,13 +3592,21 @@ impl Circuit {
         let mut matrix = std::mem::take(&mut self.scratch);
         let mut iterations = 0u32;
         let mut max_change: f64;
+        let mut no_scr_transitions = HashMap::new();
         loop {
             let assembly = self.assemble(&mut matrix, &working, 1.0, true)?;
             let solution = lu_solve_in_place(&mut matrix.a, &mut matrix.b)?;
             let voltages = self.extract_voltages(&solution);
             max_change = 0.0;
             for &index in &nonlinear_indices {
-                let change = self.update_nonlinear(index, &voltages, &mut working, 0.0, true);
+                let change = self.update_nonlinear(
+                    index,
+                    &voltages,
+                    &mut working,
+                    0.0,
+                    true,
+                    &mut no_scr_transitions,
+                );
                 if change > max_change {
                     max_change = change;
                 }
@@ -5443,6 +5641,105 @@ mod tests {
             "linear-region ID={n_current}"
         );
         assert!((n_current - p_current).abs() < 1e-9);
+    }
+
+    fn scr_test_circuit(gate_voltage: f64, supply_voltage: f64) -> Circuit {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("supply", "voltage_source", &["supply", "gnd"]),
+                op_add("feed", "resistor", &["supply", "anode"]),
+                op_add("gate_drive", "voltage_source", &["gate", "gnd"]),
+                op_add("scr", "scr", &["anode", "gnd", "gate"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "supply", VOLT, supply_voltage);
+        param(&mut circuit, "feed", OHM, 100.0);
+        param(&mut circuit, "gate_drive", VOLT, gate_voltage);
+        circuit
+    }
+
+    fn scr_is_latched(circuit: &Circuit) -> bool {
+        circuit
+            .state
+            .elements
+            .get("scr")
+            .is_some_and(|state| state.scr_latched)
+    }
+
+    #[test]
+    fn scr_blocks_forward_current_without_gate_drive() {
+        let mut circuit = scr_test_circuit(0.0, 5.0);
+        assert!(!circuit.step(5e-6, 1).failed);
+        assert!(!scr_is_latched(&circuit));
+        assert!(circuit.measurement("scr", "current").unwrap().abs() < 1e-8);
+        assert!(circuit.measurement("scr", "voltage").unwrap() > 4.9);
+    }
+
+    #[test]
+    fn scr_gate_trigger_picks_up_and_latches_after_gate_is_removed() {
+        let mut circuit = scr_test_circuit(1.0, 5.0);
+        assert!(!circuit.step(5e-6, 1).failed);
+        assert!(scr_is_latched(&circuit));
+        let picked_up_current = circuit.measurement("scr", "current").unwrap();
+        assert!(picked_up_current > 0.02, "{picked_up_current}");
+
+        param(&mut circuit, "gate_drive", VOLT, 0.0);
+        assert!(!circuit.step(5e-6, 1).failed);
+        assert!(scr_is_latched(&circuit));
+        assert!(circuit.measurement("scr", "current").unwrap() > 0.02);
+    }
+
+    #[test]
+    fn scr_does_not_latch_when_gate_trigger_cannot_reach_holding_current() {
+        let mut circuit = scr_test_circuit(1.0, 1.05);
+        assert!(!circuit.step(5e-6, 1).failed);
+        assert!(
+            !scr_is_latched(&circuit),
+            "state {:?}, current {}",
+            circuit.state.elements.get("scr"),
+            circuit.measurement("scr", "current").unwrap()
+        );
+        param(&mut circuit, "supply", VOLT, 5.0);
+        assert!(!circuit.step(5e-6, 1).failed);
+        assert!(scr_is_latched(&circuit));
+    }
+
+    #[test]
+    fn scr_drops_out_below_holding_current() {
+        let mut circuit = scr_test_circuit(1.0, 5.0);
+        assert!(!circuit.step(5e-6, 1).failed);
+        assert!(scr_is_latched(&circuit));
+        param(&mut circuit, "gate_drive", VOLT, 0.0);
+        param(&mut circuit, "supply", VOLT, 1.05);
+        assert!(!circuit.step(5e-6, 1).failed);
+        assert!(!scr_is_latched(&circuit));
+        assert!(circuit.measurement("scr", "current").unwrap().abs() < 1e-7);
+    }
+
+    #[test]
+    fn scr_reset_clears_latch_and_repeats_trigger_deterministically() {
+        let mut circuit = scr_test_circuit(1.0, 5.0);
+        assert!(!circuit.step(5e-6, 1).failed);
+        let first = circuit.measurement("scr", "current").unwrap();
+        assert!(scr_is_latched(&circuit));
+        circuit.reset();
+        assert!(!scr_is_latched(&circuit));
+        assert!(!circuit.step(5e-6, 1).failed);
+        assert!(scr_is_latched(&circuit));
+        let repeated = circuit.measurement("scr", "current").unwrap();
+        assert!((first - repeated).abs() < 1e-12);
+    }
+
+    #[test]
+    fn scr_rejected_attempt_does_not_commit_latch() {
+        let mut circuit = scr_test_circuit(1.0, 5.0);
+        circuit.settings.max_iterations = 1;
+        let outcome = circuit.step(5e-6, 1);
+        assert!(outcome.failed);
+        assert!(!scr_is_latched(&circuit));
+        assert_eq!(circuit.time_s(), 0.0);
     }
 
     #[test]

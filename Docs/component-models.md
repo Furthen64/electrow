@@ -24,6 +24,7 @@ Conventions: positive current flows from terminal 0 to terminal 1 (or across the
 | `bjt` | base, collector, emitter | Simplified two-junction Ebers–Moll BJT |
 | `jfet` | gate, source, drain | Depletion JFET, polarity selected by `p_channel` |
 | `darlington` | base, collector, emitter | Effective composite-gain, two-junction BE Darlington approximation |
+| `scr` | anode, cathode, gate | Gate-triggered latching rectifier with anode holding-current dropout |
 | `mosfet` | gate, source, drain | Simplified square-law MOSFET; optional body diodes tied to source (NMOS) or drain (PMOS) |
 | `mosfet_body` | gate, source, drain, body | Simplified MOSFET with an explicit bulk terminal and body diodes |
 | `vactrol` | led_anode, led_cathode, cell_a, cell_b | Resistive optocoupler: LED drives an isolated first-order conductance cell |
@@ -57,6 +58,13 @@ Conventions: positive current flows from terminal 0 to terminal 1 (or across the
 | `darlington` | `is_a` | 1e-12 | positive, at most 1e-3 A |
 | `darlington` | `emission` | 1.0 | [1e-3, 100] |
 | `darlington` | `pnp` | 0.0 | binary (0 = NPN, 1 = PNP) |
+| `scr` | `gate_trigger_current_a` | 1e-3 | positive; at most 1e3 A |
+| `scr` | `gate_forward_voltage_v` | 0.6 | positive; at most 100 V |
+| `scr` | `gate_resistance_ohm` | 100.0 | [1e-6, 1e9] ohm |
+| `scr` | `holding_current_a` | 5e-3 | positive; at most 1e6 A |
+| `scr` | `on_voltage_v` | 1.0 | positive; at most 1e3 V |
+| `scr` | `on_resistance_ohm` | 1.0 | [1e-6, 1e9] ohm |
+| `scr` | `off_conductance_s` | 1e-9 | positive; at most 1e3 S |
 | `mosfet` | `pnp` | 0.0 | binary (0 = NMOS, 1 = PMOS) |
 | `mosfet` | `vt` | 1.5 | finite |
 | `mosfet` | `beta` | 0.02 | positive |
@@ -111,6 +119,14 @@ Three terminals are base, collector, emitter. `pnp` selects NPN/PNP. The model r
 
 This is a three-terminal effective approximation, not an internally resolved pair of BJTs: it has no hidden intermediate base node, separate transistor gains/saturation currents, unequal component temperatures, storage time or parasitics. It is intentionally a separate kind from `bjt`; legacy `bjt` documents and their defaults are not reinterpreted.
 
+### `scr` (simplified silicon-controlled rectifier)
+
+The terminal order is anode, cathode, gate. The default unlatched model blocks forward anode current apart from the finite `off_conductance_s` leakage. The gate-cathode junction is piecewise linear: below `gate_forward_voltage_v` its leakage uses that same small conductance; above the knee its current is `(Vgate - Vcathode - gate_forward_voltage_v) / gate_resistance_ohm`. A gate current at or above `gate_trigger_current_a` triggers the SCR only when the anode is forward biased and the resulting on-branch current reaches `holding_current_a`; a gate pulse alone cannot latch it below holding current.
+
+The on-state is a finite piecewise-linear branch: for `Vak > on_voltage_v`, anode current is `(Vak - on_voltage_v) / on_resistance_ohm`; otherwise the off-state leakage applies. Once triggered, the solver retains the latch until that anode current is below `holding_current_a`. Each SCR may change latch state at most once per accepted time step, preventing Newton iterations from repeatedly toggling it. The latch is staged with the solver's working state and committed only after the step converges; rejected attempts cannot alter it. DC operating-point solves do not trigger or reset it. Reset/load starts unlatched, so repeating the same input sequence is deterministic.
+
+The solver clamps SCR terminal differences to ±1e6 V and limits each SCR voltage update using the diode-step limiter. Positive resistance bounds prevent unbounded on/gate conductance, and the finite off conductance bounds the blocking state. This is a numerical threshold model, not an SCR vendor model: it omits turn-on delay, reverse-breakdown behavior, temperature, commutation physics, dynamic resistance changes and holding-current behavior during an individual timestep. No repository import fixture confirms an SCR dump token or parameter layout, so SCR import remains unsupported and must surface the standard `unsupported_record` diagnostic rather than substituting another model.
+
 ### `mosfet` and `mosfet_body` (simplified)
 Falstad-style square-law model. Terminal order is gate, source, drain, followed by body for `mosfet_body`. For the three-terminal kind, body is tied internally to source for NMOS and drain for PMOS. Body diodes are disabled by default on `mosfet` to preserve existing documents; `mosfet_body` defaults to enabled. `body_diode` can explicitly enable or disable them on either kind.
 
@@ -146,6 +162,8 @@ Regression tests live in `engine/src/solver.rs` and `engine/src/models.rs`.
 - `jfet_p_channel_is_the_voltage_polarity_mirror`: complementary channel operation produces mirrored terminal voltages and equal normalized current.
 - `darlington_has_composite_gain_and_two_junction_be_drop`: verifies gain and a base-emitter voltage above a single-junction BJT operating point.
 - `darlington_saturation_clamps_collector_and_remains_finite`: verifies collector clamping under overdrive.
+- `scr_blocks_forward_current_without_gate_drive`, `scr_gate_trigger_picks_up_and_latches_after_gate_is_removed`, `scr_does_not_latch_when_gate_trigger_cannot_reach_holding_current`, and `scr_drops_out_below_holding_current`: cover blocking, pickup/latching and holding-current dropout.
+- `scr_reset_clears_latch_and_repeats_trigger_deterministically` and `scr_rejected_attempt_does_not_commit_latch`: ensure reset reproducibility and accepted-step-only state commits.
 - `bjt_switching_fixture`: legacy active-region fixture (`tests/fixtures/06-bjt-switching.json`) remains valid.
 - `mosfet_linear_region_matches_analytic_ids`: NMOS in linear region (VGS = 5 V, VDS = 3 V, vt = 1.5, beta = 0.02); `ids` matches the analytic `beta * ((vgs - vt) * vds - vds^2 / 2)` within 5 mA.
 - `mosfet_body_diode_clamps_nmos_and_pmos_loads`: both polarities forward-bias the correctly oriented body diode.
@@ -156,7 +174,7 @@ Regression tests live in `engine/src/solver.rs` and `engine/src/models.rs`.
 - `unsupported_kind_is_rejected_at_add_time`: unknown kinds are rejected by `apply_operations`.
 - `models::tests::registry_covers_supported_kinds`: the registry lists every supported kind.
 
-JFET and Darlington placement, named terminal labels and properties controls are provided through the registry-backed browser editor. No repository import fixture confirms their Falstad dump identifiers/parameter layouts yet, so import deliberately remains unsupported: unknown textual element tokens produce `unsupported_record` with an `unknown dump type` reason, while unrecognized numeric element IDs produce `unsupported_record` with a `numeric type id ... is not supported` reason. Do not silently map these records to `bjt` or `mosfet`.
+JFET, Darlington and SCR placement, named terminal labels and properties controls are provided through the registry-backed browser editor. No repository import fixture confirms their Falstad dump identifiers/parameter layouts yet, so import deliberately remains unsupported: unknown textual element tokens produce `unsupported_record` with an `unknown dump type` reason, while unrecognized numeric element IDs produce `unsupported_record` with a `numeric type id ... is not supported` reason. Do not silently map these records to `bjt`, `mosfet` or another device model.
 
 ## Open questions / deferred
 

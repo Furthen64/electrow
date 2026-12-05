@@ -38,6 +38,7 @@ export const TERMINALS = {
   bjt: 3,
   jfet: 3,
   darlington: 3,
+  scr: 3,
   mosfet: 3,
   mosfet_body: 4,
   vactrol: 4,
@@ -189,6 +190,7 @@ export function terminalPoints(element) {
   if (kind === "bjt" || kind === "jfet" || kind === "darlington" || kind === "mosfet") {
     return [{ x, y }, { x: x2, y: y2 }, { x: x2, y: y2 + GRID * 2 }];
   }
+  if (kind === "scr") return [{ x, y }, { x: x2, y: y2 }, { x: x2, y: y2 + GRID * 2 }];
   if (kind === "mosfet_body") {
     return [
       { x, y },
@@ -312,6 +314,15 @@ export const DEFAULT_PARAMS = {
   bjt: { beta: 100, is_a: 1e-12, emission: 1, pnp: 0 },
   jfet: { idss_a: 0.01, pinch_off_v: 4, p_channel: 0 },
   darlington: { beta: 10000, is_a: 1e-12, emission: 1, pnp: 0 },
+  scr: {
+    gate_trigger_current_a: 1e-3,
+    gate_forward_voltage_v: 0.6,
+    gate_resistance_ohm: 100,
+    holding_current_a: 5e-3,
+    on_voltage_v: 1,
+    on_resistance_ohm: 1,
+    off_conductance_s: 1e-9,
+  },
   mosfet: { pnp: 0, vt: 1.5, beta: 0.02, body_diode: 0, max_vds_v: 0, max_id_a: 0 },
   mosfet_body: { pnp: 0, vt: 1.5, beta: 0.02, body_diode: 1, max_vds_v: 0, max_id_a: 0 },
   transformer: {
@@ -394,6 +405,7 @@ export const TERMINAL_SWAP_PAIRS = {
   bjt: [[1, 2]],
   jfet: [[1, 2]],
   darlington: [[1, 2]],
+  scr: [[0, 1]],
   mosfet: [[1, 2]],
   mosfet_body: [[1, 2]],
   vactrol: [[0, 1], [2, 3]],
@@ -483,7 +495,7 @@ function movePostGeometry(element, postIndex, nx, ny) {
     element.y = ny;
     return;
   }
-  if (kind === "bjt" || kind === "jfet" || kind === "darlington" || kind === "mosfet") {
+  if (kind === "bjt" || kind === "jfet" || kind === "darlington" || kind === "mosfet" || kind === "scr") {
     if (postIndex === 0) { element.x = nx; element.y = ny; }
     else if (postIndex === 1) { element.x2 = nx; element.y2 = ny; }
     else { element.x2 = nx; element.y2 = ny - GRID * 2; }
@@ -700,8 +712,8 @@ export class CircuitDocument {
   }
 
   // Rotate selected elements `degrees` (screen-clockwise) around each element's
-  // own center, snapped to the grid. Node order and terminal identity are
-  // untouched; connectivity is unchanged. One undo action.
+  // own center, snapped to the grid. Pin order is unchanged; position-derived
+  // connectivity updates with the terminal geometry. One undo action.
   rotateSelection(ids, degrees = 90) {
     const idSet = new Set(ids);
     const radians = (degrees * Math.PI) / 180;
@@ -726,8 +738,9 @@ export class CircuitDocument {
   }
 
   // Mirror selected elements across their own center. axis "horizontal" flips
-  // left/right, "vertical" flips top/bottom. Node order and terminal identity
-  // are untouched; connectivity is unchanged. One undo action.
+  // left/right, "vertical" flips top/bottom. Pin order is unchanged;
+  // position-derived connectivity updates with the terminal geometry.
+  // One undo action.
   mirrorSelection(ids, axis = "horizontal") {
     const idSet = new Set(ids);
     if (!this.elements.some((element) => idSet.has(element.id))) return null;
@@ -777,8 +790,9 @@ export class CircuitDocument {
   }
 
   // Move one terminal post to (x, y) snapped to the grid, updating element
-  // geometry (including derived posts) and re-rendering wire endpoints that
-  // share the post's node id. Connectivity is unchanged. One undo action.
+  // geometry (including derived posts) and following wire endpoints that share
+  // the old node id. Other terminals stay in place and may disconnect.
+  // One undo action.
   movePost(id, postIndex, x, y) {
     const element = this.find(id);
     if (!element || !Number.isInteger(postIndex)) return null;

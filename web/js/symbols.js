@@ -28,6 +28,7 @@ const COLORS = {
   bjt: "#8fd0b7",
   jfet: "#8fd0b7",
   darlington: "#8fd0b7",
+  scr: "#ffb07a",
   mosfet: "#b9a7ff",
   vactrol: "#f0a6c8",
   transformer: "#c3a6ff",
@@ -391,6 +392,28 @@ const symbols = {
     line(ctx, x1, y1, cx - 10 * Math.cos(a), cy - 10 * Math.sin(a), 2, COLORS.zener);
     line(ctx, cx + 10 * Math.cos(a), cy + 10 * Math.sin(a), x2, y2, 2, COLORS.zener);
     label(ctx, "ZENER", cx, cy - 22, COLORS.zener);
+  },
+  scr(ctx, element) {
+    const [x1, y1, x2, y2] = endpoints(element);
+    const cx = (x1 + x2) / 2;
+    const cy = (y1 + y2) / 2;
+    const a = angle(element);
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(a);
+    ctx.beginPath();
+    ctx.moveTo(-10, -10);
+    ctx.lineTo(7, 0);
+    ctx.lineTo(-10, 10);
+    ctx.closePath();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = COLORS.scr;
+    ctx.stroke();
+    line(ctx, 8, -12, 8, 12, 3, COLORS.scr);
+    ctx.restore();
+    line(ctx, x1, y1, cx - 10 * Math.cos(a), cy - 10 * Math.sin(a), 2, COLORS.scr);
+    line(ctx, cx + 10 * Math.cos(a), cy + 10 * Math.sin(a), x2, y2, 2, COLORS.scr);
+    label(ctx, "SCR", cx, cy - 22, COLORS.scr);
   },
   switch(ctx, element) {
     const [x1, y1, x2, y2] = endpoints(element);

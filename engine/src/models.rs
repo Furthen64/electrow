@@ -277,6 +277,72 @@ static DARLINGTON_PARAMS: &[ParamSpec] = &[
     },
 ];
 
+static SCR_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "gate_trigger_current_a",
+        default: 1e-3,
+        positive: true,
+        binary: false,
+        description: "Gate current required to trigger while anode is forward biased (A)",
+        label: "Gate trigger current",
+        unit: "A",
+    },
+    ParamSpec {
+        key: "gate_forward_voltage_v",
+        default: 0.6,
+        positive: true,
+        binary: false,
+        description: "Gate-cathode forward drop used by the piecewise-linear gate junction (V)",
+        label: "Gate forward voltage",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "gate_resistance_ohm",
+        default: 100.0,
+        positive: true,
+        binary: false,
+        description: "Dynamic resistance of the conducting gate-cathode junction (ohms)",
+        label: "Gate resistance",
+        unit: "ohm",
+    },
+    ParamSpec {
+        key: "holding_current_a",
+        default: 5e-3,
+        positive: true,
+        binary: false,
+        description: "Anode current below which an established latch resets (A)",
+        label: "Holding current",
+        unit: "A",
+    },
+    ParamSpec {
+        key: "on_voltage_v",
+        default: 1.0,
+        positive: true,
+        binary: false,
+        description: "Piecewise-linear on-state voltage drop (V)",
+        label: "On voltage",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "on_resistance_ohm",
+        default: 1.0,
+        positive: true,
+        binary: false,
+        description: "Finite on-state differential resistance (ohms)",
+        label: "On resistance",
+        unit: "ohm",
+    },
+    ParamSpec {
+        key: "off_conductance_s",
+        default: 1e-9,
+        positive: true,
+        binary: false,
+        description: "Finite off-state leakage conductance (siemens)",
+        label: "Off conductance",
+        unit: "S",
+    },
+];
+
 static MOSFET_PARAMS: &[ParamSpec] = &[
     ParamSpec {
         key: "pnp",
@@ -1646,6 +1712,14 @@ pub static MODELS: &[ModelSpec] = &[
         params: DARLINGTON_PARAMS,
     },
     ModelSpec {
+        kind: "scr",
+        label: "SCR",
+        terminals: &["anode", "cathode", "gate"],
+        nonlinear: true,
+        description: "Simplified gate-triggered latching rectifier with gate-current pickup and anode holding-current dropout",
+        params: SCR_PARAMS,
+    },
+    ModelSpec {
         kind: "mosfet",
         label: "MOSFET",
         terminals: &["gate", "source", "drain"],
@@ -1815,6 +1889,7 @@ mod tests {
             "bjt",
             "jfet",
             "darlington",
+            "scr",
             "mosfet",
             "vactrol",
         ] {
@@ -1834,6 +1909,24 @@ mod tests {
                 assert!(param.default.is_finite());
             }
         }
+    }
+
+    #[test]
+    fn scr_registry_and_conductance_bounds_are_valid() {
+        let scr = model_spec("scr").unwrap();
+        assert_eq!(scr.terminals, &["anode", "cathode", "gate"]);
+        assert_eq!(scr.default_params()["gate_trigger_current_a"], 1e-3);
+        assert!(
+            check_model_param_value("scr", scr.param("on_resistance_ohm").unwrap(), 1e-12)
+                .is_some()
+        );
+        assert!(
+            check_model_param_value("scr", scr.param("gate_resistance_ohm").unwrap(), 1e-12)
+                .is_some()
+        );
+        assert!(
+            check_model_param_value("scr", scr.param("holding_current_a").unwrap(), 1e-3).is_none()
+        );
     }
 
     #[test]
@@ -1980,6 +2073,17 @@ pub fn check_model_param_value(kind: &str, spec: &ParamSpec, value: f64) -> Opti
         ("darlington", "is_a") if value > 1e-3 => Some("must be at most 1e-3 A"),
         ("darlington", "emission") if value < 1e-3 => Some("must be at least 1e-3"),
         ("darlington", "emission") if value > 100.0 => Some("must be at most 100"),
+        ("scr", "gate_trigger_current_a") if value > 1e3 => Some("must be at most 1e3 A"),
+        ("scr", "gate_forward_voltage_v") if value > 100.0 => Some("must be at most 100 V"),
+        ("scr", "gate_resistance_ohm") if !(1e-6..=1e9).contains(&value) => {
+            Some("must be in [1e-6, 1e9] ohms")
+        }
+        ("scr", "holding_current_a") if value > 1e6 => Some("must be at most 1e6 A"),
+        ("scr", "on_voltage_v") if value > 1e3 => Some("must be at most 1e3 V"),
+        ("scr", "on_resistance_ohm") if !(1e-6..=1e9).contains(&value) => {
+            Some("must be in [1e-6, 1e9] ohms")
+        }
+        ("scr", "off_conductance_s") if value > 1e3 => Some("must be at most 1e3 S"),
         _ => None,
     }
 }
