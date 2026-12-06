@@ -563,6 +563,27 @@ function bindMenus() {
   if (!menuContainers.length) return;
   const triggers = menuContainers.flatMap((container) => [...container.querySelectorAll(".menu-trigger")]);
   const popover = (trigger) => document.getElementById(trigger.getAttribute("aria-controls"));
+  const circuitMenu = document.getElementById("menu-circuits");
+  const circuitSearch = document.getElementById("circuit-search");
+  const circuitExamples = [...(circuitMenu?.querySelectorAll("[data-circuit-example]") || [])];
+  const circuitGroups = [...(circuitMenu?.querySelectorAll("[data-circuit-group]") || [])];
+  const circuitSearchEmpty = circuitMenu?.querySelector(".circuit-search-empty");
+
+  function filterCircuitExamples(query = "") {
+    const terms = query.trim().toLocaleLowerCase();
+    let visibleCount = 0;
+    for (const example of circuitExamples) {
+      const searchable = `${example.textContent} ${example.dataset.search || ""}`.toLocaleLowerCase();
+      example.hidden = terms.length > 0 && !searchable.includes(terms);
+      if (!example.hidden) visibleCount += 1;
+    }
+    for (const group of circuitGroups) {
+      group.hidden = !group.querySelector("[data-circuit-example]:not([hidden])");
+    }
+    if (circuitSearchEmpty) circuitSearchEmpty.hidden = visibleCount > 0;
+  }
+
+  circuitSearch?.addEventListener("input", () => filterCircuitExamples(circuitSearch.value));
 
   function closeMenus() {
     for (const trigger of triggers) {
@@ -575,6 +596,11 @@ function bindMenus() {
     closeMenus();
     trigger.setAttribute("aria-expanded", "true");
     popover(trigger).hidden = false;
+    if (popover(trigger) === circuitMenu && circuitSearch) {
+      circuitSearch.value = "";
+      filterCircuitExamples();
+      circuitSearch.focus();
+    }
   }
 
   for (const trigger of triggers) {

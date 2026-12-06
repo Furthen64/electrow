@@ -116,11 +116,24 @@
       <div class="menu">
         <button class="menu-trigger" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="menu-circuits">Circuits</button>
         <div id="menu-circuits" class="menu-popover" role="menu" hidden>
-          <button type="button" role="menuitem" data-menu-action="demo">Divider demo</button>
-          <button type="button" role="menuitem" data-menu-action="demo-rl">RL inductor step</button>
-          <button type="button" role="menuitem" data-menu-action="demo-induction">Induction Timing Demo</button>
-          <button type="button" role="menuitem" data-menu-action="demo-rlc">RLC ringing</button>
-          <button type="button" role="menuitem" data-menu-action="demo-bjt">BJT switch</button>
+          <label class="circuit-search-label" for="circuit-search">Search circuits</label>
+          <input id="circuit-search" type="search" role="searchbox" autocomplete="off" placeholder="Name or topic">
+          <div class="circuit-example-group" role="group" aria-label="Basics" data-circuit-group>
+            <div class="circuit-group-title">Basics</div>
+            <button type="button" role="menuitem" data-menu-action="demo" data-circuit-example data-search="divider voltage resistor midpoint">Divider demo</button>
+          </div>
+          <div class="circuit-example-group" role="group" aria-label="Transient response" data-circuit-group>
+            <div class="circuit-group-title">Transient response</div>
+            <button type="button" role="menuitem" data-menu-action="demo-rl" data-circuit-example data-search="rl inductor step transient">RL inductor step</button>
+            <button type="button" role="menuitem" data-menu-action="demo-induction" data-circuit-example data-search="induction timing rl inductor resistor transient">Induction Timing Demo</button>
+            <button type="button" role="menuitem" data-menu-action="demo-rlc" data-circuit-example data-search="rlc ringing capacitor inductor resistor transient">RLC ringing</button>
+          </div>
+          <div class="circuit-example-group" role="group" aria-label="Semiconductors" data-circuit-group>
+            <div class="circuit-group-title">Semiconductors</div>
+            <button type="button" role="menuitem" data-menu-action="demo-bjt" data-circuit-example data-search="bjt transistor switch semiconductor">BJT switch</button>
+          </div>
+          <p class="circuit-search-empty" role="status" hidden>No matching circuits</p>
+          <hr>
           <button type="button" role="menuitem" data-menu-action="new">New empty circuit</button>
           <hr>
           <button type="button" role="menuitem" data-menu-action="focus-import">Load dump…</button>

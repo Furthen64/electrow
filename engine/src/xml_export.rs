@@ -48,6 +48,14 @@ fn positive(value: f64, name: &str) -> Result<f64, String> {
     }
 }
 
+fn non_negative(value: f64, name: &str) -> Result<f64, String> {
+    if value >= 0.0 {
+        Ok(value)
+    } else {
+        Err(format!("{name} must be non-negative"))
+    }
+}
+
 fn require_default_parameters(element: &CircuitElement, keys: &[&str]) -> Result<(), String> {
     let defaults = models::model_spec(&element.kind)
         .map(|spec| spec.default_params())
@@ -213,7 +221,14 @@ fn encode_element(element: &CircuitElement, geometry: &Geometry) -> Result<Strin
         }
         "capacitor" => numeric(
             "c",
-            &[("c", positive(p("capacitance_f", 1e-6)?, "capacitance")?)],
+            &[
+                ("c", positive(p("capacitance_f", 1e-6)?, "capacitance")?),
+                ("iv", p("initial_voltage_v", 0.0)?),
+                (
+                    "sr",
+                    non_negative(p("series_resistance_ohm", 0.0)?, "series resistance")?,
+                ),
+            ],
         ),
         "inductor" => numeric(
             "l",
@@ -645,6 +660,30 @@ mod tests {
             .warnings
             .iter()
             .any(|warning| warning.contains("winding-current state is exported as zero")));
+    }
+
+    #[test]
+    fn capacitor_configuration_round_trips() {
+        let document = CircuitDocument {
+            elements: vec![element(
+                "c1",
+                "capacitor",
+                None,
+                &[
+                    ("capacitance_f", 1e-6),
+                    ("initial_voltage_v", 2.5),
+                    ("series_resistance_ohm", 12.0),
+                ],
+            )],
+            ..CircuitDocument::default()
+        };
+        let exported = export_xml(&document);
+        assert!(exported.skipped.is_empty());
+        assert!(exported.text.contains("iv=\"2.5\" sr=\"12.0\""));
+        let imported = crate::xml_import::parse_xml_import(&exported.text).unwrap();
+        let capacitor = &imported.document.elements[0];
+        assert_eq!(capacitor.params.get("initial_voltage_v"), Some(&2.5));
+        assert_eq!(capacitor.params.get("series_resistance_ohm"), Some(&12.0));
     }
 
     #[test]

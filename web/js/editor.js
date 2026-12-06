@@ -1030,6 +1030,11 @@ export class Editor {
       input.classList.add("invalid");
       return;
     }
+    if (param.key === "series_resistance_ohm" && value < 0) {
+      error.textContent = "must be non-negative";
+      input.classList.add("invalid");
+      return;
+    }
     error.textContent = "";
     input.classList.remove("invalid");
     const before = elementNow.params[param.key];

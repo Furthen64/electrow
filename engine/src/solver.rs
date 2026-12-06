@@ -375,6 +375,11 @@ enum ElementMeta {
         g: f64,
         ieq: f64,
     },
+    Capacitor {
+        g: f64,
+        ieq: f64,
+        series_resistance: f64,
+    },
     VoltageSource {
         index: usize,
     },
@@ -1040,7 +1045,7 @@ impl Circuit {
                             ElementState {
                                 v: initial,
                                 i: 0.0,
-                                v2: 0.0,
+                                v2: initial,
                                 v3: 0.0,
                                 g: 0.0,
                                 v4: 0.0,
@@ -2314,16 +2319,36 @@ impl Circuit {
                             parameter: "capacitance_f".to_string(),
                         });
                     }
+                    let series_resistance = element
+                        .params
+                        .get("series_resistance_ohm")
+                        .copied()
+                        .unwrap_or(0.0);
+                    if series_resistance < 0.0 || !series_resistance.is_finite() {
+                        return Err(Diagnostic::InvalidValue {
+                            element_id: element.id.clone(),
+                            parameter: "series_resistance_ohm".to_string(),
+                        });
+                    }
                     if dc {
                         meta.insert(element.id.clone(), ElementMeta::None);
                         continue;
                     }
                     let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
-                    let g = 2.0 * capacitance / dt;
-                    let ieq = -g * previous.v - previous.i;
+                    let companion_g = 2.0 * capacitance / dt;
+                    let denominator = 1.0 + companion_g * series_resistance;
+                    let g = companion_g / denominator;
+                    let ieq = -g * previous.v2 - previous.i / denominator;
                     matrix.stamp_conductance(a, b, g);
                     matrix.stamp_current(a, b, ieq);
-                    meta.insert(element.id.clone(), ElementMeta::Passive { g, ieq });
+                    meta.insert(
+                        element.id.clone(),
+                        ElementMeta::Capacitor {
+                            g,
+                            ieq,
+                            series_resistance,
+                        },
+                    );
                 }
                 "inductor" => {
                     let inductance = element.params.get("inductance_h").copied().unwrap_or(0.0);
@@ -2880,6 +2905,15 @@ impl Circuit {
                 Some(ElementMeta::Passive { g, ieq }) => {
                     entry.i = g * voltage + ieq;
                     entry.v = voltage;
+                }
+                Some(ElementMeta::Capacitor {
+                    g,
+                    ieq,
+                    series_resistance,
+                }) => {
+                    entry.i = g * voltage + ieq;
+                    entry.v = voltage;
+                    entry.v2 = voltage - series_resistance * entry.i;
                 }
                 Some(ElementMeta::Vactrol {
                     g_led,
@@ -5094,6 +5128,51 @@ mod tests {
             "got {} at t={:.6}",
             voltage(&circuit, "n1"),
             circuit.time_s()
+        );
+    }
+
+    #[test]
+    fn capacitor_esr_matches_an_explicit_series_resistor() {
+        fn discharge(with_esr: bool) -> Circuit {
+            let mut circuit = Circuit::new();
+            let (capacitor_id, load_node, capacitor_node) = if with_esr {
+                ("c1", "n1", "n1")
+            } else {
+                ("c2", "n2", "ncap")
+            };
+            let mut operations = vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add(capacitor_id, "capacitor", &[capacitor_node, "gnd"]),
+                op_add("load", "resistor", &[load_node, "gnd"]),
+            ];
+            if !with_esr {
+                operations.insert(2, op_add("esr", "resistor", &["n2", "ncap"]));
+            }
+            circuit.apply_operations(operations).unwrap();
+            param(&mut circuit, capacitor_id, CAP, 1e-6);
+            param(&mut circuit, capacitor_id, "initial_voltage_v", 10.0);
+            if with_esr {
+                param(&mut circuit, capacitor_id, "series_resistance_ohm", 100.0);
+            } else {
+                param(&mut circuit, "esr", OHM, 100.0);
+            }
+            param(&mut circuit, "load", OHM, 1000.0);
+            circuit.apply_initial_conditions();
+            circuit.settings.adaptive = false;
+            circuit.settings.min_dt_s = 1e-4;
+            circuit.settings.max_dt_s = 1e-4;
+            let outcome = circuit.step(1e-4, 20);
+            assert!(!outcome.failed);
+            circuit
+        }
+
+        let esr = discharge(true);
+        let explicit = discharge(false);
+        assert!(
+            (voltage(&esr, "n1") - voltage(&explicit, "n2")).abs() < 1e-9,
+            "ESR voltage {} differs from explicit-series voltage {}",
+            voltage(&esr, "n1"),
+            voltage(&explicit, "n2")
         );
     }
 

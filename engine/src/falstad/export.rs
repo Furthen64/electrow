@@ -434,16 +434,44 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
         }
         "capacitor" => {
             let capacitance = param(element, "capacitance_f").unwrap_or(0.0);
-            if capacitance <= 0.0 {
+            let initial_voltage = param(element, "initial_voltage_v").unwrap_or(0.0);
+            let series_resistance = param(element, "series_resistance_ohm").unwrap_or(0.0);
+            if element.params.contains_key("initial_voltage_v")
+                && param(element, "initial_voltage_v").is_none()
+            {
+                return Err(SkipOrEmit::Skip(
+                    "initial capacitor voltage must be finite".to_string(),
+                ));
+            }
+            if element.params.contains_key("series_resistance_ohm")
+                && param(element, "series_resistance_ohm").is_none()
+            {
+                return Err(SkipOrEmit::Skip(
+                    "capacitor series resistance must be finite".to_string(),
+                ));
+            }
+            if capacitance <= 0.0 || !capacitance.is_finite() {
                 return Err(SkipOrEmit::Skip("capacitance must be positive".to_string()));
             }
+            if series_resistance < 0.0 || !series_resistance.is_finite() {
+                return Err(SkipOrEmit::Skip(
+                    "capacitor series resistance must be non-negative".to_string(),
+                ));
+            }
+            let mut flags = geometry.flags & !4;
+            if series_resistance > 0.0 {
+                flags |= 4;
+            }
             Ok(format!(
-                "c {} {} {} {} 0 {}",
+                "c {} {} {} {} {} {} 0 {} {}",
                 geometry.x1,
                 geometry.y1,
                 geometry.x2,
                 geometry.y2,
-                fmt_number(capacitance)
+                flags,
+                fmt_number(capacitance),
+                fmt_number(initial_voltage),
+                fmt_number(series_resistance)
             ))
         }
         "inductor" => {
@@ -1150,7 +1178,11 @@ mod tests {
                 0,
                 100,
                 100,
-                props(&[("capacitance_f", 1e-6)]),
+                props(&[
+                    ("capacitance_f", 1e-6),
+                    ("initial_voltage_v", 2.5),
+                    ("series_resistance_ohm", 12.0),
+                ]),
             ),
             el(
                 "inductor",
@@ -1178,6 +1210,8 @@ mod tests {
             .find(|e| e.kind == "capacitor")
             .unwrap();
         assert!((c.params.get("capacitance_f").copied().unwrap() - 1e-6).abs() < 1e-15);
+        assert_eq!(c.params.get("initial_voltage_v"), Some(&2.5));
+        assert_eq!(c.params.get("series_resistance_ohm"), Some(&12.0));
         let l = import
             .document
             .elements

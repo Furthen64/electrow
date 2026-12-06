@@ -498,11 +498,61 @@ pub(crate) fn parse_element(
         }
         "capacitor" => {
             let capacitance = parse_f64_token(raw, &raw.tokens, 0, "capacitance")?;
+            let saved_voltage = raw
+                .tokens
+                .get(1)
+                .map(|token| {
+                    token.parse::<f64>().map_err(|_| {
+                        make_unsupported(raw, format!("bad saved capacitor voltage {token:?}"))
+                    })
+                })
+                .transpose()?
+                .unwrap_or(0.0);
+            let initial_voltage = raw
+                .tokens
+                .get(2)
+                .map(|token| {
+                    token.parse::<f64>().map_err(|_| {
+                        make_unsupported(raw, format!("bad initial capacitor voltage {token:?}"))
+                    })
+                })
+                .transpose()?
+                .unwrap_or(0.0);
+            let series_resistance = raw
+                .tokens
+                .get(3)
+                .map(|token| {
+                    token.parse::<f64>().map_err(|_| {
+                        make_unsupported(raw, format!("bad capacitor series resistance {token:?}"))
+                    })
+                })
+                .transpose()?
+                .unwrap_or(0.0);
+            if !capacitance.is_finite()
+                || capacitance <= 0.0
+                || !saved_voltage.is_finite()
+                || !initial_voltage.is_finite()
+                || !series_resistance.is_finite()
+                || series_resistance < 0.0
+            {
+                return Err(make_unsupported(raw, "invalid capacitor parameter"));
+            }
             params.insert("capacitance_f".to_string(), capacitance);
-            warnings.push(format!(
-                "line {}: capacitor initial state (voltdiff/initialVoltage/seriesResistance) is not imported",
-                raw.line
-            ));
+            params.insert("initial_voltage_v".to_string(), initial_voltage);
+            if raw.flags & 4 != 0 {
+                params.insert("series_resistance_ohm".to_string(), series_resistance);
+            } else if series_resistance != 0.0 {
+                warnings.push(format!(
+                    "line {}: capacitor series resistance without flag 4 is not imported",
+                    raw.line
+                ));
+            }
+            if saved_voltage != 0.0 {
+                warnings.push(format!(
+                    "line {}: capacitor saved transient voltage is not imported",
+                    raw.line
+                ));
+            }
         }
         "inductor" => {
             let inductance = parse_f64_token(raw, &raw.tokens, 0, "inductance")?;

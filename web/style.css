@@ -250,10 +250,35 @@ body {
   text-align: left;
 }
 .menu-popover button:hover { background: var(--hover); }
+.menu-popover [hidden] { display: none; }
 button:disabled { opacity: 0.45; cursor: not-allowed; }
 button:disabled:hover { background: var(--panel-2); }
 .menu-popover hr { margin: 0.3rem 0; }
 .menu-popover kbd { font-size: 0.7rem; color: var(--muted); font-family: inherit; }
+.circuit-search-label {
+  display: block;
+  margin: 0.2rem 0.35rem 0.15rem;
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+.menu-popover input[type="search"] {
+  width: 100%;
+  margin: 0 0 0.35rem;
+  padding: 0.35rem 0.5rem;
+  font: inherit;
+}
+.circuit-group-title {
+  padding: 0.3rem 0.5rem 0.1rem;
+  color: var(--muted);
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+.circuit-search-empty {
+  margin: 0.35rem 0.5rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
 
 .badge {
   display: inline-block;

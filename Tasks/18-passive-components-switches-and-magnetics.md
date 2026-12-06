@@ -6,7 +6,7 @@ Electrow has ideal RLC and a two-terminal switch with a closed flag and on-resis
 
 ## Work
 
-- [x] Add explicit capacitor initial voltage and inductor initial current, with defined reset behavior and import semantics for saved state versus configured initial conditions (configured values only; saved transient state is not imported). (Still open in this slice: capacitor ESR and polarized variant, inductor saturation/integration-mode options.)
+- [x] Add explicit capacitor initial voltage and inductor initial current, with defined reset behavior and import semantics for saved state versus configured initial conditions (configured values only; saved transient state is not imported), plus capacitor ESR. (Polarized variant and inductor saturation/integration-mode options remain open.)
 - [x] Add a three-terminal potentiometer (wiper ratio 0–1, exposed in the engine/model registry; live widgets and DPDT/make-before-break switches still open).
 - [x] Add SPDT (changeover) switching with position 0/1 and per-pole resistance; momentary controls and DPDT still open.
 - [x] Add coupled inductors and transformers with explicit polarity and turns ratio; transient fixtures cover polarity, turns ratio and loaded behavior.

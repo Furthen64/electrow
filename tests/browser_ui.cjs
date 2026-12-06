@@ -425,7 +425,51 @@ async function main() {
   results.push(report("Zener places with a breakdown voltage through the palette path",
     Boolean(zenerPlacement.id) && zenerPlacement.breakdown === 5.6, JSON.stringify(zenerPlacement)));
 
-  await evaluate("document.querySelector('#menu-circuits [data-menu-action=demo]').click()");
+  await evaluate(`(() => {
+    document.querySelector('[aria-controls="menu-circuits"]').click();
+    const search = document.getElementById('circuit-search');
+    search.value = 'induction';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  const circuitSearch = await evaluate(`({
+    actions: [...document.querySelectorAll('#menu-circuits [data-circuit-example]:not([hidden])')]
+      .map((item) => item.dataset.menuAction),
+    visibleGroups: [...document.querySelectorAll('#menu-circuits [data-circuit-group]:not([hidden]) .circuit-group-title')]
+      .map((item) => item.textContent),
+    persistentActionsVisible: [...document.querySelectorAll('#menu-circuits [data-menu-action]:not([data-circuit-example])')]
+      .every((item) => !item.hidden),
+    open: !document.getElementById('menu-circuits').hidden
+  })`);
+  results.push(report("Circuits menu searches categorized examples without hiding other actions",
+    circuitSearch.open
+      && circuitSearch.actions.length === 1
+      && circuitSearch.actions[0] === "demo-induction"
+      && circuitSearch.visibleGroups.length === 1
+      && circuitSearch.visibleGroups[0] === "Transient response"
+      && circuitSearch.persistentActionsVisible,
+    JSON.stringify(circuitSearch)));
+  const noCircuitMatches = await evaluate(`(() => {
+    const search = document.getElementById('circuit-search');
+    search.value = 'op amp';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    return {
+      emptyMessage: !document.querySelector('.circuit-search-empty').hidden,
+      visibleExamples: document.querySelectorAll('#menu-circuits [data-circuit-example]:not([hidden])').length,
+      persistentActionsVisible: [...document.querySelectorAll('#menu-circuits [data-menu-action]:not([data-circuit-example])')]
+        .every((item) => !item.hidden)
+    };
+  })()`);
+  results.push(report("Circuits search explains empty results while retaining circuit actions",
+    noCircuitMatches.emptyMessage
+      && noCircuitMatches.visibleExamples === 0
+      && noCircuitMatches.persistentActionsVisible,
+    JSON.stringify(noCircuitMatches)));
+  await evaluate(`(() => {
+    const search = document.getElementById('circuit-search');
+    search.value = '';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('#menu-circuits [data-menu-action=demo]').click();
+  })()`);
   await wait(700);
   const divider = await evaluate(`({
     revision: Number(document.getElementById('stat-revision').textContent),

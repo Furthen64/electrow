@@ -829,18 +829,43 @@ fn process_element(
                 let Some(capacitance) = node.attr_f64("c") else {
                     return unsupported(index, tag, "missing capacitance attribute");
                 };
-                params.insert("capacitance_f".to_string(), capacitance);
-                let mut anything = false;
-                for attr in ["iv", "sr", "vd"] {
-                    if let Some(value) = node.attr_f64(attr) {
-                        if value != 0.0 {
-                            anything = true;
-                        }
-                    }
+                let parse_optional = |name| -> Result<f64, String> {
+                    node.attr(name)
+                        .map(|value| {
+                            value.parse::<f64>().map_err(|_| {
+                                format!("invalid capacitor attribute {name}={value:?}")
+                            })
+                        })
+                        .transpose()
+                        .map(|value| value.unwrap_or(0.0))
+                };
+                let initial_voltage = match parse_optional("iv") {
+                    Ok(value) => value,
+                    Err(reason) => return unsupported(index, tag, reason),
+                };
+                let series_resistance = match parse_optional("sr") {
+                    Ok(value) => value,
+                    Err(reason) => return unsupported(index, tag, reason),
+                };
+                let saved_voltage = match parse_optional("vd") {
+                    Ok(value) => value,
+                    Err(reason) => return unsupported(index, tag, reason),
+                };
+                if !capacitance.is_finite()
+                    || capacitance <= 0.0
+                    || !initial_voltage.is_finite()
+                    || !series_resistance.is_finite()
+                    || series_resistance < 0.0
+                    || !saved_voltage.is_finite()
+                {
+                    return unsupported(index, tag, "invalid capacitor parameter");
                 }
-                if anything {
+                params.insert("capacitance_f".to_string(), capacitance);
+                params.insert("initial_voltage_v".to_string(), initial_voltage);
+                params.insert("series_resistance_ohm".to_string(), series_resistance);
+                if saved_voltage != 0.0 {
                     warnings.push(format!(
-                        "element {index}: capacitor initial state is not imported"
+                        "element {index}: capacitor saved transient voltage is not imported"
                     ));
                 }
                 Ok(make_element("c", "capacitor", geometry, params))
@@ -1426,6 +1451,20 @@ w 112 368 240 368 0
         assert_eq!(voltage_noise.params.get("bias_v"), Some(&-1.0));
         let current = &import.document.elements[4];
         assert_eq!(current.params.get("max_voltage_v"), Some(&6.0));
+    }
+
+    #[test]
+    fn xml_imports_capacitor_configuration_but_not_saved_state() {
+        let xml = r#"<circuit f="0" ts="5.0E-6" vr="10">
+  <c x="0 0 0 100" f="0" c="0.000001" iv="2.5" sr="12" vd="4"/>
+</circuit>"#;
+        let import = parse_xml_import(xml).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        let capacitor = &import.document.elements[0];
+        assert_eq!(capacitor.params.get("initial_voltage_v"), Some(&2.5));
+        assert_eq!(capacitor.params.get("series_resistance_ohm"), Some(&12.0));
+        assert_eq!(import.warnings.len(), 1);
+        assert!(import.warnings[0].contains("saved transient voltage"));
     }
 
     #[test]

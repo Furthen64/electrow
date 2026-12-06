@@ -37,6 +37,8 @@ Conventions: positive current flows from terminal 0 to terminal 1 (or across the
 | `voltage_source` | `voltage_v` | 5.0 | finite |
 | `current_source` | `current_a` | 1e-3 | finite |
 | `capacitor` | `capacitance_f` | 1e-6 | positive |
+| `capacitor` | `initial_voltage_v` | 0.0 | finite |
+| `capacitor` | `series_resistance_ohm` | 0.0 | non-negative |
 | `inductor` | `inductance_h` | 1e-3 | positive |
 | `diode` | `is_a` | 1e-12 | positive |
 | `diode` | `emission` | 1.0 | positive |
@@ -83,6 +85,9 @@ Unsupported kinds are rejected at `add` time with `invalid_value` / `kind`. Unsu
 
 ### `switch`
 Closed: stamps `G = 1 / resistance_ohm` (default 1e-3 ohm). Open: no stamp (no connection). Current measurement: `(Va - Vb) / R` when closed, else 0. Toggling via `set_parameter("closed", 0.0 | 1.0)`; only binary values are accepted.
+
+### `capacitor`
+Uses a trapezoidal companion model. `series_resistance_ohm` adds a series ESR while `voltage` continues to report the external terminal voltage; `initial_voltage_v` configures the initial dielectric voltage. Zero ESR preserves the ideal-capacitor model. Importers retain configured initial voltage and ESR, but do not import a saved transient voltage.
 
 ### `bjt` (simplified two-junction Ebers–Moll)
 `pnp` sets polarity `pn = +1` for NPN and `-1` for PNP. The two forward-oriented junction voltages are `vbe = pn * (Vb - Ve)` and `vbc = pn * (Vb - Vc)`. Both use `I(v) = is_a * (exp(clamp(v / Vt, -100, 50)) - 1)`, with `Vt = emission * 0.025865`; their differential conductances are the corresponding limited exponential derivative. `Ibe` and `Ibc` denote those transformed-polarity junction currents. The shared `is_a` is a backward-compatible approximation for both junction saturation currents.

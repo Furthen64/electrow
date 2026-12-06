@@ -964,6 +964,15 @@ static CAPACITOR_PARAMS: &[ParamSpec] = &[
         label: "Initial voltage",
         unit: "V",
     },
+    ParamSpec {
+        key: "series_resistance_ohm",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Non-negative capacitor equivalent series resistance (ohms)",
+        label: "Series resistance",
+        unit: "ohm",
+    },
 ];
 
 static INDUCTOR_PARAMS: &[ParamSpec] = &[
@@ -1912,6 +1921,18 @@ mod tests {
     }
 
     #[test]
+    fn capacitor_esr_must_be_non_negative() {
+        let capacitor = model_spec("capacitor").unwrap();
+        let esr = capacitor.param("series_resistance_ohm").unwrap();
+        assert!(check_model_param_value("capacitor", esr, 0.0).is_none());
+        assert!(check_model_param_value("capacitor", esr, 1.0).is_none());
+        assert_eq!(
+            check_model_param_value("capacitor", esr, -1.0),
+            Some("must be non-negative")
+        );
+    }
+
+    #[test]
     fn scr_registry_and_conductance_bounds_are_valid() {
         let scr = model_spec("scr").unwrap();
         assert_eq!(scr.terminals, &["anode", "cathode", "gate"]);
@@ -2054,7 +2075,7 @@ pub fn check_param_value(spec: &ParamSpec, value: f64) -> Option<&'static str> {
     if spec.positive && value <= 0.0 {
         return Some("must be positive");
     }
-    if matches!(spec.key, "max_vds_v" | "max_id_a") && value < 0.0 {
+    if matches!(spec.key, "max_vds_v" | "max_id_a" | "series_resistance_ohm") && value < 0.0 {
         return Some("must be non-negative");
     }
     None
