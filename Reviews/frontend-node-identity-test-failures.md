@@ -19,4 +19,4 @@ The rotate/mirror comments in `web/js/circuit.js` currently say terminal identit
 
 ## Follow-up
 
-Update the tests to assert the intended geometry-derived IDs and connectivity: wires that still share a terminal position remain connected, while moving only one side away disconnects it. Keep the existing browser checks for drag-out/detach behavior. Avoid changing the editor to preserve synthetic IDs unless the project deliberately adopts a different connectivity model.
+Updated `tests/test_circuit.mjs` to assert that a moved and rotated multi-terminal component keeps its terminal count, derives IDs from its new geometry, and disconnects from a stationary wire. The existing browser checks for drag-out/detach behavior remain. The editor continues to use geometry-derived connectivity rather than preserving synthetic IDs.

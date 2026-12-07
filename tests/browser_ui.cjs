@@ -32,6 +32,7 @@ function parseArgs(argv) {
 }
 
 const wait = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+const dividerDocument = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures", "01-divider-dc.json"), "utf8")).circuit;
 
 function report(name, ok, detail = "") {
   const label = ok ? "PASS" : "FAIL";
@@ -344,23 +345,44 @@ async function main() {
   ));
   const openCircuitAction = await evaluate(`(() => {
     const picker = document.getElementById("file-picker");
+    const originalOpen = window.showOpenFilePicker;
     const originalClick = picker.click;
-    let clicks = 0;
-    picker.click = () => { clicks += 1; };
+    let nativeCalls = 0;
+    let inputClicks = 0;
+    let nativeOptions = null;
+    window.showOpenFilePicker = (options) => {
+      nativeCalls += 1;
+      nativeOptions = options;
+      return new Promise(() => {});
+    };
     document.querySelector('#menu-file [data-menu-action="open"]').click();
-    const menuOpensPicker = clicks === 1;
+    const menuOpensNativePicker = nativeCalls === 1;
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "o", ctrlKey: true }));
-    const shortcutOpensPicker = clicks === 2;
+    const shortcutOpensNativePicker = nativeCalls === 2;
+    window.showOpenFilePicker = undefined;
+    picker.click = () => { inputClicks += 1; };
+    document.querySelector('#menu-file [data-menu-action="open"]').click();
+    const menuUsesFallback = inputClicks === 1;
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "o", ctrlKey: true }));
+    const shortcutUsesFallback = inputClicks === 2;
+    window.showOpenFilePicker = originalOpen;
     picker.click = originalClick;
     return {
-      menuOpensPicker,
-      shortcutOpensPicker,
+      menuOpensNativePicker,
+      shortcutOpensNativePicker,
+      menuUsesFallback,
+      shortcutUsesFallback,
+      nativeMultiple: nativeOptions?.multiple === false,
+      nativeAcceptsText: nativeOptions?.types?.[0]?.accept?.["text/plain"]?.includes(".txt"),
+      nativeAcceptsJson: nativeOptions?.types?.[0]?.accept?.["application/json"]?.includes(".json"),
       acceptsText: picker.accept.includes(".txt"),
       acceptsJson: picker.accept.includes(".json")
     };
   })()`);
-  results.push(report("File > Open and Ctrl+O request the browser file picker",
-    openCircuitAction.menuOpensPicker && openCircuitAction.shortcutOpensPicker &&
+  results.push(report("File > Open and Ctrl+O request native picker with input fallback",
+    openCircuitAction.menuOpensNativePicker && openCircuitAction.shortcutOpensNativePicker &&
+      openCircuitAction.menuUsesFallback && openCircuitAction.shortcutUsesFallback &&
+      openCircuitAction.nativeMultiple && openCircuitAction.nativeAcceptsText && openCircuitAction.nativeAcceptsJson &&
       openCircuitAction.acceptsText && openCircuitAction.acceptsJson,
     JSON.stringify(openCircuitAction)));
   const adminPage = await evaluate(`fetch('/admin').then(response => response.ok)`);
@@ -869,11 +891,11 @@ async function main() {
 
   const name = "browser-ui-check";
   await evaluate(`document.getElementById('file-name').value = '${name}'`);
-  await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', {key: 's', ctrlKey: true, bubbles: true}))`);
+  await click("btn-save-file");
   await wait(500);
   const saveResponse = await text("response");
   const dirtyAfterSave = await evaluate("!document.getElementById('dirty').hidden");
-  results.push(report("ctrl+s saves the circuit", saveResponse.includes(name) && !dirtyAfterSave));
+  results.push(report("Save to library saves the circuit", saveResponse.includes(name) && !dirtyAfterSave));
   await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', {key: 'n', ctrlKey: true, bubbles: true}))`);
   await wait(500);
   const cleared = await exportCount();
@@ -985,7 +1007,7 @@ async function main() {
 
   const propsName = "task12-properties";
   await evaluate(`document.getElementById('file-name').value = '${propsName}'`);
-  await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', {key: 's', ctrlKey: true, bubbles: true}))`);
+  await click("btn-save-file");
   await wait(500);
   await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', {key: 'n', ctrlKey: true, bubbles: true}))`);
   await wait(400);
@@ -2303,6 +2325,70 @@ async function main() {
       scrEditor.fields.includes("holding_current_a") &&
       scrEditor.editedHolding === 0.008,
     JSON.stringify(scrEditor)
+  ));
+
+  const localFileRoundTrip = await evaluate(`(async () => {
+    let content = ${JSON.stringify(JSON.stringify(dividerDocument))};
+    let written = "";
+    const handle = {
+      name: "local-roundtrip.json",
+      async getFile() { return { name: this.name, async text() { return content; } }; },
+      async createWritable() {
+        return { async write(value) { written = value; }, async close() { content = written; } };
+      }
+    };
+    const originalOpen = window.showOpenFilePicker;
+    window.showOpenFilePicker = async () => [handle];
+    document.querySelector('#menu-file [data-menu-action="open"]').click();
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    const opened = await window.__electrow.transport.send("export_circuit", {}, { silent: true });
+    const initialCount = opened.result?.elements?.length || 0;
+    const e = window.__electrow.editor;
+    e.document.add("resistor", 600, 100, 700, 100);
+    await e.sync();
+    e.onDirty(true);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    const saveWroteJson = Boolean(written) && JSON.parse(written).format === "electrow-circuit";
+    const savedCount = JSON.parse(written || "{}").elements?.length || 0;
+    await window.__electrow.editor.newCircuit();
+    document.querySelector('#menu-file [data-menu-action="open"]').click();
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    const reopened = await window.__electrow.transport.send("export_circuit", {}, { silent: true });
+    window.showOpenFilePicker = originalOpen;
+    return {
+      initialCount,
+      savedCount,
+      reopenedCount: reopened.result?.elements?.length || 0,
+      saveWroteJson,
+      location: document.getElementById("file-location").textContent
+    };
+  })()`);
+  results.push(report(
+    "local JSON opens, Ctrl+S saves edits to the selected file, and reopening preserves them",
+    localFileRoundTrip.initialCount === 4 && localFileRoundTrip.savedCount === 5 &&
+      localFileRoundTrip.reopenedCount === localFileRoundTrip.savedCount && localFileRoundTrip.saveWroteJson &&
+      localFileRoundTrip.location.includes("local-roundtrip.json"),
+    JSON.stringify(localFileRoundTrip)
+  ));
+
+  const localSaveFallback = await evaluate(`(async () => {
+    const originalSave = window.showSaveFilePicker;
+    const originalAnchorClick = HTMLAnchorElement.prototype.click;
+    let downloadName = "";
+    window.showSaveFilePicker = undefined;
+    HTMLAnchorElement.prototype.click = function() { downloadName = this.download; };
+    document.querySelector('#menu-file [data-menu-action="save-as"]').click();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    window.showSaveFilePicker = originalSave;
+    HTMLAnchorElement.prototype.click = originalAnchorClick;
+    return downloadName;
+  })()`);
+  await wait(350);
+  results.push(report(
+    "Save As downloads an Electrow JSON file when the save picker is unavailable",
+    localSaveFallback === "local-roundtrip.json",
+    localSaveFallback
   ));
 
   const repro = await evaluate(`(async () => {

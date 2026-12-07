@@ -261,7 +261,7 @@ export class Editor {
     document.getElementById("btn-undo")?.addEventListener("click", () => this.undo());
     document.getElementById("btn-redo")?.addEventListener("click", () => this.redo());
     document.getElementById("btn-delete")?.addEventListener("click", () => this.deleteSelected());
-    document.getElementById("btn-fit")?.addEventListener("click", () => this.view.resetView());
+    document.getElementById("btn-fit")?.addEventListener("click", () => this.view.fitToCircuit());
     document.getElementById("btn-toggle-switch")?.addEventListener("click", () => this.toggleSwitch());
   }
 

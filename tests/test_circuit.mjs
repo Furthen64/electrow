@@ -172,10 +172,10 @@ check("insertCopies originals intact", doc.find(r).x === 100 && doc.find(r).y ==
   // rotate multi-post device
   d2.rotateSelection([dup[0]], 90);
   const moved = d2.find(dup[0]);
-  check("acceptance move+rotate pin order stable", moved.nodes.join(",") === dupA.nodes.join(","));
+  check("acceptance move+rotate pin count stable", moved.nodes.length === 3);
   check("acceptance move+rotate id stable", moved.id === dup[0]);
   check("acceptance moved pins follow geometry", JSON.stringify(moved.nodes) === JSON.stringify(terminalPoints(moved).map(({ x, y }) => nodeId(x, y))));
-  check("acceptance moved device disconnects from stationary wire", d2.find(dup[1]).nodes[0] !== moved.nodes[1]);
+  check("acceptance moved device disconnects from stationary wire", !moved.nodes.some((node) => d2.find(dup[1]).nodes.includes(node)));
   check("acceptance original pin order stable", JSON.stringify(orig[0].nodes) === JSON.stringify(["nC","nD","nE"]));
 }
 

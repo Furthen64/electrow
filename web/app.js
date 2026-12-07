@@ -58,7 +58,7 @@ const editor = new Editor({
     document.getElementById("editor-status").textContent = text;
   },
   onDirty: (dirty = true) => setDirty(dirty),
-  onSave: () => saveFile(),
+  onSave: () => saveLocalFile(),
   onOpen: () => openCircuitFilePicker(),
   onNew: () => newCircuit(),
   onScopeChange: () => renderScopeChannels(),
@@ -617,7 +617,17 @@ function bindMenus() {
   const actions = {
     "new": () => newCircuit(),
     "open": () => openCircuitFilePicker(),
-    "save": () => saveFile(),
+    "save": () => saveLocalFile(),
+    "save-as": () => saveLocalFileAs(),
+    "circuit-library": () => {
+      const panels = document.getElementById("expert-panels");
+      if (panels.hidden) {
+        panels.hidden = false;
+        document.querySelector('[data-menu-action="toggle-expert-panels"]')
+          .setAttribute("aria-checked", "true");
+      }
+      document.getElementById("btn-save-file").closest(".panel").scrollIntoView({ block: "start" });
+    },
     "focus-import": () => focusField("dump-input"),
     "export": () => document.getElementById("btn-export").click(),
     "share-link": () => document.getElementById("btn-copy-link").click(),
@@ -638,7 +648,6 @@ function bindMenus() {
     "swap-terminals": () => editor.swapTerminals(),
     "select-all": () => editor.selectAll(),
     "fit": () => document.getElementById("btn-fit").click(),
-    "fit-circuit": () => editor.view.fitToCircuit(),
     "focus-schematic": () => focusField("schematic"),
     "focus-scope": () => focusField("scope"),
     "toggle-expert-panels": () => {
@@ -692,6 +701,11 @@ function bindMenus() {
 
 async function buildCircuitDemo(status, build) {
   await editor.newCircuit();
+  currentFile = null;
+  currentLocalFileName = null;
+  currentLocalFileHandle = null;
+  setFileLocation("Demo circuit");
+  clearDraft();
   build();
   const syncResult = await editor.sync();
   if (!syncResult?.ok) {
@@ -1096,6 +1110,7 @@ bind("btn-reset", async () => {
 bind("btn-snapshot", async () => await showResult(transport.send("snapshot")));
 
 let pendingImport = null;
+let selectedLocalFile = null;
 
 function detectImportFormat(dump) {
   const trimmed = dump.trimStart();
@@ -1128,10 +1143,18 @@ function renderImportReport(result) {
   }
 }
 
-async function applyImport(dump, format) {
+async function applyImport(dump, format, localFile = null) {
   transport.setPolling(false);
   const result = await showResult(transport.send("load_circuit", { dump, format, base_revision: transport.revision }));
-  if (result) await editor.pullFromBackend();
+  if (result) {
+    await editor.pullFromBackend();
+    currentFile = null;
+    currentLocalFileName = localFile?.name || null;
+    currentLocalFileHandle = format === "electrow-json" ? localFile?.handle || null : null;
+    setFileLocation(localFile ? `Local file · ${localFile.name}` : "Imported circuit");
+    setDirty(false);
+    clearDraft();
+  }
   document.getElementById("import-report").hidden = true;
   pendingImport = null;
 }
@@ -1226,9 +1249,9 @@ bind("btn-load-dump", async () => {
 
 bind("btn-import-confirm", async () => {
   if (!pendingImport) return;
-  const { dump, format } = pendingImport;
+  const { dump, format, localFile } = pendingImport;
   const ok = await confirmUnsaved(async () => {
-    await applyImport(dump, format);
+    await applyImport(dump, format, localFile);
     return true;
   }, "Discard unsaved changes? Importing replaces the current circuit.");
   if (!ok && pendingImport) document.getElementById("import-report").hidden = false;
@@ -1236,11 +1259,14 @@ bind("btn-import-confirm", async () => {
 
 bind("btn-import-cancel", async () => {
   pendingImport = null;
+  selectedLocalFile = null;
   document.getElementById("import-report").hidden = true;
   await showResult({ ok: false, error: { code: "cancelled", message: "Import cancelled — current circuit kept" } });
 });
 const DRAFT_KEY = "electrow:draft:v1";
 let currentFile = null;
+let currentLocalFileName = null;
+let currentLocalFileHandle = null;
 let draftTimer = null;
 let lastExport = null;
 let pendingDiscard = null;
@@ -1373,6 +1399,10 @@ bind("btn-restore-draft", async () => {
     return;
   }
   await editor.pullFromBackend();
+  currentFile = null;
+  currentLocalFileName = null;
+  currentLocalFileHandle = null;
+  setFileLocation("Restored draft");
   setDirty(true);
 });
 
@@ -1431,7 +1461,29 @@ bind("btn-print", async () => {
 });
 
 function openCircuitFilePicker() {
+  if (typeof window.showOpenFilePicker === "function") {
+    void window.showOpenFilePicker({
+      multiple: false,
+      types: [{ description: "Circuit files", accept: { "application/json": [".json"], "text/plain": [".txt", ".dump"], "application/xml": [".xml"] } }],
+    }).then(async ([handle]) => {
+      const file = await handle.getFile();
+      await previewLocalFile(file, handle);
+    }).catch((error) => {
+      if (error?.name !== "AbortError") {
+        void showResult({ ok: false, error: { code: "file_error", message: error?.message || String(error) } });
+      }
+    });
+    return;
+  }
   document.getElementById("file-picker").click();
+}
+
+async function previewLocalFile(file, handle = null) {
+  selectedLocalFile = { name: file.name, handle };
+  document.getElementById("dump-input").value = await file.text();
+  document.getElementById("dump-format").value = "auto";
+  revealImportPanel();
+  await runImportPreview();
 }
 
 function revealImportPanel() {
@@ -1441,7 +1493,6 @@ function revealImportPanel() {
     document.querySelector('[data-menu-action="toggle-expert-panels"]')
       .setAttribute("aria-checked", "true");
   }
-  document.getElementById("import-panel").scrollIntoView({ block: "start" });
 }
 
 bind("btn-open-file", openCircuitFilePicker);
@@ -1450,15 +1501,7 @@ document.getElementById("file-picker")?.addEventListener("change", async (event)
   const file = event.target.files?.[0];
   event.target.value = "";
   if (!file) return;
-  const text = await file.text();
-  const dumpInput = document.getElementById("dump-input");
-  dumpInput.value = text;
-  document.getElementById("dump-format").value = "auto";
-  revealImportPanel();
-  await runImportPreview();
-  if (!document.getElementById("import-report").hidden) {
-    document.getElementById("import-report").scrollIntoView({ block: "nearest" });
-  }
+  await previewLocalFile(file);
 });
 
 (function bindDragDrop() {
@@ -1495,6 +1538,8 @@ document.getElementById("file-picker")?.addEventListener("change", async (event)
 })();
 
 async function runImportPreview(extraWarnings = []) {
+  const localFile = selectedLocalFile;
+  selectedLocalFile = null;
   const dump = document.getElementById("dump-input").value;
   const selected = document.getElementById("dump-format").value;
   const format = selected !== "auto" ? selected : detectImportFormat(dump);
@@ -1512,13 +1557,14 @@ async function runImportPreview(extraWarnings = []) {
   const unsupported = preview.result.unsupported || [];
   const warnings = [...(preview.result.warnings || []), ...extraWarnings];
   if (unsupported.length === 0 && warnings.length === 0) {
-    await confirmUnsaved(async () => {
-      await applyImport(dump, format);
+    const applied = await confirmUnsaved(async () => {
+      await applyImport(dump, format, localFile);
       return true;
     }, "Discard unsaved changes? Importing replaces the current circuit.");
+    if (!applied) selectedLocalFile = null;
     return;
   }
-  pendingImport = { dump, format };
+  pendingImport = { dump, format, localFile };
   renderImportReport({ ...preview.result, warnings });
   document.getElementById("import-report").hidden = false;
 }
@@ -1530,6 +1576,102 @@ function setDirty(dirty = true) {
   if (dirty) scheduleDraftSave();
 }
 
+function setFileLocation(label) {
+  document.getElementById("file-location").textContent = label;
+}
+
+async function localCircuitJson() {
+  const response = await transport.send("export_circuit", {});
+  if (!response.ok) {
+    await showResult(response);
+    return null;
+  }
+  return JSON.stringify(response.result, null, 2);
+}
+
+async function saveLocalFile() {
+  if (!currentLocalFileHandle) return saveLocalFileAs();
+  let writable;
+  try {
+    writable = await currentLocalFileHandle.createWritable();
+    const text = await localCircuitJson();
+    if (text === null) {
+      await writable.abort?.();
+      return false;
+    }
+    await writable.write(text);
+    await writable.close();
+    currentLocalFileName = currentLocalFileHandle.name;
+    currentFile = null;
+    setFileLocation(`Local file · ${currentLocalFileName}`);
+    setDirty(false);
+    clearDraft();
+    await showResult({ ok: true, result: { type: "local_file", name: currentLocalFileName } });
+    return true;
+  } catch (error) {
+    await showResult({ ok: false, error: { code: "file_error", message: error?.message || String(error) } });
+    return false;
+  }
+}
+
+async function saveLocalFileAs() {
+  let handle = null;
+  let writable = null;
+  if (typeof window.showSaveFilePicker === "function") {
+    try {
+      handle = await window.showSaveFilePicker({
+        suggestedName: currentLocalFileName?.replace(/\.[^.]*$/, ".json") || "electrow-circuit.json",
+        types: [{ description: "Electrow circuit", accept: { "application/json": [".json"] } }],
+      });
+      writable = await handle.createWritable();
+    } catch (error) {
+      if (error?.name === "AbortError") return false;
+      await showResult({ ok: false, error: { code: "file_error", message: error?.message || String(error) } });
+      return false;
+    }
+  }
+  const text = await localCircuitJson();
+  if (text === null) {
+    await writable?.abort?.();
+    return false;
+  }
+  if (handle) {
+    try {
+      await writable.write(text);
+      await writable.close();
+      currentLocalFileHandle = handle;
+      currentLocalFileName = handle.name;
+      currentFile = null;
+      setFileLocation(`Local file · ${currentLocalFileName}`);
+      setDirty(false);
+      clearDraft();
+      await showResult({ ok: true, result: { type: "local_file", name: currentLocalFileName } });
+      return true;
+    } catch (error) {
+      await writable.abort?.();
+      await showResult({ ok: false, error: { code: "file_error", message: error?.message || String(error) } });
+      return false;
+    }
+  }
+  const basename = currentLocalFileName?.replace(/\.[^.]*$/, "") || "electrow-circuit";
+  const filename = `${basename}.json`;
+  const blob = new Blob([text], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 500);
+  currentLocalFileHandle = null;
+  currentLocalFileName = filename;
+  currentFile = null;
+  setFileLocation(`Download · ${filename}`);
+  setDirty(false);
+  clearDraft();
+  await showResult({ ok: true, result: { type: "local_file_download", name: filename } });
+  return true;
+}
+
 async function saveFile() {
   const name = document.getElementById("file-name").value.trim();
   if (!name) {
@@ -1539,6 +1681,9 @@ async function saveFile() {
   const result = await showResult(transport.fileCommand("/api/circuit/save", name));
   if (result) {
     currentFile = name;
+    currentLocalFileName = null;
+    currentLocalFileHandle = null;
+    setFileLocation(`Library · ${name}`);
     setDirty(false);
     clearDraft();
   }
@@ -1563,6 +1708,9 @@ async function saveAs() {
   const result = await showResult(transport.fileCommand("/api/circuit/save", name));
   if (result) {
     currentFile = name;
+    currentLocalFileName = null;
+    currentLocalFileHandle = null;
+    setFileLocation(`Library · ${name}`);
     setDirty(false);
     clearDraft();
   }
@@ -1580,6 +1728,9 @@ async function loadFile() {
     const result = await showResult(transport.fileCommand("/api/circuit/load", name));
     if (!result) return false;
     currentFile = name;
+    currentLocalFileName = null;
+    currentLocalFileHandle = null;
+    setFileLocation(`Library · ${name}`);
     await editor.pullFromBackend();
     setDirty(false);
     return true;
@@ -1592,6 +1743,9 @@ async function newCircuit() {
   const ok = await confirmUnsaved(async () => {
     await editor.newCircuit();
     currentFile = null;
+    currentLocalFileName = null;
+    currentLocalFileHandle = null;
+    setFileLocation("New circuit");
     setDirty(false);
     clearDraft();
     return true;
