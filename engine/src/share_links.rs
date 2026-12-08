@@ -56,7 +56,10 @@ fn base64url_value(byte: u8) -> Option<u8> {
 
 fn lz_value(byte: u8) -> Option<u8> {
     let byte = if byte == b' ' { b'+' } else { byte };
-    LZ_URI.iter().position(|value| *value == byte).map(|index| index as u8)
+    LZ_URI
+        .iter()
+        .position(|value| *value == byte)
+        .map(|index| index as u8)
 }
 
 pub fn encode_electrow_link(text: &str) -> Result<String, LinkError> {
@@ -106,7 +109,9 @@ pub fn decode_electrow_link(payload: &str) -> Result<String, LinkError> {
         })
         .collect::<Result<_, _>>()?;
     if bytes.is_empty() || bytes.len() % 4 == 1 {
-        return Err(LinkError::Invalid("invalid base64url link payload".to_string()));
+        return Err(LinkError::Invalid(
+            "invalid base64url link payload".to_string(),
+        ));
     }
     let mut decoded = Vec::with_capacity(bytes.len() * 3 / 4);
     for chunk in bytes.chunks(4) {
@@ -142,7 +147,12 @@ struct BitReader<'a> {
 
 impl<'a> BitReader<'a> {
     fn new(payload: &'a [u8]) -> Result<Self, LinkError> {
-        let mut reader = Self { payload, next: 0, value: 0, mask: 0 };
+        let mut reader = Self {
+            payload,
+            next: 0,
+            value: 0,
+            mask: 0,
+        };
         reader.value = reader.next_value()?;
         reader.mask = 32;
         Ok(reader)
@@ -155,7 +165,10 @@ impl<'a> BitReader<'a> {
         let byte = self.payload[self.next];
         self.next += 1;
         lz_value(byte).ok_or_else(|| {
-            LinkError::Invalid(format!("invalid compressed-link character '{}'", byte as char))
+            LinkError::Invalid(format!(
+                "invalid compressed-link character '{}'",
+                byte as char
+            ))
         })
     }
 
@@ -196,7 +209,12 @@ pub fn decode_ctz_link(payload: &str) -> Result<String, LinkError> {
         _ => unreachable!(),
     };
 
-    let mut dictionary: Vec<String> = vec!["0".to_string(), "1".to_string(), "2".to_string(), first.clone()];
+    let mut dictionary: Vec<String> = vec![
+        "0".to_string(),
+        "1".to_string(),
+        "2".to_string(),
+        first.clone(),
+    ];
     let mut enlarge_in = 4u32;
     let mut num_bits = 3u8;
     let mut previous = first.clone();
@@ -243,7 +261,9 @@ pub fn decode_ctz_link(payload: &str) -> Result<String, LinkError> {
             )));
         }
         if dictionary.len() >= MAX_LINK_DICT_ENTRIES {
-            return Err(LinkError::TooLarge("compressed link dictionary is too large".to_string()));
+            return Err(LinkError::TooLarge(
+                "compressed link dictionary is too large".to_string(),
+            ));
         }
         let next_entry = format!("{}{}", previous, entry.chars().next().unwrap_or(' '));
         dictionary.push(next_entry);
@@ -268,7 +288,9 @@ mod tests {
     fn electrow_link_round_trip() {
         let dump = "$ 1 5.0E-6 10 63 10.0 62\nr 1 0 200 0 0 1000\n";
         let payload = encode_electrow_link(dump).unwrap();
-        assert!(payload.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+        assert!(payload
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
         assert_eq!(decode_electrow_link(&payload).unwrap(), dump);
     }
 
@@ -277,15 +299,20 @@ mod tests {
         let text = "x".repeat(MAX_LINK_TEXT_BYTES + 1);
         assert_eq!(
             encode_electrow_link(&text),
-            Err(LinkError::TooLarge(
-                format!("circuit dump is {} bytes; link limit is {} bytes", text.len(), MAX_LINK_TEXT_BYTES)
-            ))
+            Err(LinkError::TooLarge(format!(
+                "circuit dump is {} bytes; link limit is {} bytes",
+                text.len(),
+                MAX_LINK_TEXT_BYTES
+            )))
         );
     }
 
     #[test]
     fn invalid_link_payloads_are_rejected() {
-        assert!(matches!(decode_electrow_link("%not-base64"), Err(LinkError::Invalid(_))));
+        assert!(matches!(
+            decode_electrow_link("%not-base64"),
+            Err(LinkError::Invalid(_))
+        ));
         assert!(matches!(decode_ctz_link("A"), Err(LinkError::Invalid(_))));
         assert!(matches!(
             decode_ctz_link(&"A".repeat(MAX_LINK_PAYLOAD_CHARS + 1)),

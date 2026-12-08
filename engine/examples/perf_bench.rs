@@ -73,7 +73,12 @@ fn ladder(length: usize) -> Circuit {
     for index in 0..length {
         let id = format!("r{index}");
         let next = format!("n{}", index + 1);
-        add(&mut circuit, &id, "resistor", &[&format!("n{index}"), &next]);
+        add(
+            &mut circuit,
+            &id,
+            "resistor",
+            &[&format!("n{index}"), &next],
+        );
         param(&mut circuit, &id, "resistance_ohm", 1000.0);
     }
     let last = format!("n{length}");
@@ -90,7 +95,12 @@ fn diode_chain(count: usize) -> Circuit {
     for index in 0..count {
         let node = format!("n{}", index + 1);
         let resistor = format!("r{index}");
-        add(&mut circuit, &resistor, "resistor", &[&format!("n{index}"), &node]);
+        add(
+            &mut circuit,
+            &resistor,
+            "resistor",
+            &[&format!("n{index}"), &node],
+        );
         param(&mut circuit, &resistor, "resistance_ohm", 100.0);
         let diode = format!("d{index}");
         add(&mut circuit, &diode, "diode", &[&node, "gnd"]);
@@ -133,7 +143,11 @@ fn measure(circuit: &mut Circuit, dt: f64, steps: u64) -> (f64, f64, f64, u64, f
     let start = Instant::now();
     let outcome = circuit.step(dt, steps);
     let elapsed = start.elapsed().as_secs_f64();
-    assert!(!outcome.failed, "benchmark step failed: {:?}", outcome.diagnostics);
+    assert!(
+        !outcome.failed,
+        "benchmark step failed: {:?}",
+        outcome.diagnostics
+    );
     let advanced = outcome.advanced_s;
     (
         elapsed,
@@ -179,7 +193,11 @@ fn bench_case(name: &str, make: fn() -> Circuit, dt: f64, steps: u64, repeats: u
     let _ = measure(&mut profiled, dt, profile_steps);
     let measured = profiled.perf.stamp_ns + profiled.perf.solve_ns + profiled.perf.clone_ns;
     let pct = |value: u64| -> f64 {
-        if measured == 0 { 0.0 } else { value as f64 * 100.0 / measured as f64 }
+        if measured == 0 {
+            0.0
+        } else {
+            value as f64 * 100.0 / measured as f64
+        }
     };
     obj(&[
         ("name", text(name)),
@@ -205,7 +223,12 @@ fn bench_topology_edits(repeats: usize) -> Value {
         add(&mut circuit, "gnd", "ground", &["gnd"]);
         for index in 0..60 {
             let id = format!("r{index}");
-            add(&mut circuit, &id, "resistor", &[&format!("n{index}"), &format!("n{}", index + 1)]);
+            add(
+                &mut circuit,
+                &id,
+                "resistor",
+                &[&format!("n{index}"), &format!("n{}", index + 1)],
+            );
             param(&mut circuit, &id, "resistance_ohm", 1000.0);
         }
         let start = Instant::now();
@@ -214,7 +237,12 @@ fn bench_topology_edits(repeats: usize) -> Value {
             circuit
                 .apply_operations(vec![Operation::Remove { id: id.clone() }])
                 .unwrap();
-            add(&mut circuit, &id, "resistor", &[&format!("n{index}"), &format!("n{}", index + 1)]);
+            add(
+                &mut circuit,
+                &id,
+                "resistor",
+                &[&format!("n{index}"), &format!("n{}", index + 1)],
+            );
             param(&mut circuit, &id, "resistance_ohm", 1000.0);
         }
         samples.push(start.elapsed().as_secs_f64());
@@ -224,22 +252,40 @@ fn bench_topology_edits(repeats: usize) -> Value {
     add(&mut profiled, "gnd", "ground", &["gnd"]);
     for index in 0..60 {
         let id = format!("r{index}");
-        add(&mut profiled, &id, "resistor", &[&format!("n{index}"), &format!("n{}", index + 1)]);
+        add(
+            &mut profiled,
+            &id,
+            "resistor",
+            &[&format!("n{index}"), &format!("n{}", index + 1)],
+        );
         param(&mut profiled, &id, "resistance_ohm", 1000.0);
     }
     let analyze_before = profiled.perf.analyze_ns;
     for index in 0..10 {
         let id = format!("r{index}");
-        profiled.apply_operations(vec![Operation::Remove { id: id.clone() }]).unwrap();
-        add(&mut profiled, &id, "resistor", &[&format!("n{index}"), &format!("n{}", index + 1)]);
+        profiled
+            .apply_operations(vec![Operation::Remove { id: id.clone() }])
+            .unwrap();
+        add(
+            &mut profiled,
+            &id,
+            "resistor",
+            &[&format!("n{index}"), &format!("n{}", index + 1)],
+        );
         param(&mut profiled, &id, "resistance_ohm", 1000.0);
     }
     obj(&[
         ("name", text("topology-edits")),
         ("edits", num(120.0)),
-        ("runs", Value::Array(samples.iter().map(|value| num(*value)).collect())),
+        (
+            "runs",
+            Value::Array(samples.iter().map(|value| num(*value)).collect()),
+        ),
         ("wall_median_s", num(percentile(&samples, 0.5))),
-        ("analyze_ms_per_20_edits", num((profiled.perf.analyze_ns - analyze_before) as f64 / 1e6)),
+        (
+            "analyze_ms_per_20_edits",
+            num((profiled.perf.analyze_ns - analyze_before) as f64 / 1e6),
+        ),
     ])
 }
 

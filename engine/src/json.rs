@@ -129,7 +129,10 @@ impl<'a> Parser<'a> {
                 Ok(Value::Null)
             }
             b'-' | b'0'..=b'9' => self.number(),
-            _ => Err(format!("unexpected byte {:?} at {}", byte as char, self.pos)),
+            _ => Err(format!(
+                "unexpected byte {:?} at {}",
+                byte as char, self.pos
+            )),
         }
     }
 
@@ -145,7 +148,10 @@ impl<'a> Parser<'a> {
     fn number(&mut self) -> Result<Value, String> {
         let start = self.pos;
         while self.pos < self.bytes.len()
-            && matches!(self.bytes[self.pos], b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
+            && matches!(
+                self.bytes[self.pos],
+                b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E'
+            )
         {
             self.pos += 1;
         }
@@ -187,12 +193,18 @@ impl<'a> Parser<'a> {
                                     if self.bytes.get(self.pos) != Some(&b'\\')
                                         || self.bytes.get(self.pos + 1) != Some(&b'u')
                                     {
-                                        return Err(format!("unpaired high surrogate at {}", self.pos));
+                                        return Err(format!(
+                                            "unpaired high surrogate at {}",
+                                            self.pos
+                                        ));
                                     }
                                     self.pos += 2;
                                     let low = self.hex4()?;
                                     if !(0xdc00..=0xdfff).contains(&low) {
-                                        return Err(format!("invalid low surrogate at {}", self.pos));
+                                        return Err(format!(
+                                            "invalid low surrogate at {}",
+                                            self.pos
+                                        ));
                                     }
                                     let combined =
                                         0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
@@ -247,7 +259,10 @@ impl<'a> Parser<'a> {
 
     fn array(&mut self, depth: usize) -> Result<Value, String> {
         if depth > MAX_DEPTH {
-            return Err(format!("maximum nesting depth {MAX_DEPTH} exceeded at {}", self.pos));
+            return Err(format!(
+                "maximum nesting depth {MAX_DEPTH} exceeded at {}",
+                self.pos
+            ));
         }
         self.pos += 1;
         let mut items = Vec::new();
@@ -272,7 +287,10 @@ impl<'a> Parser<'a> {
 
     fn object(&mut self, depth: usize) -> Result<Value, String> {
         if depth > MAX_DEPTH {
-            return Err(format!("maximum nesting depth {MAX_DEPTH} exceeded at {}", self.pos));
+            return Err(format!(
+                "maximum nesting depth {MAX_DEPTH} exceeded at {}",
+                self.pos
+            ));
         }
         self.pos += 1;
         let mut entries = Vec::new();
@@ -367,17 +385,17 @@ mod tests {
     fn detects_non_finite_values() {
         assert!(Value::Number(f64::NAN).has_non_finite());
         assert!(Value::Array(vec![Value::Number(f64::INFINITY)]).has_non_finite());
-        assert!(Value::Object(vec![(
-            "a".to_string(),
-            Value::Number(f64::NEG_INFINITY)
-        )])
-        .has_non_finite());
+        assert!(
+            Value::Object(vec![("a".to_string(), Value::Number(f64::NEG_INFINITY))])
+                .has_non_finite()
+        );
         assert!(!Value::Object(vec![("a".to_string(), Value::Number(1.0))]).has_non_finite());
     }
 
     #[test]
     fn round_trip_nested_value() {
-        let input = r#"{"v":1,"id":"a","args":{"text":"line\nquote\"","n":5e-6,"list":[true,null,-2]}}"#;
+        let input =
+            r#"{"v":1,"id":"a","args":{"text":"line\nquote\"","n":5e-6,"list":[true,null,-2]}}"#;
         let value = parse(input).unwrap();
         assert_eq!(value.get("v"), Some(&Value::Number(1.0)));
         assert_eq!(

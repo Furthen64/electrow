@@ -12,16 +12,21 @@ fn fixture(name: &str) -> Value {
         .unwrap()
         .join("tests/fixtures")
         .join(name);
-    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let text =
+        fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     json::parse(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
 fn number(value: &Value) -> f64 {
-    value.as_f64().unwrap_or_else(|| panic!("expected a number, got {value:?}"))
+    value
+        .as_f64()
+        .unwrap_or_else(|| panic!("expected a number, got {value:?}"))
 }
 
 fn text(value: &Value) -> &str {
-    value.as_str().unwrap_or_else(|| panic!("expected a string, got {value:?}"))
+    value
+        .as_str()
+        .unwrap_or_else(|| panic!("expected a string, got {value:?}"))
 }
 
 fn build_circuit(document: &Value) -> Circuit {
@@ -53,7 +58,9 @@ fn actual_for(circuit: &Circuit, check: &Value) -> f64 {
         return node_voltage(circuit, id);
     }
     if let Some(quantity) = check.get("quantity").and_then(Value::as_str) {
-        return circuit.measurement(id, quantity).expect("missing measurement");
+        return circuit
+            .measurement(id, quantity)
+            .expect("missing measurement");
     }
     circuit
         .measurement(id, "current")
@@ -105,10 +112,15 @@ fn run_fixture(name: &str) {
     if track_peaks {
         for _ in 0..steps {
             let outcome = circuit.step(dt, 1);
-            assert!(!outcome.failed, "{name}: step failed: {:?}", outcome.diagnostics);
-            for check in checks.iter().filter(|check| {
-                check.get("type").and_then(Value::as_str) == Some("peak")
-            }) {
+            assert!(
+                !outcome.failed,
+                "{name}: step failed: {:?}",
+                outcome.diagnostics
+            );
+            for check in checks
+                .iter()
+                .filter(|check| check.get("type").and_then(Value::as_str) == Some("peak"))
+            {
                 let id = text(check.get("id").unwrap());
                 let value = node_voltage(&circuit, id);
                 peaks
@@ -119,7 +131,11 @@ fn run_fixture(name: &str) {
         }
     } else {
         let outcome = circuit.step(dt, steps);
-        assert!(!outcome.failed, "{name}: step failed: {:?}", outcome.diagnostics);
+        assert!(
+            !outcome.failed,
+            "{name}: step failed: {:?}",
+            outcome.diagnostics
+        );
     }
 
     for check in checks {
@@ -129,28 +145,50 @@ fn run_fixture(name: &str) {
                 let expected = number(check.get("expected").unwrap());
                 let atol = check.get("atol").map(number).unwrap_or(1e-9);
                 let rtol = check.get("rtol").map(number).unwrap_or(0.0);
-                assert_close(actual, expected, atol, rtol, &format!("{name}/{}", text(check.get("id").unwrap())));
+                assert_close(
+                    actual,
+                    expected,
+                    atol,
+                    rtol,
+                    &format!("{name}/{}", text(check.get("id").unwrap())),
+                );
             }
             "range" => {
                 let actual = actual_for(&circuit, check);
                 let low = number(check.get("min").unwrap());
                 let high = number(check.get("max").unwrap());
-                assert!((low..=high).contains(&actual), "{name}: {actual} outside [{low}, {high}]");
+                assert!(
+                    (low..=high).contains(&actual),
+                    "{name}: {actual} outside [{low}, {high}]"
+                );
             }
             "min" => {
                 let actual = actual_for(&circuit, check);
-                assert!(actual >= number(check.get("value").unwrap()), "{name}: {actual} below minimum");
+                assert!(
+                    actual >= number(check.get("value").unwrap()),
+                    "{name}: {actual} below minimum"
+                );
             }
             "peak" => {
                 let id = text(check.get("id").unwrap());
                 let low = number(check.get("min").unwrap());
                 let high = number(check.get("max").unwrap());
-                let peak = peaks.get(id).copied().unwrap_or_else(|| node_voltage(&circuit, id));
-                assert!((low..=high).contains(&peak), "{name}: peak {peak} outside [{low}, {high}]");
+                let peak = peaks
+                    .get(id)
+                    .copied()
+                    .unwrap_or_else(|| node_voltage(&circuit, id));
+                assert!(
+                    (low..=high).contains(&peak),
+                    "{name}: peak {peak} outside [{low}, {high}]"
+                );
             }
             "element_count" => {
                 let actual = circuit.elements.len() as f64;
-                assert_eq!(actual, number(check.get("expected").unwrap()), "{name}: element count");
+                assert_eq!(
+                    actual,
+                    number(check.get("expected").unwrap()),
+                    "{name}: element count"
+                );
             }
             other => panic!("{name}: unknown check type {other}"),
         }
@@ -161,7 +199,10 @@ fn run_fixture(name: &str) {
             let node = text(entry.get("node").unwrap());
             let atol = number(entry.get("atol").unwrap());
             let residual = kcl_residual(&circuit, node);
-            assert!(residual.abs() <= atol, "{name}: KCL residual {residual} at {node}");
+            assert!(
+                residual.abs() <= atol,
+                "{name}: KCL residual {residual} at {node}"
+            );
         }
     }
 }
@@ -271,8 +312,17 @@ fn diode_family_imports_named_models_and_legacy_forward_drop() {
         "z 100 400 200 400 1 0.805904783 5.6\n",
     );
     let import = falstad::parse_falstad_text(dump).unwrap();
-    assert!(import.unsupported.is_empty(), "unexpected unsupported: {:?}", import.unsupported);
-    let kinds: Vec<&str> = import.document.elements.iter().map(|element| element.kind.as_str()).collect();
+    assert!(
+        import.unsupported.is_empty(),
+        "unexpected unsupported: {:?}",
+        import.unsupported
+    );
+    let kinds: Vec<&str> = import
+        .document
+        .elements
+        .iter()
+        .map(|element| element.kind.as_str())
+        .collect();
     assert_eq!(kinds, ["diode", "diode", "led", "zener"]);
 
     let named = &import.document.elements[0];
@@ -280,7 +330,10 @@ fn diode_family_imports_named_models_and_legacy_forward_drop() {
     assert!((named.params["emission"] - 2.03).abs() < 1e-9);
 
     let legacy = &import.document.elements[1];
-    assert!(legacy.params["is_a"] > 1e-12, "forward drop should map to a saturation current");
+    assert!(
+        legacy.params["is_a"] > 1e-12,
+        "forward drop should map to a saturation current"
+    );
 
     let led = &import.document.elements[2];
     assert!((led.params["is_a"] - 93.2e-12).abs() < 1e-16);
@@ -289,8 +342,14 @@ fn diode_family_imports_named_models_and_legacy_forward_drop() {
     let zener = &import.document.elements[3];
     assert!((zener.params["breakdown_v"] - 5.6).abs() < 1e-9);
     assert!(zener.params["is_a"] > 1e-12);
-    assert!(import.warnings.iter().any(|warning| warning.contains("forward drop")));
-    assert!(import.warnings.iter().any(|warning| warning.contains("LED color")));
+    assert!(import
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("forward drop")));
+    assert!(import
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("LED color")));
 }
 
 #[test]
@@ -305,7 +364,8 @@ fn document_round_trip_fixtures() {
         "12-led-forward.json",
     ] {
         let fixture = fixture(name);
-        let document = circuit_doc::parse_document(&fixture.get("circuit").unwrap().to_json()).unwrap();
+        let document =
+            circuit_doc::parse_document(&fixture.get("circuit").unwrap().to_json()).unwrap();
         let serialized = circuit_doc::document_to_json(&document).to_json();
         let reparsed = circuit_doc::parse_document(&serialized).unwrap();
         assert_eq!(document, reparsed, "{name}: document round trip");
@@ -367,25 +427,46 @@ fn topology_edits_and_invalid_parameters_are_reported() {
     ));
 }
 
-
 #[test]
 fn ac_rc_filter_attenuates_as_expected() {
     let mut circuit = Circuit::new();
     circuit
         .apply_operations(vec![
-            Operation::Add { id: "ground".into(), kind: "ground".into(), nodes: vec!["gnd".into()] },
-            Operation::Add { id: "s1".into(), kind: "sine_source".into(), nodes: vec!["n1".into(), "gnd".into()] },
-            Operation::Add { id: "r1".into(), kind: "resistor".into(), nodes: vec!["n1".into(), "n2".into()] },
-            Operation::Add { id: "c1".into(), kind: "capacitor".into(), nodes: vec!["n2".into(), "gnd".into()] },
+            Operation::Add {
+                id: "ground".into(),
+                kind: "ground".into(),
+                nodes: vec!["gnd".into()],
+            },
+            Operation::Add {
+                id: "s1".into(),
+                kind: "sine_source".into(),
+                nodes: vec!["n1".into(), "gnd".into()],
+            },
+            Operation::Add {
+                id: "r1".into(),
+                kind: "resistor".into(),
+                nodes: vec!["n1".into(), "n2".into()],
+            },
+            Operation::Add {
+                id: "c1".into(),
+                kind: "capacitor".into(),
+                nodes: vec!["n2".into(), "gnd".into()],
+            },
         ])
         .unwrap();
     circuit.set_parameter("s1", "amplitude_v", 1.0).unwrap();
     circuit.set_parameter("s1", "frequency_hz", 1000.0).unwrap();
-    circuit.set_parameter("r1", "resistance_ohm", 1000.0).unwrap();
+    circuit
+        .set_parameter("r1", "resistance_ohm", 1000.0)
+        .unwrap();
     circuit.set_parameter("c1", "capacitance_f", 1e-6).unwrap();
     let mut max_abs: f64 = 0.0;
     let outcome = circuit.step(1e-5, 1000);
-    assert!(!outcome.failed, "RC filter step failed: {:?}", outcome.diagnostics);
+    assert!(
+        !outcome.failed,
+        "RC filter step failed: {:?}",
+        outcome.diagnostics
+    );
     for _ in 0..500 {
         let outcome = circuit.step(1e-5, 1);
         assert!(!outcome.failed);
@@ -404,15 +485,33 @@ fn ac_rc_filter_phase_matches_analytical_shift() {
     let mut circuit = Circuit::new();
     circuit
         .apply_operations(vec![
-            Operation::Add { id: "ground".into(), kind: "ground".into(), nodes: vec!["gnd".into()] },
-            Operation::Add { id: "s1".into(), kind: "sine_source".into(), nodes: vec!["n1".into(), "gnd".into()] },
-            Operation::Add { id: "r1".into(), kind: "resistor".into(), nodes: vec!["n1".into(), "n2".into()] },
-            Operation::Add { id: "c1".into(), kind: "capacitor".into(), nodes: vec!["n2".into(), "gnd".into()] },
+            Operation::Add {
+                id: "ground".into(),
+                kind: "ground".into(),
+                nodes: vec!["gnd".into()],
+            },
+            Operation::Add {
+                id: "s1".into(),
+                kind: "sine_source".into(),
+                nodes: vec!["n1".into(), "gnd".into()],
+            },
+            Operation::Add {
+                id: "r1".into(),
+                kind: "resistor".into(),
+                nodes: vec!["n1".into(), "n2".into()],
+            },
+            Operation::Add {
+                id: "c1".into(),
+                kind: "capacitor".into(),
+                nodes: vec!["n2".into(), "gnd".into()],
+            },
         ])
         .unwrap();
     circuit.set_parameter("s1", "amplitude_v", 1.0).unwrap();
     circuit.set_parameter("s1", "frequency_hz", 1000.0).unwrap();
-    circuit.set_parameter("r1", "resistance_ohm", 1000.0).unwrap();
+    circuit
+        .set_parameter("r1", "resistance_ohm", 1000.0)
+        .unwrap();
     circuit.set_parameter("c1", "capacitance_f", 1e-6).unwrap();
     circuit.settings.adaptive = false;
     circuit.settings.min_dt_s = 1e-5;
@@ -458,8 +557,16 @@ fn square_source_drives_circuit_waveform() {
     let mut circuit = Circuit::new();
     circuit
         .apply_operations(vec![
-            Operation::Add { id: "ground".into(), kind: "ground".into(), nodes: vec!["gnd".into()] },
-            Operation::Add { id: "s1".into(), kind: "square_source".into(), nodes: vec!["n1".into(), "gnd".into()] },
+            Operation::Add {
+                id: "ground".into(),
+                kind: "ground".into(),
+                nodes: vec!["gnd".into()],
+            },
+            Operation::Add {
+                id: "s1".into(),
+                kind: "square_source".into(),
+                nodes: vec!["n1".into(), "gnd".into()],
+            },
         ])
         .unwrap();
     circuit.set_parameter("s1", "amplitude_v", 5.0).unwrap();
@@ -476,5 +583,9 @@ fn square_source_drives_circuit_waveform() {
     assert!(!outcome.failed, "step failed: {:?}", outcome.diagnostics);
     assert!((circuit.time_s() - 0.0031).abs() < 1e-12);
     let v = node_voltage(&circuit, "n1");
-    assert!((v - (-5.0)).abs() < 1e-6, "voltage was {v} at time {}", circuit.time_s());
+    assert!(
+        (v - (-5.0)).abs() < 1e-6,
+        "voltage was {v} at time {}",
+        circuit.time_s()
+    );
 }

@@ -182,9 +182,9 @@ fn parse_capacitor(
         .tokens
         .get(1)
         .map(|token| {
-            token
-                .parse::<f64>()
-                .map_err(|_| make_unsupported(raw, format!("bad saved capacitor voltage {token:?}")))
+            token.parse::<f64>().map_err(|_| {
+                make_unsupported(raw, format!("bad saved capacitor voltage {token:?}"))
+            })
         })
         .transpose()?
         .unwrap_or(0.0);

@@ -11,10 +11,7 @@ fn parse_error(message: &str) -> String {
         (
             "error".to_string(),
             Value::Object(vec![
-                (
-                    "code".to_string(),
-                    Value::String("bad_request".to_string()),
-                ),
+                ("code".to_string(), Value::String("bad_request".to_string())),
                 ("message".to_string(), Value::String(message.to_string())),
                 ("retryable".to_string(), Value::Bool(false)),
             ]),
