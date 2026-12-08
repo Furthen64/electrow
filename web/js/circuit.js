@@ -28,10 +28,13 @@ export const TERMINALS = {
   current_source: 2,
   capacitor: 2,
   inductor: 2,
+  potentiometer: 3,
   diode: 2,
   led: 2,
   zener: 2,
   switch: 2,
+  switch_spdt: 3,
+  switch_dpdt: 6,
   relay_coil: 2,
   relay_contact: 3,
   relay_spdt: 5,
@@ -173,9 +176,22 @@ export function transmissionLinePosts(element) {
 export function terminalPoints(element) {
   const { kind, x, y, x2, y2 } = element;
   if (kind === "ground") return [{ x, y }];
+  if (kind === "potentiometer") {
+    const ratio = Math.max(0, Math.min(1, Number(element.params?.wiper_ratio ?? 0.5)));
+    const position = 1 - ratio;
+    const wiper = { x: snap(x + (x2 - x) * position), y: snap(y + (y2 - y) * position) };
+    return [{ x, y }, { x: x2, y: y2 }, wiper];
+  }
   if (kind === "relay_coil") return [{ x, y }, { x, y: y + GRID * 2 }];
   if (kind === "relay_contact") return [
     { x, y }, { x: x2, y: y2 - GRID }, { x: x2, y: y2 + GRID },
+  ];
+  if (kind === "switch_spdt") return [
+    { x, y }, { x: x2, y: y2 - GRID }, { x: x2, y: y2 + GRID },
+  ];
+  if (kind === "switch_dpdt") return [
+    { x, y: y - GRID }, { x: x + GRID * 2, y: y - GRID * 2 }, { x: x + GRID * 2, y },
+    { x: x2, y: y + GRID }, { x: x2 - GRID * 2, y: y }, { x: x2 - GRID * 2, y: y + GRID * 2 },
   ];
   if (kind === "relay_spdt") return [
     { x, y }, { x, y: y + GRID * 2 }, { x: x2, y: y2 },
@@ -308,6 +324,8 @@ export const DEFAULT_PARAMS = {
   led: { is_a: 93.2e-12, emission: 3.73 },
   zener: { is_a: 1.7143528192808883e-7, emission: 2, breakdown_v: 5.6 },
   switch: { closed: 1, resistance_ohm: 1e-3 },
+  switch_spdt: { position: 0, resistance_ohm: 1e-3 },
+  switch_dpdt: { position: 0, resistance_ohm: 1e-3, make_before_break: 0 },
   relay_coil: { resistance_ohm: 1000, inductance_h: 0.1, pickup_current_a: 0.02, dropout_current_a: 0.01 },
   relay_contact: { resistance_ohm: 1e-3 },
   relay_spdt: { resistance_ohm: 1000, inductance_h: 0.1, pickup_current_a: 0.02, dropout_current_a: 0.01, contact_resistance_ohm: 1e-3 },

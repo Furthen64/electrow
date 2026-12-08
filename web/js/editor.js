@@ -48,11 +48,15 @@ export const PALETTE = [
   { label: "Capacitor", group: "Common", kind: "capacitor", defaults: {} },
   { label: "Polarized capacitor", group: "Common", kind: "capacitor", defaults: { polarized: 1, max_reverse_voltage_v: 1 } },
   { label: "Inductor", group: "Common", kind: "inductor", defaults: {} },
+  { label: "Potentiometer", group: "Common", kind: "potentiometer", defaults: { wiper_ratio: 0.5 } },
   { label: "Diode", group: "Common", kind: "diode", defaults: {} },
   { label: "LED", group: "Common", kind: "led", defaults: {} },
   { label: "Zener", group: "Semiconductors", kind: "zener", defaults: {} },
   { label: "Switch", group: "Common", kind: "switch", defaults: {} },
+  { label: "Momentary push-button", group: "Common", kind: "switch", defaults: { momentary: 1, closed: 0 } },
+  { label: "DPDT switch (provisional)", group: "Common", kind: "switch_dpdt", defaults: {} },
   { label: "Standard SPDT relay", group: "Magnetics & lines", kind: "relay_spdt", defaults: {} },
+  { label: "Delayed SPDT relay (provisional)", group: "Magnetics & lines", kind: "relay_spdt", defaults: { pickup_delay_s: 0.01, dropout_delay_s: 0.01 } },
   { label: "Relay coil", group: "Magnetics & lines", kind: "relay_coil", defaults: {} },
   { label: "Relay contacts", group: "Magnetics & lines", kind: "relay_contact", defaults: {} },
   { label: "Ground", group: "Common", kind: "ground", defaults: {} },
@@ -103,6 +107,21 @@ export class Editor {
       this.sync();
     };
     view.callbacks.onPostDrag = (id, postIndex, x, y) => this.postDrag(id, postIndex, x, y);
+    view.callbacks.onWiperDrag = async (id, ratio) => {
+      const element = this.document.find(id);
+      if (!element || element.kind !== "potentiometer") return;
+      this.document.setParam(id, "wiper_ratio", ratio);
+      const result = await this.sync();
+      if (result && !result.ok) this.onStatus(`Wiper edit rejected: ${result.error?.message || "unknown"}`);
+      else this.onStatus(`Potentiometer ${id} wiper ${Math.round(ratio * 100)}%`);
+    };
+    view.callbacks.onMomentary = async (id, pressed) => {
+      const element = this.document.find(id);
+      if (!element || element.kind !== "switch" || element.params?.momentary !== 1) return;
+      this.document.setParam(id, "closed", pressed ? 1 : 0);
+      const result = await this.sync();
+      if (result && !result.ok) this.onStatus(`Momentary switch edit rejected: ${result.error?.message || "unknown"}`);
+    };
     view.callbacks.onWire = (start, end, routed = false) => {
       const startNode = start.nodeId || nodeId(start.x, start.y);
       const endNode = end.nodeId || nodeId(end.x, end.y);

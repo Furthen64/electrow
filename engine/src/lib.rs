@@ -2569,6 +2569,42 @@ w 112 368 240 368 0
     }
 
     #[test]
+    fn inductor_initial_current_survives_document_save_and_reopen() {
+        let doc = r#"{"format":"electrow-circuit","version":1,"circuit_id":"inductor",
+          "elements":[{"id":"l1","kind":"inductor","nodes":["n1","gnd"],
+            "params":{"inductance_h":0.1,"initial_current_a":0.5,
+              "saturation_current_a":0.8,"integration_mode":1}}]}"#;
+        let mut engine = Engine::new();
+        engine.handle(&request("create", "create", &[]));
+        let loaded = engine.handle(&request(
+            "load",
+            "load_circuit",
+            &[("format", text("electrow-json")), ("dump", text(doc))],
+        ));
+        assert_eq!(loaded.get("ok"), Some(&Value::Bool(true)));
+        let exported = engine.handle(&request("save", "export_circuit", &[]));
+        assert_eq!(exported.get("ok"), Some(&Value::Bool(true)));
+        let saved = exported.get("result").unwrap().to_json();
+        let mut reopened = Engine::new();
+        reopened.handle(&request("create", "create", &[]));
+        let loaded = reopened.handle(&request(
+            "reopen",
+            "load_circuit",
+            &[("format", text("electrow-json")), ("dump", text(&saved))],
+        ));
+        assert_eq!(loaded.get("ok"), Some(&Value::Bool(true)));
+        let inductor = reopened
+            .circuit
+            .elements
+            .iter()
+            .find(|e| e.id == "l1")
+            .unwrap();
+        assert_eq!(inductor.params.get("initial_current_a"), Some(&0.5));
+        assert_eq!(inductor.params.get("saturation_current_a"), Some(&0.8));
+        assert_eq!(inductor.params.get("integration_mode"), Some(&1.0));
+    }
+
+    #[test]
     fn relay_pair_identity_loads_and_exports_without_document_version_change() {
         let relay_doc = r#"{
           "format":"electrow-circuit","version":1,"circuit_id":"paired",

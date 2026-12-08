@@ -407,6 +407,15 @@ r 100 100 100 200 0 1000
     }
 
     #[test]
+    fn inductor_text_record_reports_unimported_initial_and_saturation_state() {
+        let import = parse_falstad_text(include_str!("../../../tests/fixtures/18-inductor-state-text.txt")).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        assert_eq!(import.document.elements.len(), 1);
+        assert_eq!(import.document.elements[0].kind, "inductor");
+        assert!(import.warnings.iter().any(|warning| warning.contains("inductor initial state/saturation is not imported")));
+    }
+
+    #[test]
     fn polarized_capacitor_text_record_round_trips() {
         let import = parse_falstad_text(include_str!(
             "../../../tests/fixtures/15-polarized-capacitor-text.txt"
@@ -431,7 +440,9 @@ r 100 100 100 200 0 1000
         assert!(exported.text.lines().any(|line| line.starts_with("209 ")));
         let reparsed = parse_falstad_text(&exported.text).unwrap();
         assert_eq!(
-            reparsed.document.elements[0].params.get("max_reverse_voltage_v"),
+            reparsed.document.elements[0]
+                .params
+                .get("max_reverse_voltage_v"),
             Some(&3.0)
         );
         assert_eq!(

@@ -54,7 +54,7 @@ static POTENTIOMETER_PARAMS: &[ParamSpec] = &[
         default: 0.5,
         positive: false,
         binary: false,
-        description: "Wiper position in [0, 1]: 0 = at terminal a, 1 = at terminal b",
+        description: "Wiper position in [0, 1]: 0 = at terminal b, 1 = at terminal a",
         label: "Wiper position",
         unit: "1",
     },
@@ -81,7 +81,26 @@ static SPDT_PARAMS: &[ParamSpec] = &[
     },
 ];
 
+static DPDT_PARAMS: &[ParamSpec] = &[
+    ParamSpec { key: "position", default: 0.0, positive: false, binary: true,
+        description: "0 connects both commons to pole_a; 1 connects both to pole_b",
+        label: "Position", unit: "1" },
+    ParamSpec { key: "resistance_ohm", default: 1e-3, positive: true, binary: false,
+        description: "Closed contact resistance per pole (ohms)", label: "Contact resistance", unit: "ohm" },
+    ParamSpec { key: "make_before_break", default: 0.0, positive: false, binary: true,
+        description: "Provisional static overlap mode: both throws conduct at the same time; not transition timing", label: "Static overlap mode (provisional)", unit: "1" },
+];
+
 static SWITCH_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "momentary",
+        default: 0.0,
+        positive: false,
+        binary: true,
+        description: "1 = momentary push-button; resets released",
+        label: "Momentary",
+        unit: "1",
+    },
     ParamSpec {
         key: "closed",
         default: 1.0,
@@ -138,6 +157,24 @@ static RELAY_COIL_PARAMS: &[ParamSpec] = &[
         description: "Current below which the relay drops out (A)",
         label: "Dropout current",
         unit: "A",
+    },
+    ParamSpec {
+        key: "pickup_delay_s",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Provisional accepted-simulation-time delay before pickup (s)",
+        label: "Pickup delay",
+        unit: "s",
+    },
+    ParamSpec {
+        key: "dropout_delay_s",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Provisional accepted-simulation-time delay before dropout (s)",
+        label: "Dropout delay",
+        unit: "s",
     },
 ];
 
@@ -1012,6 +1049,24 @@ static INDUCTOR_PARAMS: &[ParamSpec] = &[
         label: "Initial current",
         unit: "A",
     },
+    ParamSpec {
+        key: "saturation_current_a",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Provisional saturation knee current (A); zero disables the approximation",
+        label: "Saturation current",
+        unit: "A",
+    },
+    ParamSpec {
+        key: "integration_mode",
+        default: 0.0,
+        positive: false,
+        binary: true,
+        description: "Provisional integration choice: 0 trapezoidal, 1 backward Euler",
+        label: "Integration mode (0 trapezoidal, 1 backward Euler)",
+        unit: "1",
+    },
 ];
 
 static TRANSFORMER_PARAMS: &[ParamSpec] = &[
@@ -1681,6 +1736,14 @@ pub static MODELS: &[ModelSpec] = &[
         nonlinear: false,
         description: "Single-pole double-throw switch (changeover)",
         params: SPDT_PARAMS,
+    },
+    ModelSpec {
+        kind: "switch_dpdt",
+        label: "DPDT switch",
+        terminals: &["common_a", "pole_a1", "pole_b1", "common_b", "pole_a2", "pole_b2"],
+        nonlinear: false,
+        description: "Two ganged SPDT poles; overlap mode is provisional",
+        params: DPDT_PARAMS,
     },
     ModelSpec {
         kind: "switch",

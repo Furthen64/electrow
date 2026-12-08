@@ -195,6 +195,35 @@ const symbols = {
     const value = element.params.resistance_ohm;
     label(ctx, `${formatValue(value)}Ω`, (x1 + x2) / 2 + px * 22, (y1 + y2) / 2 + py * 22, COLORS.resistor);
   },
+  switch_dpdt(ctx, element) {
+    const points = terminalPoints(element);
+    const position = element.params?.position === 1 ? 1 : 0;
+    for (const [common, poleA, poleB] of [[points[0], points[1], points[2]], [points[3], points[4], points[5]]]) {
+      line(ctx, common.x, common.y, position ? poleB.x : poleA.x, position ? poleB.y : poleA.y, 3, COLORS.switch);
+      for (const pole of [poleA, poleB]) circle(ctx, pole.x, pole.y, 4, COLORS.switch);
+    }
+    for (const point of [points[0], points[3]]) circle(ctx, point.x, point.y, 4, COLORS.switch);
+    if (element.params?.make_before_break === 1) label(ctx, "MBB", (element.x + element.x2) / 2, element.y - 20, COLORS.switch);
+  },
+  potentiometer(ctx, element) {
+    const [x1, y1, x2, y2] = endpoints(element);
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const length = Math.hypot(dx, dy) || 1;
+    const px = -dy / length;
+    const py = dx / length;
+    const ratio = Math.max(0, Math.min(1, Number(element.params?.wiper_ratio ?? 0.5)));
+    line(ctx, x1, y1, x1 + dx * 0.25, y1 + dy * 0.25, 2, COLORS.resistor);
+    line(ctx, x1 + dx * 0.25 + px * 8, y1 + dy * 0.25 + py * 8, x1 + dx * 0.75 + px * 8, y1 + dy * 0.75 + py * 8, 2, COLORS.resistor);
+    line(ctx, x1 + dx * 0.75 + px * 8, y1 + dy * 0.75 + py * 8, x1 + dx * 0.75 - px * 8, y1 + dy * 0.75 - py * 8, 2, COLORS.resistor);
+    line(ctx, x1 + dx * 0.75 - px * 8, y1 + dy * 0.75 - py * 8, x1 + dx * 0.25 - px * 8, y1 + dy * 0.25 - py * 8, 2, COLORS.resistor);
+    line(ctx, x1 + dx * 0.25 - px * 8, y1 + dy * 0.25 - py * 8, x1 + dx * 0.25, y1 + dy * 0.25, 2, COLORS.resistor);
+    line(ctx, x1 + dx * 0.25, y1 + dy * 0.25, x1, y1, 2, COLORS.resistor);
+    const position = 1 - ratio;
+    line(ctx, x1 + dx * position + px * 22, y1 + dy * position + py * 22, x1 + dx * position, y1 + dy * position, 2, COLORS.resistor);
+    circle(ctx, x1 + dx * position + px * 22, y1 + dy * position + py * 22, 5, COLORS.accent);
+    line(ctx, x1 + dx * 0.75, y1 + dy * 0.75, x2, y2, 2, COLORS.resistor);
+  },
   sine_source: waveformSource("sine_source", "#7ad7ff"),
   square_source: waveformSource("square_source", "#7ad7ff"),
   triangle_source: waveformSource("triangle_source", "#7ad7ff"),

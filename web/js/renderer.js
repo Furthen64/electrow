@@ -177,6 +177,17 @@ export class SchematicView {
       return;
     }
     if (this.tool === "select" && !this.placement && event.button === 0) {
+      const wiper = this.findWiperHit(world);
+      if (wiper) {
+        this.anchor = wiper.id;
+        this.selected = wiper.id;
+        this.selection = new Set([wiper.id]);
+        this.callbacks.onSelect?.({ anchor: wiper.id, ids: [wiper.id] });
+        this.pointer = { mode: "wiper", id: wiper.id, start: wiper.start, end: wiper.end };
+        this.wiperPreview = wiper.ratio;
+        this.wiperSent = wiper.ratio;
+        return;
+      }
       const post = this.findPostHit(world);
       if (post) {
         this.anchor = post.elementId;
@@ -199,6 +210,14 @@ export class SchematicView {
       return;
     }
     const hit = this.findHit(world);
+    if (hit?.kind === "switch" && hit.params?.momentary === 1) {
+      this.pointer = { mode: "momentary", id: hit.id };
+      this.selected = hit.id;
+      this.selection = new Set([hit.id]);
+      this.callbacks.onSelect?.({ anchor: hit.id, ids: [hit.id] });
+      this.callbacks.onMomentary?.(hit.id, true);
+      return;
+    }
     const modifier = event.shiftKey || event.ctrlKey || event.metaKey;
     if (hit) {
       this.anchor = hit.id;
@@ -239,6 +258,13 @@ export class SchematicView {
     } else if (this.pointer.mode === "post") {
       const point = this.snapToTerminal(world, this.pointer.id);
       this.postPreview = { x: point.x, y: point.y };
+    } else if (this.pointer.mode === "wiper") {
+      this.wiperPreview = this.projectWiper(world, this.pointer.start, this.pointer.end);
+      const ratio = Math.round(this.wiperPreview * 100) / 100;
+      if (ratio !== this.wiperSent) {
+        this.wiperSent = ratio;
+        this.callbacks.onWiperDrag?.(this.pointer.id, ratio);
+      }
     } else if (this.pointer.mode === "drag") {
       this.preview = {
         ids: this.pointer.ids,
@@ -264,6 +290,10 @@ export class SchematicView {
       if (point.x !== this.pointer.originX || point.y !== this.pointer.originY) {
         this.callbacks.onPostDrag?.(this.pointer.id, this.pointer.postIndex, point.x, point.y);
       }
+    } else if (this.pointer?.mode === "wiper") {
+      this.callbacks.onWiperDrag?.(this.pointer.id, this.wiperPreview ?? 0.5);
+    } else if (this.pointer?.mode === "momentary") {
+      this.callbacks.onMomentary?.(this.pointer.id, false);
     } else if (this.pointer?.mode === "drag" && this.preview) {
       const { dx, dy } = this.preview;
       if (dx || dy) this.callbacks.onMove?.(this.pointer.ids, dx, dy);
@@ -281,6 +311,7 @@ export class SchematicView {
     this.pointer = null;
     this.preview = null;
     this.postPreview = null;
+    this.wiperPreview = null;
     this.box = null;
   }
 
@@ -351,6 +382,7 @@ export class SchematicView {
     if (event && this.canvas.hasPointerCapture(event.pointerId)) {
       this.canvas.releasePointerCapture(event.pointerId);
     }
+    if (this.pointer?.mode === "momentary") this.callbacks.onMomentary?.(this.pointer.id, false);
     this.pointer = null;
     this.preview = null;
     this.postPreview = null;
@@ -419,6 +451,33 @@ export class SchematicView {
     return null;
   }
 
+  projectWiper(world, start, end) {
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const length = Math.hypot(dx, dy) || 1;
+    const axisX = world.x + dy / length * 22;
+    const axisY = world.y - dx / length * 22;
+    const position = Math.max(0, Math.min(1, ((axisX - start.x) * dx + (axisY - start.y) * dy) / (dx * dx + dy * dy || 1)));
+    return 1 - position;
+  }
+
+  findWiperHit(world) {
+    for (let index = (this.document?.elements.length || 0) - 1; index >= 0; index -= 1) {
+      const element = this.document.elements[index];
+      if (element.kind !== "potentiometer") continue;
+      const ratio = Math.max(0, Math.min(1, Number(element.params?.wiper_ratio ?? 0.5)));
+      const start = { x: element.x, y: element.y };
+      const end = { x: element.x2, y: element.y2 };
+      const length = Math.hypot(end.x - start.x, end.y - start.y) || 1;
+      const knob = {
+        x: start.x + (end.x - start.x) * (1 - ratio) - (end.y - start.y) / length * 22,
+        y: start.y + (end.y - start.y) * (1 - ratio) + (end.x - start.x) / length * 22,
+      };
+      if (Math.hypot(world.x - knob.x, world.y - knob.y) <= 12 / this.zoom) return { id: element.id, start, end, ratio };
+    }
+    return null;
+  }
+
   frame(time) {
     const dt = Math.min(0.05, (time - this.lastFrame) / 1000 || 0);
     this.lastFrame = time;
@@ -476,6 +535,9 @@ export class SchematicView {
       if (postPreview) {
         shifted = { ...shifted };
         movePostGeometry(shifted, this.pointer.postIndex, postPreview.x, postPreview.y);
+      }
+      if (this.pointer?.mode === "wiper" && this.pointer.id === element.id && this.wiperPreview !== null) {
+        shifted = { ...shifted, params: { ...shifted.params, wiper_ratio: this.wiperPreview } };
       }
       const current = currents.get(`i:${element.id}`) || 0;
       drawSymbol(ctx, shifted, { selected: this.selection.has(element.id), current });

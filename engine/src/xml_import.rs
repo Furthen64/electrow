@@ -381,9 +381,9 @@ fn parse_capacitor_xml(
     let saved_voltage = parse_optional("vd")?;
     let max_reverse_voltage = if polarized {
         match node.attr("mv") {
-            Some(value) => value.parse::<f64>().map_err(|_| {
-                unsupported(&format!("invalid capacitor attribute mv={value:?}"))
-            })?,
+            Some(value) => value
+                .parse::<f64>()
+                .map_err(|_| unsupported(&format!("invalid capacitor attribute mv={value:?}")))?,
             None => {
                 warnings.push(format!(
                     "element {index}: polarized capacitor max reverse voltage is missing"
@@ -909,15 +909,9 @@ fn process_element(
                 &mut warnings,
                 false,
             ),
-            "pc" => parse_capacitor_xml(
-                node,
-                index,
-                tag,
-                geometry,
-                &mut params,
-                &mut warnings,
-                true,
-            ),
+            "pc" => {
+                parse_capacitor_xml(node, index, tag, geometry, &mut params, &mut warnings, true)
+            }
             "l" => {
                 let Some(inductance) = node.attr_f64("l") else {
                     return unsupported(index, tag, "missing inductance attribute");
@@ -934,6 +928,14 @@ fn process_element(
                 if anything {
                     warnings.push(format!(
                         "element {index}: inductor initial state is not imported"
+                    ));
+                }
+                if ["isat", "flags", "be", "backwardEuler"]
+                    .iter()
+                    .any(|attribute| node.attr(attribute).is_some_and(|value| value != "0" && value != "false"))
+                {
+                    warnings.push(format!(
+                        "element {index}: inductor saturation/integration settings are not imported"
                     ));
                 }
                 Ok(make_element("l", "inductor", geometry, params))
@@ -1275,7 +1277,9 @@ w 112 368 240 368 0
         assert!(exported.text.contains("mv=\"3.0\""));
         let reparsed = parse_xml_import(&exported.text).unwrap();
         assert_eq!(
-            reparsed.document.elements[0].params.get("max_reverse_voltage_v"),
+            reparsed.document.elements[0]
+                .params
+                .get("max_reverse_voltage_v"),
             Some(&3.0)
         );
         assert_eq!(
@@ -1567,6 +1571,17 @@ w 112 368 240 368 0
         );
         assert_eq!(transformer.params.get("reverse_polarity"), Some(&1.0));
         assert_eq!(transformer.params.get("backward_euler"), Some(&0.0));
+    }
+
+    #[test]
+    fn xml_inductor_reports_unimported_saved_state_and_saturation_settings() {
+        let xml = include_str!("../../tests/fixtures/17-inductor-unsupported-state-xml.xml");
+        let imported = parse_xml_import(xml).unwrap();
+        assert!(imported.unsupported.is_empty(), "{:?}", imported.unsupported);
+        assert_eq!(imported.document.elements.len(), 1);
+        assert_eq!(imported.document.elements[0].kind, "inductor");
+        assert!(imported.warnings.iter().any(|warning| warning.contains("initial state is not imported")));
+        assert!(imported.warnings.iter().any(|warning| warning.contains("saturation/integration settings are not imported")));
     }
 
     #[test]

@@ -2265,6 +2265,24 @@ impl Circuit {
                     matrix.stamp_conductance(a, b, 1.0 / resistance);
                     meta.insert(element.id.clone(), ElementMeta::None);
                 }
+                "switch_dpdt" => {
+                    let position = element.params.get("position").copied().unwrap_or(0.0);
+                    let overlap = element.params.get("make_before_break").copied().unwrap_or(0.0) == 1.0;
+                    let resistance = element.params.get("resistance_ohm").copied().unwrap_or(1e-3);
+                    if resistance <= 0.0 || !resistance.is_finite() || !matches!(position, 0.0 | 1.0) {
+                        return Err(Diagnostic::InvalidValue { element_id: element.id.clone(), parameter: "position/resistance_ohm".to_string() });
+                    }
+                    let conductance = 1.0 / resistance;
+                    for (common, pole_a, pole_b) in [(idxs[0], idxs[1], idxs[2]), (idxs[3], idxs[4], idxs[5])] {
+                        if overlap {
+                            matrix.stamp_conductance(common, pole_a, conductance);
+                            matrix.stamp_conductance(common, pole_b, conductance);
+                        } else {
+                            matrix.stamp_conductance(common, if position == 0.0 { pole_a } else { pole_b }, conductance);
+                        }
+                    }
+                    meta.insert(element.id.clone(), ElementMeta::None);
+                }
                 "potentiometer" => {
                     let resistance = element.params.get("resistance_ohm").copied().unwrap_or(0.0);
                     if resistance <= 0.0 || !resistance.is_finite() {
@@ -2391,11 +2409,15 @@ impl Circuit {
                     );
                 }
                 "inductor" => {
-                    let inductance = element.params.get("inductance_h").copied().unwrap_or(0.0);
-                    if inductance <= 0.0 || !inductance.is_finite() {
+                    let nominal_inductance = element.params.get("inductance_h").copied().unwrap_or(0.0);
+                    let saturation_current = element.params.get("saturation_current_a").copied().unwrap_or(0.0);
+                    let integration_mode = element.params.get("integration_mode").copied().unwrap_or(0.0);
+                    if nominal_inductance <= 0.0 || !nominal_inductance.is_finite()
+                        || saturation_current < 0.0 || !saturation_current.is_finite()
+                        || !matches!(integration_mode, 0.0 | 1.0) {
                         return Err(Diagnostic::InvalidValue {
                             element_id: element.id.clone(),
-                            parameter: "inductance_h".to_string(),
+                            parameter: "inductance_h/saturation_current_a/integration_mode".to_string(),
                         });
                     }
                     if dc {
@@ -2404,8 +2426,16 @@ impl Circuit {
                         continue;
                     }
                     let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
-                    let g = dt / (2.0 * inductance);
-                    let ieq = previous.i + g * previous.v;
+                    // Provisional Electrow saturation knee: smooth differential-inductance
+                    // roll-off. Replace with CircuitJS's exact constitutive curve when verified.
+                    let ratio = if saturation_current > 0.0 { previous.i / saturation_current } else { 0.0 };
+                    let inductance = nominal_inductance / (1.0 + ratio * ratio);
+                    let (g, ieq) = if integration_mode == 1.0 {
+                        (dt / inductance, previous.i)
+                    } else {
+                        let g = dt / (2.0 * inductance);
+                        (g, previous.i + g * previous.v)
+                    };
                     matrix.stamp_conductance(a, b, g);
                     matrix.stamp_current(a, b, ieq);
                     meta.insert(element.id.clone(), ElementMeta::Passive { g, ieq });
@@ -3258,11 +3288,42 @@ impl Circuit {
                 .get("dropout_current_a")
                 .copied()
                 .unwrap_or(0.01);
-            state_entry.g = if state_entry.g == 1.0 {
-                f64::from(current >= dropout)
+            let target = if current >= pickup {
+                Some(1.0)
+            } else if current < dropout {
+                Some(0.0)
             } else {
-                f64::from(current >= pickup)
+                None
             };
+            if let Some(target) = target {
+                if target == state_entry.g {
+                    state_entry.v4 = 0.0;
+                    state_entry.v5 = 0.0;
+                } else {
+                    let pending = if target == 1.0 { 1.0 } else { -1.0 };
+                    if state_entry.v5 != pending {
+                        state_entry.v4 = 0.0;
+                        state_entry.v5 = pending;
+                    }
+                    state_entry.v4 += dt;
+                    let delay_key = if target == 1.0 { "pickup_delay_s" } else { "dropout_delay_s" };
+                    let delay = element.params.get(delay_key).copied().unwrap_or(0.0);
+                    if !delay.is_finite() || delay < 0.0 {
+                        return Err(Diagnostic::InvalidValue {
+                            element_id: element.id.clone(),
+                            parameter: delay_key.to_string(),
+                        });
+                    }
+                    if state_entry.v4 >= delay {
+                        state_entry.g = target;
+                        state_entry.v4 = 0.0;
+                        state_entry.v5 = 0.0;
+                    }
+                }
+            } else {
+                state_entry.v4 = 0.0;
+                state_entry.v5 = 0.0;
+            }
         }
         for (element_id, delay_s, sample) in pending_wave_samples {
             let history = self.transmission_history.entry(element_id).or_default();
@@ -5239,6 +5300,46 @@ mod tests {
         let ic = circuit.measurement("l1", "current").unwrap();
         // RL decay: i(t) = 0.5 exp(-t/(L/R)); t=0.1 s, L/R = 1 ms -> e-100 ~ 0
         assert!(ic.abs() < 1e-6, "expected near-zero current, got {ic}");
+        circuit.reset();
+        assert_eq!(circuit.time_s(), 0.0);
+        circuit.settings.adaptive = false;
+        let outcome = circuit.step(1e-3, 1);
+        assert!(!outcome.failed);
+        let reset_current = circuit.measurement("l1", "current").unwrap();
+        assert!(
+            reset_current.abs() > 0.01,
+            "reset did not restore initial current: {reset_current}"
+        );
+    }
+
+    #[test]
+    fn inductor_integration_modes_and_saturation_follow_provisional_numeric_fixture() {
+        fn run(mode: f64, saturation: f64) -> f64 {
+            let mut circuit = Circuit::new();
+            circuit.apply_operations(vec![
+                op_add("gnd", "ground", &["gnd"]),
+                op_add("l", "inductor", &["n", "gnd"]),
+                op_add("r", "resistor", &["n", "gnd"]),
+            ]).unwrap();
+            param(&mut circuit, "l", IND, 0.1);
+            param(&mut circuit, "l", "initial_current_a", 0.5);
+            param(&mut circuit, "l", "integration_mode", mode);
+            param(&mut circuit, "l", "saturation_current_a", saturation);
+            param(&mut circuit, "r", OHM, 100.0);
+            circuit.apply_initial_conditions();
+            circuit.settings.adaptive = false;
+            circuit.settings.min_dt_s = 1e-3;
+            circuit.settings.max_dt_s = 1e-3;
+            let outcome = circuit.step(1e-3, 1);
+            assert!(!outcome.failed, "{:?}", outcome.diagnostics);
+            circuit.measurement("l", "current").unwrap()
+        }
+        let trapezoidal = run(0.0, 0.0);
+        let backward_euler = run(1.0, 0.0);
+        assert!(trapezoidal.is_finite() && backward_euler.is_finite());
+        assert!((trapezoidal - backward_euler).abs() > 0.01, "integration modes were indistinguishable: trap={trapezoidal}, BE={backward_euler}");
+        let saturated = run(1.0, 0.5);
+        assert!(saturated < backward_euler, "saturated current {saturated} should decay faster than {backward_euler}");
     }
 
     #[test]
@@ -5381,6 +5482,44 @@ mod tests {
     }
 
     #[test]
+    fn dpdt_switch_keeps_pole_order_and_overlap_mode() {
+        let mut circuit = Circuit::new();
+        circuit.apply_operations(vec![
+            op_add("gnd", "ground", &["gnd"]),
+            op_add("va", "voltage_source", &["ca", "gnd"]),
+            op_add("vb", "voltage_source", &["cb", "gnd"]),
+            op_add("sw", "switch_dpdt", &["ca", "a1", "b1", "cb", "a2", "b2"]),
+            op_add("ra1", "resistor", &["a1", "gnd"]),
+            op_add("rb1", "resistor", &["b1", "gnd"]),
+            op_add("ra2", "resistor", &["a2", "gnd"]),
+            op_add("rb2", "resistor", &["b2", "gnd"]),
+        ]).unwrap();
+        param(&mut circuit, "va", VOLT, 10.0);
+        param(&mut circuit, "vb", VOLT, 5.0);
+        for id in ["ra1", "rb1", "ra2", "rb2"] { param(&mut circuit, id, OHM, 1000.0); }
+        let result = circuit.step(1e-6, 1);
+        assert!(!result.failed, "{:?}", result.diagnostics);
+        assert!((voltage(&circuit, "a1") - 10.0).abs() < 2e-5);
+        assert!(voltage(&circuit, "b1").abs() < 1e-9);
+        assert!((voltage(&circuit, "a2") - 5.0).abs() < 2e-5);
+        assert!(voltage(&circuit, "b2").abs() < 1e-9);
+
+        param(&mut circuit, "sw", "position", 1.0);
+        let result = circuit.step(1e-6, 1);
+        assert!(!result.failed, "{:?}", result.diagnostics);
+        assert!(voltage(&circuit, "a1").abs() < 1e-9);
+        assert!((voltage(&circuit, "b1") - 10.0).abs() < 2e-5);
+        assert!(voltage(&circuit, "a2").abs() < 1e-9);
+        assert!((voltage(&circuit, "b2") - 5.0).abs() < 2e-5);
+
+        param(&mut circuit, "sw", "make_before_break", 1.0);
+        let result = circuit.step(1e-6, 1);
+        assert!(!result.failed, "{:?}", result.diagnostics);
+        assert!((voltage(&circuit, "a1") - 10.0).abs() < 2e-5);
+        assert!((voltage(&circuit, "b1") - 10.0).abs() < 2e-5);
+    }
+
+    #[test]
     fn relay_coil_pickup_dropout_hysteresis_pin_order_and_reset() {
         let mut circuit = Circuit::new();
         circuit
@@ -5403,6 +5542,7 @@ mod tests {
         param(&mut circuit, "relay", "inductance_h", 0.1);
         param(&mut circuit, "relay", "pickup_current_a", 0.05);
         param(&mut circuit, "relay", "dropout_current_a", 0.02);
+        param(&mut circuit, "relay", "pickup_delay_s", 0.01);
         param(&mut circuit, "relay", "contact_resistance_ohm", 0.01);
         param(&mut circuit, "no_load", OHM, 1000.0);
         param(&mut circuit, "nc_load", OHM, 1000.0);
@@ -5411,9 +5551,13 @@ mod tests {
         assert!(!result.failed, "{:?}", result.diagnostics);
         let current = circuit.measurement("relay", "current").unwrap();
         assert!(current > 0.05, "coil current {current}");
-        assert_eq!(circuit.state.elements["relay"].g, 1.0);
+        assert_eq!(circuit.state.elements["relay"].g, 0.0, "pickup delay should hold contacts released");
+        assert!(voltage(&circuit, "no") < 0.1);
+        assert!(voltage(&circuit, "nc") > 4.9);
+        let result = circuit.step(5e-6, 1500);
+        assert!(!result.failed, "{:?}", result.diagnostics);
+        assert_eq!(circuit.state.elements["relay"].g, 1.0, "relay should pick up after its delay");
         assert!(voltage(&circuit, "no") > 4.9);
-        assert!(voltage(&circuit, "nc") < 0.1);
 
         param(&mut circuit, "coil_supply", VOLT, 3.0);
         let result = circuit.step(5e-6, 1000);
@@ -5429,6 +5573,8 @@ mod tests {
         assert_eq!(circuit.state.elements["relay"].g, 0.0);
         assert!(voltage(&circuit, "nc") > 4.9);
         circuit.reset();
+        assert_eq!(circuit.state.elements.get("relay").map(|state| state.v4).unwrap_or(0.0), 0.0);
+        assert_eq!(circuit.state.elements.get("relay").map(|state| state.v5).unwrap_or(0.0), 0.0);
         assert_eq!(
             circuit
                 .state

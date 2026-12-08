@@ -108,6 +108,16 @@ async function main() {
     await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, pointerType: "mouse" });
     await wait(350);
   };
+  const mouseDrag = async (x, y, toX, toY) => {
+    await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, pointerType: "mouse" });
+    await wait(50);
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: toX, y: toY, buttons: 1, pointerType: "mouse" });
+    await wait(250);
+    await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: toX, y: toY, button: "left", buttons: 0, pointerType: "mouse" });
+    await wait(500);
+  };
+  const mousePress = async (x, y) => send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, pointerType: "mouse" });
+  const mouseRelease = async (x, y) => send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, pointerType: "mouse" });
   const mouseRightClick = async (x, y) => {
     await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "right", buttons: 2, pointerType: "mouse" });
     await wait(30);
@@ -235,7 +245,7 @@ async function main() {
     JSON.stringify(scopeWorkspace)));
 
   const paletteLabels = await evaluate("[...document.querySelectorAll('#palette button')].map(b => b.textContent.trim())");
-  const expectedPalette = ["NPN", "PNP", "NMOS", "PMOS", "Vactrol", "SCR", "Resistor", "Sweep source", "Diode", "LED", "Zener", "Switch", "Ground"];
+  const expectedPalette = ["NPN", "PNP", "NMOS", "PMOS", "Vactrol", "SCR", "Resistor", "Sweep source", "Diode", "LED", "Zener", "Switch", "Potentiometer", "Momentary push-button", "DPDT switch (provisional)", "Ground"];
   const palette = paletteLabels.length;
   results.push(report("palette renders NPN/PNP/NMOS/PMOS/Vactrol/SCR and existing components",
     expectedPalette.every((label) => paletteLabels.includes(label)), paletteLabels.join("|")));
@@ -254,7 +264,7 @@ async function main() {
     };
   })()`);
   results.push(report("common palette stays visible while specialist parts use collapsed categories",
-    ["Resistor", "Capacitor", "Inductor", "Voltage source", "Diode", "LED", "Switch", "Ground"]
+    ["Resistor", "Capacitor", "Inductor", "Potentiometer", "Voltage source", "Diode", "LED", "Switch", "Momentary push-button", "Ground"]
       .every((label) => paletteCategories.common.includes(label)) &&
       paletteCategories.groups.length === 3 && paletteCategories.allClosed &&
       paletteCategories.popoverDoesNotResizeGrid,
@@ -2283,6 +2293,66 @@ async function main() {
     "polarized capacitor configuration survives save/reopen",
     polarizedReloaded?.params?.polarized === 1 && polarizedReloaded?.params?.max_reverse_voltage_v === 2.5,
     JSON.stringify(polarizedReloaded?.params)
+  ));
+
+  await evaluate("window.__electrow.editor.newCircuit()");
+  await wait(300);
+  await placeOnCanvas("Potentiometer");
+  const potDragPoints = await evaluate(`(() => {
+    const e = window.__electrow.editor;
+    const pot = e.document.elements.find((item) => item.kind === "potentiometer");
+    const canvas = document.getElementById("schematic");
+    const rect = canvas.getBoundingClientRect();
+    const screen = (x, y) => ({
+      x: rect.left + rect.width / 2 + (x - e.view.camera.x) * e.view.zoom,
+      y: rect.top + rect.height / 2 + (y - e.view.camera.y) * e.view.zoom,
+    });
+    const point = (ratio) => screen(pot.x + (pot.x2 - pot.x) * (1 - ratio), pot.y + 22);
+    return { start: point(0.5), end: point(0.8), id: pot.id };
+  })()`);
+  await mouseDrag(potDragPoints.start.x, potDragPoints.start.y, potDragPoints.end.x, potDragPoints.end.y);
+  const potWiper = await evaluate(`window.__electrow.editor.document.find('${potDragPoints.id}')?.params?.wiper_ratio`);
+  results.push(report(
+    "potentiometer wiper handle drags and updates the saved ratio",
+    Math.abs(potWiper - 0.8) <= 0.02,
+    String(potWiper)
+  ));
+
+  await evaluate("window.__electrow.editor.newCircuit()");
+  await wait(300);
+  await placeOnCanvas("Momentary push-button");
+  const momentaryPoint = await evaluate(`(() => {
+    const e = window.__electrow.editor;
+    const item = e.document.elements.find((candidate) => candidate.kind === "switch");
+    const rect = document.getElementById("schematic").getBoundingClientRect();
+    return { id: item.id, x: rect.left + rect.width / 2 + ((item.x + item.x2) / 2 - e.view.camera.x) * e.view.zoom,
+      y: rect.top + rect.height / 2 + ((item.y + item.y2) / 2 - e.view.camera.y) * e.view.zoom };
+  })()`);
+  await mousePress(momentaryPoint.x, momentaryPoint.y);
+  await wait(300);
+  const momentaryPressed = await evaluate(`window.__electrow.editor.document.find('${momentaryPoint.id}')?.params?.closed`);
+  await mouseRelease(momentaryPoint.x, momentaryPoint.y);
+  await wait(350);
+  const momentaryReleased = await evaluate(`window.__electrow.editor.document.find('${momentaryPoint.id}')?.params?.closed`);
+  results.push(report(
+    "momentary push-button closes while pressed and releases open",
+    momentaryPressed === 1 && momentaryReleased === 0,
+    `${momentaryPressed} -> ${momentaryReleased}`
+  ));
+
+  await placeOnCanvas("DPDT switch (provisional)", 0, 100);
+  const dpdtUi = await evaluate(`(() => {
+    const e = window.__electrow.editor;
+    const item = e.document.elements.find((candidate) => candidate.kind === "switch_dpdt");
+    e.selected = item; e.view.selected = item.id; e.openProperties();
+    return { pins: [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((node) => node.textContent),
+      params: [...document.querySelectorAll("#properties-panel .prop-input")].map((input) => input.dataset.key) };
+  })()`);
+  results.push(report(
+    "DPDT palette placement exposes both ordered poles and overlap property",
+    dpdtUi.pins.some((pin) => pin.startsWith("common_a")) && dpdtUi.pins.some((pin) => pin.startsWith("common_b")) &&
+      dpdtUi.params.includes("position") && dpdtUi.params.includes("make_before_break"),
+    JSON.stringify(dpdtUi)
   ));
 
   const polarizedRating = await evaluate(`(async () => {
