@@ -695,6 +695,28 @@ async function main() {
       rlDemo.scopeChannels === 0,
     JSON.stringify(rlDemo)
   ));
+  const rlScope = await evaluate(`(async () => {
+    const { editor, scope } = window.__electrow;
+    const resistor = editor.document.elements.find((element) => element.kind === "resistor");
+    document.getElementById("signal-quantity").value = "voltage";
+    await editor.onAddToScope(resistor.id);
+    const channelId = "v:" + resistor.id;
+    const frame = () => ({ ...scope.plotRange, latest: scope.samplesFor(channelId).at(-1)?.[0] });
+    document.getElementById("btn-run").click();
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    const first = frame();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const second = frame();
+    document.getElementById("btn-pause").click();
+    return { first, second, window: scope.windowSeconds };
+  })()`);
+  results.push(report(
+    "RL resistor voltage scrolls left as new samples reach the right edge",
+    rlScope.second.start > rlScope.first.start &&
+      [rlScope.first, rlScope.second].every(({ start, end, latest }) =>
+        end === latest && Math.abs(end - start - rlScope.window) < 1e-12),
+    JSON.stringify(rlScope)
+  ));
   const inductionDemo = await loadCircuitDemo("demo-induction");
   const inductionSource = inductionDemo.elements.find((element) => element.kind === "voltage_source");
   const inductionInductor = inductionDemo.elements.find((element) => element.kind === "inductor");
@@ -1593,27 +1615,42 @@ async function main() {
       { time_s: 2, values: { [signal.id]: 3 }, gap_before: false }
     ] });
     s.viewRange = { start: 1, end: 2 };
-    const labels = [];
-    const originalFillText = s.ctx.fillText;
-    s.ctx.fillText = function(text, ...args) {
-      labels.push(String(text));
-      return originalFillText.call(this, text, ...args);
+    const readAxisLabels = () => {
+      const labels = [];
+      const originalFillText = s.ctx.fillText;
+      s.ctx.fillText = function(text, ...args) {
+        if (text.endsWith(\` \${signal.unit}\`)) labels.push(text);
+        return originalFillText.call(this, text, ...args);
+      };
+      s.draw();
+      s.ctx.fillText = originalFillText;
+      return labels;
     };
-    s.draw();
-    s.ctx.fillText = originalFillText;
-    const axisLabels = labels.filter((text) => text.endsWith(\` \${signal.unit}\`));
+    const axisLabels = readAxisLabels();
+    s.resetView();
+    const liveBefore = readAxisLabels();
+    s.addAcquisition({ samples: [{ time_s: 2.1, values: { [signal.id]: 3.5 } }] });
+    const liveAfter = readAxisLabels();
     return {
       ok: true,
       axisLabels,
       excludedOldPeak: !axisLabels.includes(\`100 \${signal.unit}\`),
       usesVisibleMinMax: axisLabels.includes(\`4.00 \${signal.unit}\`) &&
-        axisLabels.includes(\`2.00 \${signal.unit}\`)
+        axisLabels.includes(\`2.00 \${signal.unit}\`),
+      liveBefore,
+      liveAfter
     };
   })()`);
   results.push(report(
     "scope vertical auto-scale uses only samples in the visible time window",
     scopeVerticalScale.ok && scopeVerticalScale.excludedOldPeak && scopeVerticalScale.usesVisibleMinMax,
     JSON.stringify(scopeVerticalScale)
+  ));
+  results.push(report(
+    "live scope keeps its zero reference and scale as the signal rises within a range",
+    scopeVerticalScale.ok && scopeVerticalScale.liveBefore.some((label) => label.startsWith("0.00 ")) &&
+      JSON.stringify(scopeVerticalScale.liveBefore) === JSON.stringify(scopeVerticalScale.liveAfter),
+    JSON.stringify({ before: scopeVerticalScale.liveBefore, after: scopeVerticalScale.liveAfter })
   ));
 
   const scopeCursors = await evaluate(`(() => {

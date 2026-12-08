@@ -529,11 +529,12 @@ export class Scope {
     for (const signal of this.signals.values()) {
       const samples = this.samples(signal);
       plotted.set(signal.id, samples);
-      for (const [time, value] of samples) {
+      for (const [time] of samples) {
         latest = Math.max(latest, time);
       }
     }
-    const defaultStart = this.captureStartTime ?? Math.max(0, latest - this.windowSeconds);
+    const rolling = this.captureDuration === null && this.viewRange === null;
+    const defaultStart = this.captureStartTime ?? latest - this.windowSeconds;
     const defaultEnd = this.captureComplete && this.captureEndTime !== null
       ? this.captureEndTime
       : latest;
@@ -558,8 +559,14 @@ export class Scope {
       if (!Number.isFinite(group.min)) {
         group.min = -1;
         group.max = 1;
-      }
-      if (group.max - group.min < 1e-12) {
+      } else if (rolling) {
+        // Keep the zero reference and use power-of-two ranges so gradual changes
+        // in a signal move its trace instead of continually rescaling it.
+        const peak = Math.max(1e-6, Math.abs(group.min), Math.abs(group.max));
+        const limit = 2 ** Math.ceil(Math.log2(peak));
+        group.min = group.min < 0 ? -limit : 0;
+        group.max = group.max > 0 || group.min === 0 ? limit : 0;
+      } else if (group.max - group.min < 1e-12) {
         const pad = Math.max(1e-6, Math.abs(group.max) * 0.1);
         group.min -= pad;
         group.max += pad;
@@ -579,8 +586,10 @@ export class Scope {
       ctx.moveTo(left, gy);
       ctx.lineTo(right, gy);
     }
-    for (let i = 0; i <= 4; i += 1) {
-      const gx = left + ((right - left) * i) / 4;
+    const division = this.windowSeconds / 4;
+    const gridOffset = rolling ? (plotEnd % division) / division : 0;
+    for (let i = 0; i + gridOffset <= 4; i += 1) {
+      const gx = right - ((right - left) * (i + gridOffset)) / 4;
       ctx.moveTo(gx, top);
       ctx.lineTo(gx, bottom);
     }
@@ -634,6 +643,7 @@ export class Scope {
       };
       for (const [time, value, breakBefore] of plotted.get(signal.id)) {
         if (time < start) continue;
+        if (time > plotEnd) break;
         if (!Number.isFinite(value)) {
           drawSegment();
           continue;
@@ -689,7 +699,7 @@ export class Scope {
       ctx.textAlign = "center";
       ctx.fillText(index === 0 ? "A" : "B", position, top + 23);
     }
-    if (this.trigger && this.trigger.time >= start && this.trigger.time <= latest) {
+    if (this.trigger && this.trigger.time >= start && this.trigger.time <= plotEnd) {
       ctx.strokeStyle = "#ff9ecb";
       ctx.setLineDash([6, 4]);
       ctx.lineWidth = 1.5;
