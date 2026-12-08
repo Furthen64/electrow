@@ -2,16 +2,18 @@
 
 ## Current behavior
 
-The schematic already animates element current and the browser has measurement, node and diagnostics panels. The engine's wire current reading is a constant zero. The model registry has no probes, meters, labels or stop triggers.
+The schematic animates element current and has persistent display preferences for values, grid visibility/spacing, current direction, voltage coloring, engine-measured power coloring, crosshair cursor and print presentation. Diagnostics with element or node references can focus and highlight their target. A passive Probe tool subscribes a selected node voltage to the scope; node rows also have a Scope action. The probe does not add a circuit element or load the node. The engine's wire current reading is a constant zero. Test-point persistence across circuit reloads, annotation tools, electrical net labels, dedicated voltmeter/ammeter/wattmeter and ohmmeter behavior, stop triggers and the listed component models remain unimplemented.
 
 Task 14.3 provides snapshot subscriptions for `node_voltage` and `differential_voltage` using `node_id` and optional `reference_node_id`, plus signed element `power`; unavailable node readings carry `available: false`. Probe and node readout UI can subscribe to these quantities directly.
 
 ## Work
 
-- [ ] Add voltage probes, test points and a node readout with a direct way to send a reading to the scope. Define passive display probes separately from instruments that stamp the circuit. Add voltmeter, ammeter and wattmeter behavior with documented loading and sign. Follow with an ohmmeter that has explicit excitation behavior.
+- [x] Add a passive node-voltage Probe tool that targets component terminals or wire segments, marks the selected node, and sends its engine reading to the scope without changing the circuit. Keep probe channels synchronized with topology edits and removals.
+- [ ] Add persistent test points and a node readout with a direct way to send a reading to the scope. Add voltmeter, ammeter and wattmeter behavior with documented loading and sign. Follow with an ohmmeter that has explicit excitation behavior.
 - [ ] Add text, lines and boxes as schematic annotations. Add labeled nodes with a clear distinction between a visible note and an electrical connection. Preserve annotations and connectivity through file and clipboard operations.
-- [ ] Add toggles for voltage coloring, current dots and direction convention, values, power coloring, grid size, cursor crosshair and light/print presentation. Use engine measurements and applicable stored circuit options. If showing current on ideal wires, derive an engine result for supported cases and display ambiguity for loops.
-- [ ] Make diagnostics highlight the corresponding elements or nodes where possible. Add a simulation stop trigger as a separate engine feature driven by accepted-step data.
+- [x] Add display controls for voltage coloring, current dots and direction, values, power coloring, grid visibility/spacing, cursor crosshair and print presentation. Preferences persist locally. Power coloring uses subscribed engine power readings. Ideal-wire current is not displayed because the engine does not yet provide an unambiguous reading.
+- [x] Make diagnostics with element or node identifiers focus and highlight the corresponding schematic targets.
+- [ ] Add a simulation stop trigger as a separate engine feature driven by accepted-step data.
 - [ ] Follow with decimal displays, lamps, LED arrays, and DC and three-phase motor models. Keep each model's loading and state explicit.
 
 ## Acceptance checks

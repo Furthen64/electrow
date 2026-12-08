@@ -24,6 +24,9 @@ export class SchematicView {
     this.phase = 0;
     this.lastFrame = 0;
     this.dragMode = "element";
+    this.probeNodes = new Set();
+    this.diagnosticNodeIds = new Set();
+    this.display = this.loadDisplaySettings();
     this.dpr = 1;
     this.lastClickTime = 0;
 
@@ -39,12 +42,64 @@ export class SchematicView {
       this.callbacks.onContextMenu?.(event.clientX, event.clientY, world, hit);
     });
     this.resize();
+    this.bindDisplaySettings();
     new ResizeObserver(() => this.resize()).observe(canvas);
     requestAnimationFrame((time) => this.frame(time));
   }
 
   setDocument(document) {
     this.document = document;
+  }
+
+  loadDisplaySettings() {
+    const defaults = { values: true, current: true, electronFlow: false, voltageColor: false, powerColor: false, grid: true, gridSpacing: "auto", crosshair: false, print: false };
+    try { return { ...defaults, ...JSON.parse(localStorage.getItem("electrow.display") || "{}") }; }
+    catch { return defaults; }
+  }
+
+  bindDisplaySettings() {
+    const controls = {
+      "display-values": "values", "display-current": "current",
+      "display-electron-flow": "electronFlow", "display-voltage-color": "voltageColor",
+      "display-power-color": "powerColor", "display-grid": "grid", "display-crosshair": "crosshair",
+    };
+    for (const [id, key] of Object.entries(controls)) {
+      const input = document.getElementById(id);
+      if (!input) continue;
+      input.checked = Boolean(this.display[key]);
+      input.addEventListener("change", () => {
+        this.display[key] = input.checked;
+        this.saveDisplaySettings();
+      });
+    }
+    const gridSpacing = document.getElementById("display-grid-spacing");
+    if (gridSpacing) {
+      gridSpacing.value = ["auto", "10", "20", "40", "80"].includes(String(this.display.gridSpacing)) ? String(this.display.gridSpacing) : "auto";
+      gridSpacing.addEventListener("change", () => {
+        this.display.gridSpacing = gridSpacing.value;
+        this.saveDisplaySettings();
+      });
+    }
+    const printButton = document.getElementById("display-print");
+    if (printButton) {
+      printButton.setAttribute("aria-pressed", String(this.display.print));
+      printButton.classList.toggle("active", this.display.print);
+      printButton.addEventListener("click", () => {
+        this.display.print = !this.display.print;
+        printButton.classList.toggle("active", this.display.print);
+        printButton.setAttribute("aria-pressed", String(this.display.print));
+        document.body.classList.toggle("print-presentation", this.display.print);
+        this.saveDisplaySettings();
+      });
+    }
+    document.body.classList.toggle("print-presentation", this.display.print);
+    this.canvas.classList.toggle("crosshair-cursor", this.display.crosshair);
+  }
+
+  saveDisplaySettings() {
+    try { localStorage.setItem("electrow.display", JSON.stringify(this.display)); } catch (_) {}
+    this.canvas.classList.toggle("crosshair-cursor", this.display.crosshair);
+    this.draw();
   }
 
   setSnapshot(snapshot) {
@@ -67,7 +122,12 @@ export class SchematicView {
     this.tool = tool;
     this.wireStart = null;
     this.placement = null;
-    this.canvas.style.cursor = tool.startsWith("wire") ? "crosshair" : tool === "pan" ? "grab" : "default";
+    this.canvas.style.cursor = tool.startsWith("wire") || tool === "probe" ? "crosshair" : tool === "pan" ? "grab" : "default";
+  }
+
+  setProbeNodes(nodeIds) {
+    this.probeNodes = new Set(nodeIds || []);
+    this.draw();
   }
 
   resize() {
@@ -88,7 +148,7 @@ export class SchematicView {
   onDown(event) {
     this.canvas.setPointerCapture(event.pointerId);
     const now = performance.now();
-    if (now - this.lastClickTime < 300 && !this.tool.startsWith("wire")) {
+    if (now - this.lastClickTime < 300 && !this.tool.startsWith("wire") && this.tool !== "probe") {
       const world = this.toWorld(event.clientX, event.clientY);
       const hit = this.findHit(world);
       this.callbacks.onDoubleClick?.(hit ? hit.id : null);
@@ -97,6 +157,12 @@ export class SchematicView {
     const world = this.toWorld(event.clientX, event.clientY);
     if (event.button === 1 || event.button === 2 || this.tool === "pan") {
       this.pointer = { mode: "pan", x: event.clientX, y: event.clientY, camera: { ...this.camera } };
+      return;
+    }
+    if (this.tool === "probe") {
+      const target = this.findProbeTarget(world);
+      if (target) this.callbacks.onProbe?.(target);
+      else this.callbacks.onProbe?.(null);
       return;
     }
     if (this.tool === "wire") {
@@ -247,6 +313,39 @@ export class SchematicView {
     };
   }
 
+  findProbeTarget(world) {
+    if (!this.document) return null;
+    const radius = 12 / this.zoom;
+    let best = null;
+    for (const element of this.document.elements) {
+      const points = terminalPoints(element);
+      points.forEach((point, index) => {
+        const nodeId = element.nodes?.[index];
+        const distance = Math.hypot(world.x - point.x, world.y - point.y);
+        if (nodeId && distance <= radius && (!best || distance < best.distance)) {
+          best = { nodeId, x: point.x, y: point.y, distance };
+        }
+      });
+      if (element.kind !== "wire" || points.length < 2) continue;
+      const [start, end] = points;
+      const dx = end.x - start.x;
+      const dy = end.y - start.y;
+      const lengthSquared = dx * dx + dy * dy;
+      const ratio = lengthSquared === 0
+        ? 0
+        : Math.max(0, Math.min(1, ((world.x - start.x) * dx + (world.y - start.y) * dy) / lengthSquared));
+      const x = start.x + ratio * dx;
+      const y = start.y + ratio * dy;
+      const distance = Math.hypot(world.x - x, world.y - y);
+      if (distance <= radius && (!best || distance < best.distance)) {
+        const index = ratio < 0.5 ? 0 : 1;
+        const nodeId = element.nodes?.[index];
+        if (nodeId) best = { nodeId, x, y, distance };
+      }
+    }
+    return best;
+  }
+
   // Abort an in-flight gesture without committing anything.
   onCancel(event) {
     if (event && this.canvas.hasPointerCapture(event.pointerId)) {
@@ -336,9 +435,13 @@ export class SchematicView {
   // Render the schematic into any 2D context. Image export uses this with an
   // offscreen canvas so the live view, selection and gesture state stay intact.
   renderTo(ctx, width, height) {
-    this.t = canvasTheme();
+    this.t = this.display.print
+      ? { ...canvasTheme(), bg: "#ffffff", grid: "#e2e8f0", node: "#111827", muted: "#475569", label: "#111827", wire: "#334155", lead: "#334155" }
+      : canvasTheme();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
+    ctx.fillStyle = this.t.bg;
+    ctx.fillRect(0, 0, width, height);
     ctx.save();
     ctx.translate(
       width / 2 - this.camera.x * this.zoom,
@@ -358,6 +461,7 @@ export class SchematicView {
             (this.snapshot?.measurements || []).map((measurement) => [measurement.id, measurement.value])
           )
         : new Map();
+    const powers = new Map((this.snapshot?.measurements || []).map((measurement) => [measurement.id, measurement.value]));
 
     for (const element of this.document.elements) {
       const preview = this.preview?.ids?.includes(element.id) ? this.preview : null;
@@ -375,9 +479,13 @@ export class SchematicView {
       }
       const current = currents.get(`i:${element.id}`) || 0;
       drawSymbol(ctx, shifted, { selected: this.selection.has(element.id), current });
+      this.drawMeasurementColor(ctx, shifted, voltages, powers.get(`p:${element.id}`));
       this.drawTerminals(ctx, shifted, postPreview ? new Map() : voltages);
       this.drawCurrent(ctx, shifted, current);
     }
+
+    this.drawProbeMarkers(ctx);
+    this.drawDiagnosticMarkers(ctx);
 
     if (this.pointer?.mode === "post" && this.postPreview) {
       ctx.save();
@@ -440,7 +548,11 @@ export class SchematicView {
   }
 
   drawGrid(ctx, rect) {
-    if (GRID * this.zoom < 6) return;
+    if (!this.display.grid) return;
+    const spacing = this.display.gridSpacing === "auto"
+      ? GRID * (this.zoom < 0.6 ? 2 : 1)
+      : Number(this.display.gridSpacing);
+    if (!Number.isFinite(spacing) || spacing * this.zoom < 4) return;
     const left = this.camera.x - rect.width / (2 * this.zoom);
     const top = this.camera.y - rect.height / (2 * this.zoom);
     const right = this.camera.x + rect.width / (2 * this.zoom);
@@ -448,11 +560,11 @@ export class SchematicView {
     ctx.lineWidth = 1 / this.zoom;
     ctx.strokeStyle = this.t.grid;
     ctx.beginPath();
-    for (let x = Math.ceil(left / GRID) * GRID; x <= right; x += GRID) {
+    for (let x = Math.ceil(left / spacing) * spacing; x <= right; x += spacing) {
       ctx.moveTo(x, top);
       ctx.lineTo(x, bottom);
     }
-    for (let y = Math.ceil(top / GRID) * GRID; y <= bottom; y += GRID) {
+    for (let y = Math.ceil(top / spacing) * spacing; y <= bottom; y += spacing) {
       ctx.moveTo(left, y);
       ctx.lineTo(right, y);
     }
@@ -471,7 +583,7 @@ export class SchematicView {
       ctx.fillStyle = this.t.node;
       ctx.fill();
       const voltage = voltages.get(node);
-      if (voltage !== undefined && Math.abs(voltage) > 1e-9) {
+      if (this.display.values && voltage !== undefined && Math.abs(voltage) > 1e-9) {
         ctx.fillStyle = this.t.muted;
         ctx.font = `${10 / this.zoom}px ui-monospace, monospace`;
         ctx.textAlign = "left";
@@ -484,6 +596,44 @@ export class SchematicView {
         ctx.fillText(names[index], point.x + 5 / this.zoom, point.y + 12 / this.zoom);
       }
     });
+  }
+
+  drawProbeMarkers(ctx) {
+    if (!this.probeNodes.size || !this.document) return;
+    ctx.save();
+    ctx.strokeStyle = this.t.accent;
+    ctx.fillStyle = this.t.accent;
+    ctx.lineWidth = 2 / this.zoom;
+    for (const element of this.document.elements) {
+      const points = terminalPoints(element);
+      points.forEach((point, index) => {
+        if (!this.probeNodes.has(element.nodes?.[index])) return;
+        ctx.beginPath();
+        ctx.arc(point.x, point.y, 7 / this.zoom, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.font = `${9 / this.zoom}px ui-monospace, monospace`;
+        ctx.textAlign = "left";
+        ctx.fillText("V", point.x + 8 / this.zoom, point.y - 7 / this.zoom);
+      });
+    }
+    ctx.restore();
+  }
+
+  drawDiagnosticMarkers(ctx) {
+    if (!this.diagnosticNodeIds.size || !this.document) return;
+    ctx.save();
+    ctx.strokeStyle = this.t.warn;
+    ctx.lineWidth = 2.5 / this.zoom;
+    ctx.setLineDash([4 / this.zoom, 3 / this.zoom]);
+    for (const element of this.document.elements) {
+      terminalPoints(element).forEach((point, index) => {
+        if (!this.diagnosticNodeIds.has(element.nodes?.[index])) return;
+        ctx.beginPath();
+        ctx.arc(point.x, point.y, 11 / this.zoom, 0, Math.PI * 2);
+        ctx.stroke();
+      });
+    }
+    ctx.restore();
   }
 
   drawLeads(ctx, element) {
@@ -583,11 +733,12 @@ export class SchematicView {
   }
 
   drawCurrent(ctx, element, current) {
+    if (!this.display.current) return;
     const magnitude = Math.abs(current);
     if (magnitude < 1e-9 || element.kind === "ground") return;
     const speed = Math.min(2, 0.2 + magnitude * 200);
     const phase = (this.phase * speed) % 1;
-    const direction = Math.sign(current);
+    const direction = Math.sign(current) * (this.display.electronFlow ? -1 : 1);
     for (let i = 0; i < 3; i += 1) {
       let t = (phase + i / 3) % 1;
       if (direction < 0) t = 1 - t;
@@ -598,6 +749,31 @@ export class SchematicView {
       ctx.fillStyle = this.t.current;
       ctx.fill();
     }
+  }
+
+  drawMeasurementColor(ctx, element, voltages, enginePower) {
+    if ((!this.display.voltageColor && !this.display.powerColor) || element.kind === "ground") return;
+    const nodes = element.nodes || [];
+    const delta = (voltages.get(nodes[0]) ?? 0) - (voltages.get(nodes[1]) ?? 0);
+    const power = enginePower;
+    let color = null;
+    if (this.display.voltageColor && Math.abs(delta) > 1e-9) {
+      const strength = Math.min(1, Math.abs(delta) / 10);
+      color = delta >= 0 ? `rgba(255, ${Math.round(210 - 150 * strength)}, 70, 0.72)` : `rgba(80, ${Math.round(150 + 70 * strength)}, 255, 0.72)`;
+    }
+    if (this.display.powerColor && Number.isFinite(power) && Math.abs(power) > 1e-9) {
+      const strength = Math.min(1, Math.log10(1 + Math.abs(power) * 1000) / 3);
+      color = power >= 0 ? `rgba(255, ${Math.round(190 - 120 * strength)}, 90, 0.78)` : `rgba(90, ${Math.round(150 + 80 * strength)}, 255, 0.78)`;
+    }
+    if (!color) return;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 3 / this.zoom;
+    ctx.beginPath();
+    ctx.moveTo(element.x, element.y);
+    ctx.lineTo(element.x2, element.y2);
+    ctx.stroke();
+    ctx.restore();
   }
 
   // Fit the whole circuit into the viewport, keeping margins; resets zoom caps.

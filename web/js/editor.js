@@ -186,11 +186,13 @@ export class Editor {
 
   setTool(tool) {
     this.view.setTool(tool);
-    for (const name of ["select", "wire", "pan"]) {
+    for (const name of ["select", "wire", "pan", "probe"]) {
       document.getElementById(`tool-${name}`)?.classList.toggle("active", tool === name);
     }
     this.status(tool.startsWith("wire") ? "Wire (orthogonal): click two endpoints (Esc to cancel)" :
-      tool === "pan" ? "Pan: drag to move the viewport" : "Select: click to select, drag to move");
+      tool === "pan" ? "Pan: drag to move the viewport" :
+      tool === "probe" ? "Probe: click a terminal or wire to send its node voltage to the scope" :
+      "Select: click to select, drag to move");
   }
 
   buildPalette() {
@@ -254,7 +256,7 @@ export class Editor {
   }
 
   bindControls() {
-    for (const name of ["select", "wire", "pan"]) {
+    for (const name of ["select", "wire", "pan", "probe"]) {
       document.getElementById(`tool-${name}`)?.addEventListener("click", () => this.setTool(name));
     }
     this.buildPalette();
@@ -621,6 +623,14 @@ export class Editor {
     };
 
     for (const channel of this.scope.signals.values()) {
+      if (channel.source === "probe") {
+        const node_id = channel.nodeId;
+        const exists = node_id && this.document.elements.some((element) => element.nodes.includes(node_id));
+        if (!exists) continue;
+        const signal = { id: channel.id, element_id: "", quantity: "node_voltage", node_id, unit: channel.unit };
+        if (addSignal(signal)) scopeSignals.push({ ...channel });
+        continue;
+      }
       if (channel.source !== "schematic") continue;
       const separator = channel.id.indexOf(":");
       if (separator <= 0) continue;

@@ -421,6 +421,25 @@ td.muted { text-align: left; }
 
 .toolbar { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; margin: 0.6rem 0; }
 .toolbar-divider { width: 1px; height: 1.4rem; background: var(--panel-border); margin: 0 0.3rem; }
+.display-toggle { display: inline-flex; align-items: center; gap: 0.2rem; color: var(--muted); font-size: 0.72rem; white-space: nowrap; }
+.display-toggle input { width: auto; margin: 0; }
+.diagnostics li.diagnostic-target { cursor: pointer; }
+.diagnostics li.diagnostic-target:hover, .diagnostics li.diagnostic-target:focus { outline: 1px solid var(--accent); }
+.schematic-canvas.crosshair-cursor { cursor: crosshair !important; }
+body.print-presentation .topbar,
+body.print-presentation .menubar,
+body.print-presentation .workspace-sidebar,
+body.print-presentation .expert-panels,
+body.print-presentation main > *:not(.schematic-row),
+body.print-presentation .schematic-row > *:not(.schematic-panel) { display: none !important; }
+body.print-presentation .workspace { display: block; }
+body.print-presentation .schematic-row { height: min(84vh, 1000px); min-height: 420px; }
+body.print-presentation #schematic { height: min(78vh, 900px); }
+@media print {
+  .topbar, .menubar, .workspace-sidebar, .toolbar, .palette, .hint { display: none !important; }
+  body, .panel, .workspace { background: white !important; color: black !important; box-shadow: none !important; }
+  #schematic { height: 90vh !important; border: 0 !important; }
+}
 button.tool.active { background: var(--accent-dark); border-color: var(--accent); color: var(--on-accent); }
 .palette {
   position: relative;

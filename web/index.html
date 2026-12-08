@@ -217,6 +217,17 @@
           <button id="tool-select" class="tool active">Select</button>
           <button id="tool-wire" class="tool">Wire</button>
           <button id="tool-pan" class="tool">Pan</button>
+          <button id="tool-probe" class="tool" title="Click a terminal or wire to add its node voltage to the scope">Probe</button>
+          <span class="toolbar-divider"></span>
+          <label class="display-toggle"><input id="display-values" type="checkbox" checked> Values</label>
+          <label class="display-toggle"><input id="display-current" type="checkbox" checked> Current</label>
+          <label class="display-toggle"><input id="display-electron-flow" type="checkbox"> Electron flow</label>
+          <label class="display-toggle"><input id="display-voltage-color" type="checkbox"> Voltage color</label>
+          <label class="display-toggle"><input id="display-power-color" type="checkbox"> Power color</label>
+          <label class="display-toggle"><input id="display-grid" type="checkbox" checked> Grid</label>
+          <label class="display-toggle">Display spacing <select id="display-grid-spacing" aria-label="Grid display spacing"><option value="auto">Auto</option><option value="10">10</option><option value="20">20</option><option value="40">40</option><option value="80">80</option></select></label>
+          <label class="display-toggle"><input id="display-crosshair" type="checkbox"> Crosshair</label>
+          <button id="display-print" type="button" title="Toggle clean print presentation">Print view</button>
           <span class="toolbar-divider"></span>
           <button id="btn-undo">Undo</button>
           <button id="btn-redo">Redo</button>
@@ -500,8 +511,8 @@
       <section class="panel">
         <h2>Nodes &amp; diagnostics</h2>
         <table>
-          <thead><tr><th>Node</th><th>Voltage</th></tr></thead>
-          <tbody id="nodes-body"><tr><td colspan="2" class="muted">No nodes yet.</td></tr></tbody>
+          <thead><tr><th>Node</th><th>Voltage</th><th></th></tr></thead>
+          <tbody id="nodes-body"><tr><td colspan="3" class="muted">No nodes yet.</td></tr></tbody>
         </table>
         <h3>Diagnostics</h3>
         <ul id="diagnostics-list" class="diagnostics"><li class="muted">None</li></ul>

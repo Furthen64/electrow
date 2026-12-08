@@ -115,13 +115,15 @@ export class Scope {
     });
   }
 
-  addChannel({ id, unit = "", label = id, source = "schematic" }) {
+  addChannel({ id, unit = "", label = id, source = "schematic", nodeId = null }) {
     if (!id) return false;
     this.suppressed.delete(id);
     const existing = this.signals.get(id);
     if (existing) {
       existing.unit = unit || existing.unit;
       existing.label = label || existing.label;
+      existing.source = source || existing.source;
+      existing.nodeId = nodeId || existing.nodeId;
       return false;
     }
     this.signals.set(id, {
@@ -129,6 +131,7 @@ export class Scope {
       unit,
       label,
       source,
+      nodeId,
       scale: 1,
       color: COLORS[this.paletteIndex % COLORS.length],
       times: new Float64Array(this.capacity),
@@ -150,7 +153,7 @@ export class Scope {
   setSignals(signals) {
     const ids = new Set(signals.filter((signal) => !this.suppressed.has(signal.id)).map((signal) => signal.id));
     for (const [id, signal] of [...this.signals]) {
-      if (signal.source === "schematic" && !ids.has(id)) this.signals.delete(id);
+      if (["schematic", "probe"].includes(signal.source) && !ids.has(id)) this.signals.delete(id);
     }
     for (const signal of signals) {
       if (!this.suppressed.has(signal.id)) this.addChannel(signal);

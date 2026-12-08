@@ -1,5 +1,5 @@
 import { Transport } from "./js/transport.js";
-import { CircuitDocument, snap, parseEngineering, formatEngineering } from "./js/circuit.js";
+import { CircuitDocument, snap, parseEngineering, formatEngineering, terminalPoints } from "./js/circuit.js";
 import { SchematicView } from "./js/renderer.js";
 import { Scope } from "./js/scope.js";
 import { Editor } from "./js/editor.js";
@@ -71,6 +71,7 @@ const editor = new Editor({
     renderScopeChannels();
   },
 });
+view.callbacks.onProbe = (target) => addProbeChannel(target);
 
 document.getElementById("btn-apply-preset-props")?.addEventListener("click", async () => {
   const name = document.getElementById("prop-preset").value;
@@ -349,15 +350,40 @@ transport.onSnapshot((snapshot) => {
     scope.removeChannel("signal");
     renderScopeChannels();
   }
-  renderRows(
-    els.nodes,
-    (snapshot.nodes || []).map((node) => [node.id, `${Number(node.voltage_v).toPrecision(6)} V`]),
-    "No nodes yet."
-  );
+  els.nodes.replaceChildren();
+  const nodes = snapshot.nodes || [];
+  if (!nodes.length) {
+    const row = document.createElement("tr");
+    const cell = document.createElement("td");
+    cell.colSpan = 3;
+    cell.className = "muted";
+    cell.textContent = "No nodes yet.";
+    row.append(cell);
+    els.nodes.append(row);
+  } else {
+    for (const node of nodes) {
+      const row = document.createElement("tr");
+      const idCell = document.createElement("td");
+      idCell.textContent = node.id;
+      const valueCell = document.createElement("td");
+      valueCell.textContent = `${Number(node.voltage_v).toPrecision(6)} V`;
+      const actionCell = document.createElement("td");
+      const probeButton = document.createElement("button");
+      probeButton.type = "button";
+      probeButton.className = "node-probe-button";
+      probeButton.textContent = "Scope";
+      probeButton.title = `Add ${node.id} voltage to scope`;
+      probeButton.addEventListener("click", () => addProbeChannel({ nodeId: node.id }));
+      actionCell.append(probeButton);
+      row.append(idCell, valueCell, actionCell);
+      els.nodes.append(row);
+    }
+  }
 
   els.diagnostics.replaceChildren();
   const items = snapshot.diagnostics || [];
   if (!items.length) {
+    view.diagnosticNodeIds.clear();
     const li = document.createElement("li");
     li.className = "muted empty";
     li.textContent = "None — circuit looks healthy.";
@@ -365,12 +391,40 @@ transport.onSnapshot((snapshot) => {
   } else {
     for (const item of items) {
       const li = document.createElement("li");
+      li.tabIndex = 0;
+      li.classList.add("diagnostic-target");
       li.textContent =
         `${item.kind}` +
         (item.node_id ? ` · node ${item.node_id}` : "") +
         (item.element_id ? ` · ${item.element_id}` : "") +
         (item.parameter ? ` · ${item.parameter}` : "") +
         (item.change_v !== undefined ? ` · ΔV ${Number(item.change_v).toPrecision(3)}` : "");
+      const focus = () => {
+        const element = item.element_id ? documentModel.find(item.element_id) : null;
+        if (element) {
+          editor.selection = [element.id];
+          editor.selected = element.id;
+          view.selection = new Set([element.id]);
+          view.selected = element.id;
+          editor.refreshPropertiesPanel();
+        }
+        const nodeId = item.node_id;
+        view.diagnosticNodeIds = new Set(nodeId ? [nodeId] : []);
+        let point = null;
+        for (const candidate of documentModel.elements) {
+          const points = terminalPoints(candidate);
+          const index = candidate.nodes?.findIndex((id) => id === nodeId) ?? -1;
+          if (index >= 0 && points[index]) { point = points[index]; break; }
+        }
+        if (!point && element) point = { x: (element.x + element.x2) / 2, y: (element.y + element.y2) / 2 };
+        if (point) {
+          view.camera = { ...point };
+          view.zoom = Math.max(view.zoom, 1.25);
+        }
+        view.draw();
+      };
+      li.addEventListener("click", focus);
+      li.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); focus(); } });
       els.diagnostics.append(li);
     }
   }
@@ -470,6 +524,9 @@ function updateTrigger() {
 
 function renderScopeChannels() {
   const channels = scope.channelList();
+  view.setProbeNodes([...scope.signals.values()]
+    .filter((signal) => signal.source === "probe" && signal.nodeId)
+    .map((signal) => signal.nodeId));
   refreshTriggerChannelOptions();
   updateTrigger();
   const measureChannel = document.getElementById("scope-measure-channel");
@@ -963,6 +1020,35 @@ async function addScopeChannel(id) {
   renderScopeChannels();
   scope.draw();
   editor.status(`Scope channel added: ${prefix}:${id}`);
+}
+
+async function addProbeChannel(target) {
+  if (!target?.nodeId) {
+    editor.status("Probe: click a component terminal or wire to select a node");
+    return;
+  }
+  const channelId = `node:${target.nodeId}`;
+  const added = scope.addChannel({
+    id: channelId,
+    unit: "V",
+    label: `node ${target.nodeId}`,
+    source: "probe",
+    nodeId: target.nodeId,
+  });
+  const result = await editor.subscribeSignals();
+  if (!result?.ok) {
+    if (added) scope.removeChannel(channelId);
+    renderScopeChannels();
+    return;
+  }
+  if (!scope.signals.has(channelId)) {
+    editor.status("Scope signal limit reached; remove a channel before adding another probe");
+    renderScopeChannels();
+    return;
+  }
+  renderScopeChannels();
+  scope.draw();
+  editor.status(`Voltage probe added at ${target.nodeId}`);
 }
 
 bind("btn-scope-selected", () => addScopeChannel(editor.selected));
