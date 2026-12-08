@@ -219,21 +219,25 @@
           <button id="tool-pan" class="tool">Pan</button>
           <button id="tool-probe" class="tool" title="Click a terminal or wire to add its node voltage to the scope">Probe</button>
           <span class="toolbar-divider"></span>
-          <label class="display-toggle"><input id="display-values" type="checkbox" checked> Values</label>
-          <label class="display-toggle"><input id="display-current" type="checkbox" checked> Current</label>
-          <label class="display-toggle"><input id="display-electron-flow" type="checkbox"> Electron flow</label>
-          <label class="display-toggle"><input id="display-voltage-color" type="checkbox"> Voltage color</label>
-          <label class="display-toggle"><input id="display-power-color" type="checkbox"> Power color</label>
-          <label class="display-toggle"><input id="display-grid" type="checkbox" checked> Grid</label>
-          <label class="display-toggle">Display spacing <select id="display-grid-spacing" aria-label="Grid display spacing"><option value="auto">Auto</option><option value="10">10</option><option value="20">20</option><option value="40">40</option><option value="80">80</option></select></label>
-          <label class="display-toggle"><input id="display-crosshair" type="checkbox"> Crosshair</label>
-          <button id="display-print" type="button" title="Toggle clean print presentation">Print view</button>
-          <span class="toolbar-divider"></span>
           <button id="btn-undo">Undo</button>
           <button id="btn-redo">Redo</button>
           <button id="btn-delete">Delete</button>
           <button id="btn-fit">Auto fit</button>
         </div>
+        <details class="display-options">
+          <summary>Display options</summary>
+          <div class="display-options-controls">
+            <label class="display-toggle"><input id="display-values" type="checkbox" checked> Values</label>
+            <label class="display-toggle"><input id="display-current" type="checkbox" checked> Current</label>
+            <label class="display-toggle"><input id="display-electron-flow" type="checkbox"> Electron flow</label>
+            <label class="display-toggle"><input id="display-voltage-color" type="checkbox"> Voltage color</label>
+            <label class="display-toggle"><input id="display-power-color" type="checkbox"> Power color</label>
+            <label class="display-toggle"><input id="display-grid" type="checkbox" checked> Grid</label>
+            <label class="display-toggle">Display spacing <select id="display-grid-spacing" aria-label="Grid display spacing"><option value="auto">Auto</option><option value="10">10</option><option value="20">20</option><option value="40">40</option><option value="80">80</option></select></label>
+            <label class="display-toggle"><input id="display-crosshair" type="checkbox"> Crosshair</label>
+            <button id="display-print" type="button" title="Toggle clean print presentation">Print view</button>
+          </div>
+        </details>
         <div id="palette" class="palette"></div>
         <canvas id="schematic" class="schematic-canvas" tabindex="0"></canvas>
         <p id="editor-status" class="hint">Pick a component, click the canvas to place it. Drag to move, scroll to zoom, press Space for Select.</p>
