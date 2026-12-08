@@ -60,7 +60,7 @@ Supported Falstad ids in this slice and the parameter mapping:
 | `201` | fm_source | `carrier_frequency_hz`, `signal_frequency_hz`, `amplitude_v`, `deviation_hz` | Tokens: carrier, signal, peak voltage, deviation. XML `<FM>` uses `cf`, `sf`, `mv`, `dv`. |
 | `n`, `R` (wf 6), `v` (wf 6) | noise_source | `amplitude_v`, `bias_v`, `noise_seed` | Seed is a no-op in the reference; Electrow stores it in the `n` phase token or XML `seed` attribute. Samples are drawn once per accepted step and repeat after reset. |
 | `i` | current_source | `current_a`, optional `max_voltage_v` | Compliance voltage > 0 enables a smooth tanh saturation companion model; 0 → 0.01 (reference behavior). XML `<i mv>` maps to `max_voltage_v`. |
-| `c` | capacitor | `capacitance_f` | initial state/series resistance reported as warnings (not stored) |
+| `c` / `209` | capacitor / polarized capacitor | `capacitance_f`, `initial_voltage_v`, `series_resistance_ohm`; `209` also sets `polarized = 1` and `max_reverse_voltage_v` | configured values are imported; saved transient voltage is reported as a warning and not stored |
 | `l` | inductor | `inductance_h` | initial state/saturation reported as warnings |
 | `d` | diode | none (default model) | custom model names reported unsupported; fwdrop reported as warning |
 | `s` | switch | `closed` (1/0) | legacy position tokens `true`/`false` supported; momentary/label reported as warning |
@@ -78,7 +78,7 @@ Supported Falstad ids in this slice and the parameter mapping:
 
 ## Limitations / follow-ups
 
-- Reference-format XML import (`<circuit>` root; elements `w g R r v i c l d LED Zener s t f T tt CustomTransformer tl sw AM FM` with attributes matching the reference's `XMLSerializer.dumpAttr`; options `f ts ic cb vr pb mts st`) — supported. `R` supports DC rails, flagged clock sources and waveform-6 noise; `sw` imports sweep sources; `AM`/`FM` import modulated sources; the numeric `172` variable-rail record is supported in text dumps only. Scope records, hint lines, models, adjustables, subcircuits, tests, test scopes, custom logic/composite and unknown tags are reported unsupported.
+- Reference-format XML import (`<circuit>` root; elements `w g R r v i c pc l d LED Zener s t f T tt CustomTransformer tl sw AM FM` with attributes matching the reference's `XMLSerializer.dumpAttr`; options `f ts ic cb vr pb mts st`) — supported. `R` supports DC rails, flagged clock sources and waveform-6 noise; `sw` imports sweep sources; `AM`/`FM` import modulated sources; `pc` imports polarized capacitors with `mv` mapped to `max_reverse_voltage_v`; the numeric `172` variable-rail record is supported in text dumps only. Scope records, hint lines, models, adjustables, subcircuits, tests, test scopes, custom logic/composite and unknown tags are reported unsupported.
 - Reference comparison: text and XML imports of the same circuit produce identical documents (verified by `xml_matches_text_import_for_divider`).
 - Scope records, controlled sources, op-amps and digital gates remain unsupported and are reported, not substituted.
 - Initial transient state (capacitor voltages, inductor currents, BJT vbe/vbc) is not imported and is reported as a warning; the imported circuit starts from zero state.

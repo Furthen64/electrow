@@ -18,7 +18,7 @@ pub(crate) fn map_kind(raw: &RawElement) -> Option<&'static str> {
         "n" => Some("noise_source"),
         "v" => Some("voltage_source"),
         "i" => Some("current_source"),
-        "c" => Some("capacitor"),
+        "c" | "209" => Some("capacitor"),
         "l" => Some("inductor"),
         "d" => Some("diode"),
         "162" => Some("led"),
@@ -169,6 +169,98 @@ fn unescape_custom_description(value: &str) -> String {
         }
     }
     result
+}
+
+fn parse_capacitor(
+    raw: &RawElement,
+    params: &mut HashMap<String, f64>,
+    warnings: &mut Vec<String>,
+    polarized: bool,
+) -> Result<(), UnsupportedRecord> {
+    let capacitance = parse_f64_token(raw, &raw.tokens, 0, "capacitance")?;
+    let saved_voltage = raw
+        .tokens
+        .get(1)
+        .map(|token| {
+            token
+                .parse::<f64>()
+                .map_err(|_| make_unsupported(raw, format!("bad saved capacitor voltage {token:?}")))
+        })
+        .transpose()?
+        .unwrap_or(0.0);
+    let initial_voltage = raw
+        .tokens
+        .get(2)
+        .map(|token| {
+            token.parse::<f64>().map_err(|_| {
+                make_unsupported(raw, format!("bad initial capacitor voltage {token:?}"))
+            })
+        })
+        .transpose()?
+        .unwrap_or(0.0);
+    let series_resistance = raw
+        .tokens
+        .get(3)
+        .map(|token| {
+            token.parse::<f64>().map_err(|_| {
+                make_unsupported(raw, format!("bad capacitor series resistance {token:?}"))
+            })
+        })
+        .transpose()?
+        .unwrap_or(0.0);
+    let max_reverse_voltage = if polarized {
+        match raw.tokens.get(4) {
+            Some(token) => token.parse::<f64>().map_err(|_| {
+                make_unsupported(raw, format!("bad capacitor max reverse voltage {token:?}"))
+            })?,
+            None => {
+                warnings.push(format!(
+                    "line {}: polarized capacitor max reverse voltage token is missing",
+                    raw.line
+                ));
+                1.0
+            }
+        }
+    } else {
+        1.0
+    };
+    if !capacitance.is_finite()
+        || capacitance <= 0.0
+        || !saved_voltage.is_finite()
+        || !initial_voltage.is_finite()
+        || !series_resistance.is_finite()
+        || series_resistance < 0.0
+        || !max_reverse_voltage.is_finite()
+        || max_reverse_voltage < 0.0
+    {
+        return Err(make_unsupported(raw, "invalid capacitor parameter"));
+    }
+    params.insert("capacitance_f".to_string(), capacitance);
+    params.insert("initial_voltage_v".to_string(), initial_voltage);
+    if raw.flags & 4 != 0 {
+        params.insert("series_resistance_ohm".to_string(), series_resistance);
+    } else if series_resistance != 0.0 {
+        warnings.push(format!(
+            "line {}: capacitor series resistance without flag 4 is not imported",
+            raw.line
+        ));
+    }
+    if saved_voltage != 0.0 {
+        warnings.push(format!(
+            "line {}: capacitor saved transient voltage is not imported",
+            raw.line
+        ));
+    }
+    if polarized {
+        params.insert("polarized".to_string(), 1.0);
+        params.insert("max_reverse_voltage_v".to_string(), max_reverse_voltage);
+    } else if raw.tokens.len() > 4 {
+        warnings.push(format!(
+            "line {}: capacitor trailing tokens are not imported",
+            raw.line
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn parse_element(
@@ -497,62 +589,7 @@ pub(crate) fn parse_element(
             }
         }
         "capacitor" => {
-            let capacitance = parse_f64_token(raw, &raw.tokens, 0, "capacitance")?;
-            let saved_voltage = raw
-                .tokens
-                .get(1)
-                .map(|token| {
-                    token.parse::<f64>().map_err(|_| {
-                        make_unsupported(raw, format!("bad saved capacitor voltage {token:?}"))
-                    })
-                })
-                .transpose()?
-                .unwrap_or(0.0);
-            let initial_voltage = raw
-                .tokens
-                .get(2)
-                .map(|token| {
-                    token.parse::<f64>().map_err(|_| {
-                        make_unsupported(raw, format!("bad initial capacitor voltage {token:?}"))
-                    })
-                })
-                .transpose()?
-                .unwrap_or(0.0);
-            let series_resistance = raw
-                .tokens
-                .get(3)
-                .map(|token| {
-                    token.parse::<f64>().map_err(|_| {
-                        make_unsupported(raw, format!("bad capacitor series resistance {token:?}"))
-                    })
-                })
-                .transpose()?
-                .unwrap_or(0.0);
-            if !capacitance.is_finite()
-                || capacitance <= 0.0
-                || !saved_voltage.is_finite()
-                || !initial_voltage.is_finite()
-                || !series_resistance.is_finite()
-                || series_resistance < 0.0
-            {
-                return Err(make_unsupported(raw, "invalid capacitor parameter"));
-            }
-            params.insert("capacitance_f".to_string(), capacitance);
-            params.insert("initial_voltage_v".to_string(), initial_voltage);
-            if raw.flags & 4 != 0 {
-                params.insert("series_resistance_ohm".to_string(), series_resistance);
-            } else if series_resistance != 0.0 {
-                warnings.push(format!(
-                    "line {}: capacitor series resistance without flag 4 is not imported",
-                    raw.line
-                ));
-            }
-            if saved_voltage != 0.0 {
-                warnings.push(format!(
-                    "line {}: capacitor saved transient voltage is not imported",
-                    raw.line
-                ));
-            }
+            parse_capacitor(raw, &mut params, warnings, raw.type_token == "209")?;
         }
         "inductor" => {
             let inductance = parse_f64_token(raw, &raw.tokens, 0, "inductance")?;

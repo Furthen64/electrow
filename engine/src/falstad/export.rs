@@ -458,12 +458,33 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
                     "capacitor series resistance must be non-negative".to_string(),
                 ));
             }
+            let polarized = param(element, "polarized").unwrap_or(0.0);
+            if element.params.contains_key("polarized") && param(element, "polarized").is_none() {
+                return Err(SkipOrEmit::Skip("polarized must be finite".to_string()));
+            }
+            if polarized != 0.0 && polarized != 1.0 {
+                return Err(SkipOrEmit::Skip("polarized must be 0 or 1".to_string()));
+            }
+            let max_reverse_voltage = param(element, "max_reverse_voltage_v").unwrap_or(1.0);
+            if element.params.contains_key("max_reverse_voltage_v")
+                && param(element, "max_reverse_voltage_v").is_none()
+            {
+                return Err(SkipOrEmit::Skip(
+                    "capacitor max reverse voltage must be finite".to_string(),
+                ));
+            }
+            if max_reverse_voltage < 0.0 {
+                return Err(SkipOrEmit::Skip(
+                    "capacitor max reverse voltage must be non-negative".to_string(),
+                ));
+            }
             let mut flags = geometry.flags & !4;
             if series_resistance > 0.0 {
                 flags |= 4;
             }
-            Ok(format!(
-                "c {} {} {} {} {} {} 0 {} {}",
+            let mut line = format!(
+                "{} {} {} {} {} {} {} 0 {} {}",
+                if polarized == 1.0 { "209" } else { "c" },
                 geometry.x1,
                 geometry.y1,
                 geometry.x2,
@@ -472,7 +493,12 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
                 fmt_number(capacitance),
                 fmt_number(initial_voltage),
                 fmt_number(series_resistance)
-            ))
+            );
+            if polarized == 1.0 {
+                line.push(' ');
+                line.push_str(&fmt_number(max_reverse_voltage));
+            }
+            Ok(line)
         }
         "inductor" => {
             let inductance = param(element, "inductance_h").unwrap_or(0.0);

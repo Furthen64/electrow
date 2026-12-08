@@ -13,13 +13,13 @@ Complete the capacitor family around the existing ideal capacitor with configure
 Work:
 
 - [x] Add explicit capacitor initial voltage and inductor initial current, with defined reset behavior and import semantics for saved state versus configured initial conditions (configured values only; saved transient state is not imported), plus capacitor ESR.
-- [ ] Add the polarized capacitor variant, with polarity state in the document, reset and save/reopen behavior, and import semantics for its text/XML records.
-- [ ] Cover the capacitor's text/XML variants with numeric and placement fixtures under 18.7.
+- [x] Add the polarized capacitor variant, with polarity state in the document, reset and save/reopen behavior, and import semantics for its text/XML records. Text `209` and XML `pc` carry `polarized = 1` and `max_reverse_voltage_v`; exceeding the reverse limit reports a non-stopping `rating_exceeded` diagnostic (the reference stops the run).
+- [x] Cover the capacitor's text/XML variants with numeric and placement fixtures under 18.7.
 
 Acceptance checks:
 
-- [ ] Check a charged capacitor discharge through reset and save/reopen. Verify an ESR case against a simple equivalent circuit.
-- [ ] Place and edit a polarized capacitor, verify the edited state survives save/reopen, and report unimplemented variants explicitly on import.
+- [x] Check a charged capacitor discharge through reset and save/reopen. Verify an ESR case against a simple equivalent circuit.
+- [x] Place and edit a polarized capacitor, verify the edited state survives save/reopen, and report unimplemented variants explicitly on import.
 
 ### 18.2 Inductors
 

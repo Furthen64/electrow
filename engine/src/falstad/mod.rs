@@ -407,6 +407,40 @@ r 100 100 100 200 0 1000
     }
 
     #[test]
+    fn polarized_capacitor_text_record_round_trips() {
+        let import = parse_falstad_text(include_str!(
+            "../../../tests/fixtures/15-polarized-capacitor-text.txt"
+        ))
+        .unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        assert_eq!(import.document.elements.len(), 1);
+        let capacitor = &import.document.elements[0];
+        assert_eq!(capacitor.kind, "capacitor");
+        assert_eq!(capacitor.params.get("polarized"), Some(&1.0));
+        assert_eq!(capacitor.params.get("max_reverse_voltage_v"), Some(&3.0));
+        assert_eq!(capacitor.params.get("capacitance_f"), Some(&1e-6));
+        assert_eq!(capacitor.params.get("initial_voltage_v"), Some(&2.5));
+        assert_eq!(capacitor.params.get("series_resistance_ohm"), Some(&12.0));
+        assert!(import
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("saved transient voltage")));
+
+        let exported = export_falstad_text(&import.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported.text.lines().any(|line| line.starts_with("209 ")));
+        let reparsed = parse_falstad_text(&exported.text).unwrap();
+        assert_eq!(
+            reparsed.document.elements[0].params.get("max_reverse_voltage_v"),
+            Some(&3.0)
+        );
+        assert_eq!(
+            reparsed.document.elements[0].params.get("polarized"),
+            Some(&1.0)
+        );
+    }
+
+    #[test]
     fn rejects_bad_options() {
         let err = parse_falstad_text("$ bogus 5.0E-6 10 63 10.0\nr 0 0 1 1 0 1000\n").unwrap_err();
         assert_eq!(err.code, "invalid_options_line");

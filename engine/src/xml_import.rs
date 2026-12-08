@@ -349,6 +349,81 @@ fn make_element(
     }
 }
 
+fn parse_capacitor_xml(
+    node: &XmlNode,
+    index: usize,
+    tag: &str,
+    geometry: Geometry,
+    params: &mut HashMap<String, f64>,
+    warnings: &mut Vec<String>,
+    polarized: bool,
+) -> Result<CircuitElement, UnsupportedRecord> {
+    let unsupported = |reason: &str| UnsupportedRecord {
+        line: index,
+        type_token: tag.to_string(),
+        reason: reason.to_string(),
+    };
+    let Some(capacitance) = node.attr_f64("c") else {
+        return Err(unsupported("missing capacitance attribute"));
+    };
+    let parse_optional = |name| -> Result<f64, UnsupportedRecord> {
+        node.attr(name)
+            .map(|value| {
+                value.parse::<f64>().map_err(|_| {
+                    unsupported(&format!("invalid capacitor attribute {name}={value:?}"))
+                })
+            })
+            .transpose()
+            .map(|value| value.unwrap_or(0.0))
+    };
+    let initial_voltage = parse_optional("iv")?;
+    let series_resistance = parse_optional("sr")?;
+    let saved_voltage = parse_optional("vd")?;
+    let max_reverse_voltage = if polarized {
+        match node.attr("mv") {
+            Some(value) => value.parse::<f64>().map_err(|_| {
+                unsupported(&format!("invalid capacitor attribute mv={value:?}"))
+            })?,
+            None => {
+                warnings.push(format!(
+                    "element {index}: polarized capacitor max reverse voltage is missing"
+                ));
+                1.0
+            }
+        }
+    } else {
+        1.0
+    };
+    if !capacitance.is_finite()
+        || capacitance <= 0.0
+        || !initial_voltage.is_finite()
+        || !series_resistance.is_finite()
+        || series_resistance < 0.0
+        || !saved_voltage.is_finite()
+        || !max_reverse_voltage.is_finite()
+        || max_reverse_voltage < 0.0
+    {
+        return Err(unsupported("invalid capacitor parameter"));
+    }
+    params.insert("capacitance_f".to_string(), capacitance);
+    params.insert("initial_voltage_v".to_string(), initial_voltage);
+    params.insert("series_resistance_ohm".to_string(), series_resistance);
+    if saved_voltage != 0.0 {
+        warnings.push(format!(
+            "element {index}: capacitor saved transient voltage is not imported"
+        ));
+    }
+    if polarized {
+        params.insert("polarized".to_string(), 1.0);
+        params.insert("max_reverse_voltage_v".to_string(), max_reverse_voltage);
+    } else if node.attr("mv").is_some() {
+        warnings.push(format!(
+            "element {index}: capacitor max reverse voltage without polarized variant is not imported"
+        ));
+    }
+    Ok(make_element(tag, "capacitor", geometry, params.clone()))
+}
+
 /// Parse root options attributes (f, ts, ic, cb, vr, pb, mts, st).
 /// Mirrors CircuitLoader.readOptions/readCircuitFlags.
 fn parse_options(root: &XmlNode) -> Result<(CircuitOptions, Vec<String>), DocDiagnostic> {
@@ -825,51 +900,24 @@ fn process_element(
                 }
                 Ok(make_element("i", "current_source", geometry, params))
             }
-            "c" => {
-                let Some(capacitance) = node.attr_f64("c") else {
-                    return unsupported(index, tag, "missing capacitance attribute");
-                };
-                let parse_optional = |name| -> Result<f64, String> {
-                    node.attr(name)
-                        .map(|value| {
-                            value.parse::<f64>().map_err(|_| {
-                                format!("invalid capacitor attribute {name}={value:?}")
-                            })
-                        })
-                        .transpose()
-                        .map(|value| value.unwrap_or(0.0))
-                };
-                let initial_voltage = match parse_optional("iv") {
-                    Ok(value) => value,
-                    Err(reason) => return unsupported(index, tag, reason),
-                };
-                let series_resistance = match parse_optional("sr") {
-                    Ok(value) => value,
-                    Err(reason) => return unsupported(index, tag, reason),
-                };
-                let saved_voltage = match parse_optional("vd") {
-                    Ok(value) => value,
-                    Err(reason) => return unsupported(index, tag, reason),
-                };
-                if !capacitance.is_finite()
-                    || capacitance <= 0.0
-                    || !initial_voltage.is_finite()
-                    || !series_resistance.is_finite()
-                    || series_resistance < 0.0
-                    || !saved_voltage.is_finite()
-                {
-                    return unsupported(index, tag, "invalid capacitor parameter");
-                }
-                params.insert("capacitance_f".to_string(), capacitance);
-                params.insert("initial_voltage_v".to_string(), initial_voltage);
-                params.insert("series_resistance_ohm".to_string(), series_resistance);
-                if saved_voltage != 0.0 {
-                    warnings.push(format!(
-                        "element {index}: capacitor saved transient voltage is not imported"
-                    ));
-                }
-                Ok(make_element("c", "capacitor", geometry, params))
-            }
+            "c" => parse_capacitor_xml(
+                node,
+                index,
+                tag,
+                geometry,
+                &mut params,
+                &mut warnings,
+                false,
+            ),
+            "pc" => parse_capacitor_xml(
+                node,
+                index,
+                tag,
+                geometry,
+                &mut params,
+                &mut warnings,
+                true,
+            ),
             "l" => {
                 let Some(inductance) = node.attr_f64("l") else {
                     return unsupported(index, tag, "missing inductance attribute");
@@ -1202,6 +1250,37 @@ w 112 368 240 368 0
                 .map(|record| record.type_token.as_str())
                 .collect::<Vec<_>>(),
             ["relay", "relaycoil", "relaycontact"]
+        );
+    }
+
+    #[test]
+    fn polarized_capacitor_xml_record_round_trips() {
+        let import = parse_xml_import(include_str!(
+            "../../tests/fixtures/16-polarized-capacitor-xml.xml"
+        ))
+        .unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        assert_eq!(import.document.elements.len(), 1);
+        let capacitor = &import.document.elements[0];
+        assert_eq!(capacitor.kind, "capacitor");
+        assert_eq!(capacitor.params.get("polarized"), Some(&1.0));
+        assert_eq!(capacitor.params.get("max_reverse_voltage_v"), Some(&3.0));
+        assert_eq!(capacitor.params.get("capacitance_f"), Some(&1e-6));
+        assert_eq!(capacitor.params.get("initial_voltage_v"), Some(&2.5));
+        assert_eq!(capacitor.params.get("series_resistance_ohm"), Some(&12.0));
+
+        let exported = crate::xml_export::export_xml(&import.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported.text.contains("<pc "));
+        assert!(exported.text.contains("mv=\"3.0\""));
+        let reparsed = parse_xml_import(&exported.text).unwrap();
+        assert_eq!(
+            reparsed.document.elements[0].params.get("max_reverse_voltage_v"),
+            Some(&3.0)
+        );
+        assert_eq!(
+            reparsed.document.elements[0].params.get("polarized"),
+            Some(&1.0)
         );
     }
 

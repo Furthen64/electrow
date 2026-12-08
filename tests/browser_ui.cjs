@@ -2238,6 +2238,77 @@ async function main() {
     JSON.stringify(relayUi)
   ));
 
+  await evaluate("window.__electrow.editor.newCircuit()");
+  await wait(300);
+  await placeOnCanvas("Polarized capacitor");
+  const polarizedUi = await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    const c = e.document.elements.find((item) => item.kind === "capacitor");
+    e.selected = c;
+    e.view.selected = c;
+    e.openProperties();
+    const terminals = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((item) => item.textContent);
+    const fields = [...document.querySelectorAll("#properties-panel .prop-input")];
+    const limit = fields.find((field) => field.dataset.key === "max_reverse_voltage_v");
+    limit.value = "2.5";
+    limit.dispatchEvent(new Event("change", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const synced = await e.sync();
+    return {
+      placed: c?.params?.polarized === 1,
+      terminals,
+      keys: fields.map((field) => field.dataset.key),
+      editedLimit: e.document.find(c.id)?.params.max_reverse_voltage_v,
+      synced: synced.ok,
+    };
+  })()`);
+  results.push(report(
+    "polarized capacitor places, exposes pins and editable max reverse voltage",
+    polarizedUi.placed && polarizedUi.terminals.includes("a") && polarizedUi.terminals.includes("b") &&
+      polarizedUi.keys.includes("polarized") && polarizedUi.keys.includes("max_reverse_voltage_v") &&
+      polarizedUi.editedLimit === 2.5 && polarizedUi.synced,
+    JSON.stringify(polarizedUi)
+  ));
+  const polarizedName = "task18-polarized-capacitor";
+  await evaluate(`document.getElementById('file-name').value = '${polarizedName}'`);
+  await click("btn-save-file");
+  await wait(500);
+  await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', {key: 'n', ctrlKey: true, bubbles: true}))`);
+  await wait(400);
+  await evaluate(`document.getElementById('file-name').value = '${polarizedName}'`);
+  await click("btn-load-file");
+  await wait(600);
+  const polarizedReloaded = (await exportElements()).find((item) => item.kind === "capacitor");
+  results.push(report(
+    "polarized capacitor configuration survives save/reopen",
+    polarizedReloaded?.params?.polarized === 1 && polarizedReloaded?.params?.max_reverse_voltage_v === 2.5,
+    JSON.stringify(polarizedReloaded?.params)
+  ));
+
+  const polarizedRating = await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    await e.newCircuit();
+    const d = e.document;
+    d.add("ground", 100, 100, 100, 100, "pol-gnd", null, ["gnd"]);
+    const source = d.add("voltage_source", 100, 100, 100, 300, "pol-v", null, ["pol-n", "gnd"]);
+    const cap = d.add("capacitor", 200, 100, 200, 300, "pol-c", { polarized: 1, max_reverse_voltage_v: 1 }, ["gnd", "pol-n"]);
+    d.setParam(source, "voltage_v", 5);
+    const synced = await e.sync();
+    const step = await window.__electrow.transport.send("step", { dt_s: 0.000005, steps: 10 });
+    const snapshot = await window.__electrow.transport.send("snapshot", {}, { silent: true });
+    return {
+      synced: synced.ok,
+      stepOk: step.ok,
+      capExists: Boolean(d.find(cap)),
+      rated: (snapshot.result?.diagnostics || []).some((diagnostic) => diagnostic.kind === "rating_exceeded" && diagnostic.parameter === "max_reverse_voltage_v"),
+    };
+  })()`);
+  results.push(report(
+    "polarized capacitor reports a reverse-voltage rating while stepping",
+    polarizedRating.synced && polarizedRating.stepOk && polarizedRating.capExists && polarizedRating.rated,
+    JSON.stringify(polarizedRating)
+  ));
+
   const semiconductorEditor = await evaluate(`(async () => {
     const e = window.__electrow.editor;
     await e.newCircuit();

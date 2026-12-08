@@ -278,6 +278,9 @@ const symbols = {
       cx + ux * 8 + (x2 - x1) * 0.06, cy + uy * 8 + (y2 - y1) * 0.06, 3, COLORS.capacitor);
     line(ctx, cx + ux * 8 + (x2 - x1) * 0.06, cy + uy * 8 + (y2 - y1) * 0.06, x2, y2, 2, COLORS.capacitor);
     label(ctx, `${formatValue(element.params.capacitance_f)}F`, cx + 24, cy - 18, COLORS.capacitor);
+    if (element.params?.polarized === 1) {
+      label(ctx, "+", cx - Math.cos(a) * 22 - ux * 12, cy - Math.sin(a) * 22 - uy * 12, COLORS.capacitor);
+    }
   },
   inductor(ctx, element) {
     const [x1, y1, x2, y2] = endpoints(element);

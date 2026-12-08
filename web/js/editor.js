@@ -46,6 +46,7 @@ export const PALETTE = [
   { label: "Noise source", group: "Sources", kind: "noise_source", defaults: {} },
   { label: "Current source", group: "Sources", kind: "current_source", defaults: {} },
   { label: "Capacitor", group: "Common", kind: "capacitor", defaults: {} },
+  { label: "Polarized capacitor", group: "Common", kind: "capacitor", defaults: { polarized: 1, max_reverse_voltage_v: 1 } },
   { label: "Inductor", group: "Common", kind: "inductor", defaults: {} },
   { label: "Diode", group: "Common", kind: "diode", defaults: {} },
   { label: "LED", group: "Common", kind: "led", defaults: {} },
@@ -1040,7 +1041,7 @@ export class Editor {
       input.classList.add("invalid");
       return;
     }
-    if (param.key === "series_resistance_ohm" && value < 0) {
+    if ((param.key === "series_resistance_ohm" || param.key === "max_reverse_voltage_v") && value < 0) {
       error.textContent = "must be non-negative";
       input.classList.add("invalid");
       return;

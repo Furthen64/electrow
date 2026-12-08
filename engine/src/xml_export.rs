@@ -219,17 +219,38 @@ fn encode_element(element: &CircuitElement, geometry: &Geometry) -> Result<Strin
             }
             numeric("i", &[("cu", current), ("mv", max_voltage)])
         }
-        "capacitor" => numeric(
-            "c",
-            &[
-                ("c", positive(p("capacitance_f", 1e-6)?, "capacitance")?),
-                ("iv", p("initial_voltage_v", 0.0)?),
-                (
-                    "sr",
-                    non_negative(p("series_resistance_ohm", 0.0)?, "series resistance")?,
-                ),
-            ],
-        ),
+        "capacitor" => {
+            let polarized = p("polarized", 0.0)?;
+            if polarized != 0.0 && polarized != 1.0 {
+                return Err("polarized must be 0 or 1".to_string());
+            }
+            let capacitance = positive(p("capacitance_f", 1e-6)?, "capacitance")?;
+            let initial_voltage = p("initial_voltage_v", 0.0)?;
+            let series_resistance =
+                non_negative(p("series_resistance_ohm", 0.0)?, "series resistance")?;
+            if polarized == 1.0 {
+                let max_reverse_voltage =
+                    non_negative(p("max_reverse_voltage_v", 1.0)?, "max reverse voltage")?;
+                numeric(
+                    "pc",
+                    &[
+                        ("c", capacitance),
+                        ("iv", initial_voltage),
+                        ("sr", series_resistance),
+                        ("mv", max_reverse_voltage),
+                    ],
+                )
+            } else {
+                numeric(
+                    "c",
+                    &[
+                        ("c", capacitance),
+                        ("iv", initial_voltage),
+                        ("sr", series_resistance),
+                    ],
+                )
+            }
+        }
         "inductor" => numeric(
             "l",
             &[("l", positive(p("inductance_h", 1e-3)?, "inductance")?)],

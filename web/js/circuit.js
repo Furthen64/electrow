@@ -302,7 +302,7 @@ export const DEFAULT_PARAMS = {
   fm_source: { carrier_frequency_hz: 800, signal_frequency_hz: 40, amplitude_v: 5, deviation_hz: 200 },
   noise_source: { amplitude_v: 5, bias_v: 0, noise_seed: 1 },
   current_source: { current_a: 0.001, max_voltage_v: 0 },
-  capacitor: { capacitance_f: 1e-6 },
+  capacitor: { capacitance_f: 1e-6, polarized: 0, max_reverse_voltage_v: 1 },
   inductor: { inductance_h: 1e-3 },
   diode: { is_a: 1e-12, emission: 1 },
   led: { is_a: 93.2e-12, emission: 3.73 },

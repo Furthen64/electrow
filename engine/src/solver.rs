@@ -1240,6 +1240,46 @@ impl Circuit {
         }
     }
 
+    fn record_polarized_capacitor_rating_warnings(&mut self) {
+        let violations = self
+            .elements
+            .iter()
+            .filter(|element| {
+                element.kind == "capacitor"
+                    && element.params.get("polarized").copied().unwrap_or(0.0) == 1.0
+            })
+            .filter_map(|element| {
+                let limit = element
+                    .params
+                    .get("max_reverse_voltage_v")
+                    .copied()
+                    .unwrap_or(1.0);
+                let source = self
+                    .state
+                    .node_voltages
+                    .get(&element.nodes[0])
+                    .copied()
+                    .unwrap_or(0.0);
+                let sink = self
+                    .state
+                    .node_voltages
+                    .get(&element.nodes[1])
+                    .copied()
+                    .unwrap_or(0.0);
+                let reverse_voltage = sink - source;
+                (reverse_voltage > limit).then(|| (element.id.clone(), reverse_voltage, limit))
+            })
+            .collect::<Vec<_>>();
+        for (element_id, reverse_voltage, limit) in violations {
+            self.record_rating_exceeded(
+                element_id,
+                "max_reverse_voltage_v",
+                reverse_voltage,
+                limit,
+            );
+        }
+    }
+
     pub fn node_voltages(&self) -> Vec<(String, f64)> {
         self.node_ids
             .iter()
@@ -3718,6 +3758,7 @@ impl Circuit {
                         outcome.advanced_s += dt;
                         self.current_dt = dt;
                         self.record_mosfet_rating_warnings();
+                        self.record_polarized_capacitor_rating_warnings();
                         on_accepted(self);
                         break;
                     }
@@ -5221,6 +5262,64 @@ mod tests {
         // after reset, time cleared and the configured initial condition returns
         assert_eq!(circuit.time_s(), 0.0);
         assert!((circuit.state.elements.get("c1").unwrap().v - 10.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn polarized_capacitor_reports_reverse_voltage_and_survives_reset() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("v1", "voltage_source", &["n1", "gnd"]),
+                op_add("c1", "capacitor", &["gnd", "n1"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "v1", VOLT, 5.0);
+        param(&mut circuit, "c1", CAP, 1e-6);
+        param(&mut circuit, "c1", "polarized", 1.0);
+        param(&mut circuit, "c1", "max_reverse_voltage_v", 1.0);
+        let outcome = circuit.step(5e-6, 1);
+        assert!(!outcome.failed);
+        assert!(circuit.all_diagnostics().iter().any(|diagnostic| matches!(
+            diagnostic,
+            Diagnostic::RatingExceeded {
+                element_id,
+                parameter,
+                value,
+                limit,
+                ..
+            } if element_id == "c1" && parameter == "max_reverse_voltage_v" && *value > *limit
+        )));
+
+        circuit.reset();
+        let capacitor = circuit
+            .elements
+            .iter()
+            .find(|element| element.id == "c1")
+            .unwrap();
+        assert_eq!(capacitor.params.get("polarized"), Some(&1.0));
+        assert_eq!(capacitor.params.get("max_reverse_voltage_v"), Some(&1.0));
+        assert_eq!(circuit.time_s(), 0.0);
+    }
+
+    #[test]
+    fn ordinary_capacitor_does_not_report_reverse_voltage() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("v1", "voltage_source", &["n1", "gnd"]),
+                op_add("c1", "capacitor", &["gnd", "n1"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "v1", VOLT, 5.0);
+        param(&mut circuit, "c1", CAP, 1e-6);
+        let outcome = circuit.step(5e-6, 1);
+        assert!(!outcome.failed);
+        assert!(!circuit
+            .all_diagnostics()
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, Diagnostic::RatingExceeded { .. })));
     }
 
     #[test]

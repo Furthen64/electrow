@@ -115,6 +115,7 @@ pub(crate) fn parse_element_line(
         && type_token != "172"
         && type_token != "200"
         && type_token != "201"
+        && type_token != "209"
         && type_token != "406"
         && token_is_header_type(&type_token)
     {

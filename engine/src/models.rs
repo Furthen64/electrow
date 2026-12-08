@@ -973,6 +973,24 @@ static CAPACITOR_PARAMS: &[ParamSpec] = &[
         label: "Series resistance",
         unit: "ohm",
     },
+    ParamSpec {
+        key: "polarized",
+        default: 0.0,
+        positive: false,
+        binary: true,
+        description: "1 = polarized capacitor with terminal a as the positive plate",
+        label: "Polarized",
+        unit: "1",
+    },
+    ParamSpec {
+        key: "max_reverse_voltage_v",
+        default: 1.0,
+        positive: false,
+        binary: false,
+        description: "Maximum reverse voltage (V); a polarized capacitor exceeding it reports a rating warning",
+        label: "Max reverse voltage",
+        unit: "V",
+    },
 ];
 
 static INDUCTOR_PARAMS: &[ParamSpec] = &[
@@ -1573,7 +1591,7 @@ pub static MODELS: &[ModelSpec] = &[
         label: "Capacitor",
         terminals: &["a", "b"],
         nonlinear: false,
-        description: "Ideal capacitor (trapezoidal)",
+        description: "Capacitor (trapezoidal, with optional polarized variant)",
         params: CAPACITOR_PARAMS,
     },
     ModelSpec {
@@ -1933,6 +1951,25 @@ mod tests {
     }
 
     #[test]
+    fn capacitor_polarized_params_are_validated() {
+        let capacitor = model_spec("capacitor").unwrap();
+        let polarized = capacitor.param("polarized").unwrap();
+        assert!(check_model_param_value("capacitor", polarized, 0.0).is_none());
+        assert!(check_model_param_value("capacitor", polarized, 1.0).is_none());
+        assert_eq!(
+            check_model_param_value("capacitor", polarized, 2.0),
+            Some("must be 0.0 or 1.0")
+        );
+        let limit = capacitor.param("max_reverse_voltage_v").unwrap();
+        assert_eq!(limit.default, 1.0);
+        assert!(check_model_param_value("capacitor", limit, 0.0).is_none());
+        assert_eq!(
+            check_model_param_value("capacitor", limit, -1.0),
+            Some("must be non-negative")
+        );
+    }
+
+    #[test]
     fn scr_registry_and_conductance_bounds_are_valid() {
         let scr = model_spec("scr").unwrap();
         assert_eq!(scr.terminals, &["anode", "cathode", "gate"]);
@@ -2075,7 +2112,11 @@ pub fn check_param_value(spec: &ParamSpec, value: f64) -> Option<&'static str> {
     if spec.positive && value <= 0.0 {
         return Some("must be positive");
     }
-    if matches!(spec.key, "max_vds_v" | "max_id_a" | "series_resistance_ohm") && value < 0.0 {
+    if matches!(
+        spec.key,
+        "max_vds_v" | "max_id_a" | "series_resistance_ohm" | "max_reverse_voltage_v"
+    ) && value < 0.0
+    {
         return Some("must be non-negative");
     }
     None
