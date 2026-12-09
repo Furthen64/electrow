@@ -23,6 +23,7 @@ Conventions: positive current flows from terminal 0 to terminal 1 (or across the
 | `tunnel_diode` | anode, cathode | Fixed tunnel-diode I-V curve with a negative differential-resistance region |
 | `diac` | a1, a2 | Bidirectional breakover switch with hysteresis and holding-current dropout |
 | `triac` | mt1, mt2, gate | Bidirectional gate-triggered latching switch with holding-current dropout |
+| `varactor` | anode, cathode | Voltage-dependent junction capacitor; capacitance falls with reverse bias |
 | `switch` | a, b | Ideal switch: closed = small resistance, open = no connection |
 | `bjt` | base, collector, emitter | Simplified two-junction Ebers–Moll BJT |
 | `jfet` | gate, source, drain | Depletion JFET, polarity selected by `p_channel` |
@@ -128,6 +129,12 @@ This threshold model captures symmetric breakover, switching into the conducting
 Terminal order is MT1, MT2, gate. A piecewise-linear bidirectional gate branch references MT1; a gate-current magnitude at or above `gate_trigger_current_a` triggers the main branch in either MT2 polarity when the available main current reaches `holding_current_a`. The conducting branch uses `on_voltage_v` and `on_resistance_ohm`, with current polarity following MT2 relative to MT1. The latch remains after gate current is removed and clears when main current drops below the holding threshold. State changes are staged with the nonlinear solve and committed only for accepted steps. Reset/load clears the latch; DC operating-point analysis does not trigger it.
 
 This reduced model treats the four gate quadrants symmetrically and omits quadrant-dependent trigger thresholds, commutation, turn-off time, snubber behavior, reverse breakdown and device-specific effects. `19-triac-positive-trigger.json` and `19-triac-negative-trigger.json` cover both main-terminal polarities.
+
+### `varactor` (depletion junction capacitance)
+
+For reverse voltage `V = Vanode - Vcathode <= 0`, the depletion capacitance is `C(V) = C0 * (1 - V/Vj)^(-m)`, where `C0` is `capacitance_f`, `Vj` is `junction_voltage_v`, and `m` is `grading_coefficient`. Its integrated charge is used in the trapezoidal companion model, so capacitance and charge remain consistent as the reverse bias changes. At non-reverse bias, capacitance is held at `C0`; this model omits forward Shockley conduction and is intended for reverse-biased tuning circuits. DC analysis treats it as an open circuit.
+
+`19-varactor-reverse-1v.json` and `19-varactor-reverse-5v.json` verify that stored charge grows more slowly per volt at higher reverse bias; a derivative check validates the analytic capacitance against the charge curve.
 
 ### `bjt` (simplified two-junction Ebers–Moll)
 `pnp` sets polarity `pn = +1` for NPN and `-1` for PNP. The two forward-oriented junction voltages are `vbe = pn * (Vb - Ve)` and `vbc = pn * (Vb - Vc)`. Both use `I(v) = is_a * (exp(clamp(v / Vt, -100, 50)) - 1)`, with `Vt = emission * 0.025865`; their differential conductances are the corresponding limited exponential derivative. `Ibe` and `Ibc` denote those transformed-polarity junction currents. The shared `is_a` is a backward-compatible approximation for both junction saturation currents.

@@ -1,0 +1,21 @@
+{
+  "id": "varactor-reverse-5v",
+  "version": 1,
+  "source": "analytic",
+  "description": "A 100 pF varactor stepped to 5 V reverse bias passes less charge per volt than at 1 V, establishing the falling capacitance region.",
+  "circuit": {
+    "format": "electrow-circuit",
+    "version": 1,
+    "circuit_id": "fixture-varactor-5v",
+    "elements": [
+      {"id": "gnd", "kind": "ground", "nodes": ["gnd"]},
+      {"id": "v1", "kind": "voltage_source", "nodes": ["anode", "gnd"], "params": {"voltage_v": -5}},
+      {"id": "d1", "kind": "varactor", "nodes": ["anode", "gnd"], "params": {"capacitance_f": 1e-10, "junction_voltage_v": 0.7, "grading_coefficient": 0.5, "initial_voltage_v": 0}}
+    ]
+  },
+  "settings": {"dt_s": 5e-6, "steps": 1},
+  "checks": [
+    {"type": "node", "id": "anode", "expected": -5, "atol": 1e-9},
+    {"type": "current", "id": "d1", "expected": -1.038e-4, "atol": 2e-6}
+  ]
+}

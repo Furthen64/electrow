@@ -426,6 +426,17 @@ static TRIAC_PARAMS: &[ParamSpec] = &[
         description: "Finite off-state leakage conductance (siemens)", label: "Off conductance", unit: "S" },
 ];
 
+static VARACTOR_PARAMS: &[ParamSpec] = &[
+    ParamSpec { key: "capacitance_f", default: 1e-10, positive: true, binary: false,
+        description: "Zero-bias junction capacitance (F)", label: "Zero-bias capacitance", unit: "F" },
+    ParamSpec { key: "junction_voltage_v", default: 0.7, positive: true, binary: false,
+        description: "Junction potential controlling reverse-bias capacitance (V)", label: "Junction voltage", unit: "V" },
+    ParamSpec { key: "grading_coefficient", default: 0.5, positive: true, binary: false,
+        description: "Junction grading coefficient in the depletion-capacitance law", label: "Grading coefficient", unit: "1" },
+    ParamSpec { key: "initial_voltage_v", default: 0.0, positive: false, binary: false,
+        description: "Initial voltage across the junction (V)", label: "Initial voltage", unit: "V" },
+];
+
 static MOSFET_PARAMS: &[ParamSpec] = &[
     ParamSpec {
         key: "pnp",
@@ -1960,6 +1971,14 @@ pub static MODELS: &[ModelSpec] = &[
         params: DIAC_PARAMS,
     },
     ModelSpec {
+        kind: "varactor",
+        label: "Varactor",
+        terminals: &["anode", "cathode"],
+        nonlinear: true,
+        description: "Junction capacitor with depletion capacitance that decreases under reverse bias",
+        params: VARACTOR_PARAMS,
+    },
+    ModelSpec {
         kind: "triac",
         label: "TRIAC",
         terminals: &["mt1", "mt2", "gate"],
@@ -2143,6 +2162,7 @@ mod tests {
             "zener",
             "diac",
             "triac",
+            "varactor",
             "switch",
             "bjt",
             "jfet",
@@ -2435,6 +2455,10 @@ pub fn check_model_param_value(kind: &str, spec: &ParamSpec, value: f64) -> Opti
         ("triac", "on_voltage_v") if value > 1e3 => Some("must be at most 1e3 V"),
         ("triac", "on_resistance_ohm") if !(1e-6..=1e9).contains(&value) => Some("must be in [1e-6, 1e9] ohms"),
         ("triac", "off_conductance_s") if value > 1e3 => Some("must be at most 1e3 S"),
+        ("varactor", "capacitance_f") if !(1e-18..=1.0).contains(&value) => Some("must be in [1e-18, 1] F"),
+        ("varactor", "junction_voltage_v") if !(1e-6..=1e6).contains(&value) => Some("must be in [1e-6, 1e6] V"),
+        ("varactor", "grading_coefficient") if !(1e-3..=1.0).contains(&value) => Some("must be in [1e-3, 1]"),
+        ("varactor", "initial_voltage_v") if value.abs() > 1e6 => Some("magnitude must be at most 1e6 V"),
         _ => None,
     }
 }

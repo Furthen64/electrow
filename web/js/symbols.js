@@ -21,6 +21,7 @@ const COLORS = {
   led: "#ff6b6b",
   zener: "#ffcf70",
   tunnel_diode: "#ffb07a",
+  varactor: "#ffb07a",
   diac: "#ffb07a",
   triac: "#ffb07a",
   switch: "#d6dee9",
@@ -384,6 +385,30 @@ const symbols = {
     line(ctx, x1, y1, cx - 10 * Math.cos(a), cy - 10 * Math.sin(a), 2, COLORS.tunnel_diode);
     line(ctx, cx + 10 * Math.cos(a), cy + 10 * Math.sin(a), x2, y2, 2, COLORS.tunnel_diode);
     label(ctx, "TUNNEL", cx, cy - 22, COLORS.tunnel_diode);
+  },
+  varactor(ctx, element) {
+    const [x1, y1, x2, y2] = endpoints(element);
+    const cx = (x1 + x2) / 2;
+    const cy = (y1 + y2) / 2;
+    const a = angle(element);
+    const c = COLORS.varactor;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(a);
+    ctx.beginPath();
+    ctx.moveTo(-11, -10);
+    ctx.lineTo(5, 0);
+    ctx.lineTo(-11, 10);
+    ctx.closePath();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = c;
+    ctx.stroke();
+    line(ctx, 5, -12, 5, 12, 2.5, c);
+    line(ctx, 9, -12, 9, 12, 2.5, c);
+    ctx.restore();
+    line(ctx, x1, y1, cx - 11 * Math.cos(a), cy - 11 * Math.sin(a), 2, c);
+    line(ctx, cx + 9 * Math.cos(a), cy + 9 * Math.sin(a), x2, y2, 2, c);
+    label(ctx, "VARACTOR", cx, cy - 22, c);
   },
   diac(ctx, element) {
     const [x1, y1, x2, y2] = endpoints(element);

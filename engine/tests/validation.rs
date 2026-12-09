@@ -284,6 +284,13 @@ fn triac_trigger_fixtures() {
 }
 
 #[test]
+fn varactor_reverse_bias_fixtures() {
+    for name in ["19-varactor-reverse-1v.json", "19-varactor-reverse-5v.json"] {
+        run_fixture(name);
+    }
+}
+
+#[test]
 fn falstad_import_fixtures() {
     for name in ["08-falstad-divider.json", "09-unsupported-import.json"] {
         let fixture = fixture(name);

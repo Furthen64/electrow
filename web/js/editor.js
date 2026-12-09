@@ -8,6 +8,7 @@ export const PALETTE = [
   { label: "SCR", group: "Semiconductors", kind: "scr", defaults: {} },
   { label: "DIAC", group: "Semiconductors", kind: "diac", defaults: {} },
   { label: "TRIAC", group: "Semiconductors", kind: "triac", defaults: {} },
+  { label: "Varactor", group: "Semiconductors", kind: "varactor", defaults: {} },
   { label: "NPN Darlington", group: "Semiconductors", kind: "darlington", defaults: { pnp: 0 } },
   { label: "PNP Darlington", group: "Semiconductors", kind: "darlington", defaults: { pnp: 1 } },
   { label: "NMOS", group: "Common", kind: "mosfet", defaults: { pnp: 0 } },

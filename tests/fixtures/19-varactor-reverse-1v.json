@@ -1,0 +1,21 @@
+{
+  "id": "varactor-reverse-1v",
+  "version": 1,
+  "source": "analytic",
+  "description": "A 100 pF varactor is stepped from zero to 1 V reverse bias; the integrated charge uses the depletion-capacitance law.",
+  "circuit": {
+    "format": "electrow-circuit",
+    "version": 1,
+    "circuit_id": "fixture-varactor-1v",
+    "elements": [
+      {"id": "gnd", "kind": "ground", "nodes": ["gnd"]},
+      {"id": "v1", "kind": "voltage_source", "nodes": ["anode", "gnd"], "params": {"voltage_v": -1}},
+      {"id": "d1", "kind": "varactor", "nodes": ["anode", "gnd"], "params": {"capacitance_f": 1e-10, "junction_voltage_v": 0.7, "grading_coefficient": 0.5, "initial_voltage_v": 0}}
+    ]
+  },
+  "settings": {"dt_s": 5e-6, "steps": 1},
+  "checks": [
+    {"type": "node", "id": "anode", "expected": -1, "atol": 1e-9},
+    {"type": "current", "id": "d1", "expected": -3.12697e-5, "atol": 1e-7}
+  ]
+}

@@ -246,7 +246,7 @@ async function main() {
     JSON.stringify(scopeWorkspace)));
 
   const paletteLabels = await evaluate("[...document.querySelectorAll('#palette button')].map(b => b.textContent.trim())");
-  const expectedPalette = ["NPN", "PNP", "NMOS", "PMOS", "Vactrol", "SCR", "DIAC", "TRIAC", "Tunnel diode", "Resistor", "Sweep source", "Diode", "LED", "Zener", "Switch", "Potentiometer", "Momentary push-button", "DPDT switch (provisional)", "Ground"];
+  const expectedPalette = ["NPN", "PNP", "NMOS", "PMOS", "Vactrol", "SCR", "DIAC", "TRIAC", "Varactor", "Tunnel diode", "Resistor", "Sweep source", "Diode", "LED", "Zener", "Switch", "Potentiometer", "Momentary push-button", "DPDT switch (provisional)", "Ground"];
   const palette = paletteLabels.length;
   results.push(report("palette renders NPN/PNP/NMOS/PMOS/Vactrol/SCR and existing components",
     expectedPalette.every((label) => paletteLabels.includes(label)), paletteLabels.join("|")));
@@ -3058,6 +3058,23 @@ async function main() {
       triacEditor.terminals.some((name) => name.startsWith("mt2")) && triacEditor.terminals.some((name) => name.startsWith("gate")) &&
       triacEditor.fields.includes("gate_trigger_current_a") && triacEditor.fields.includes("holding_current_a"),
     JSON.stringify(triacEditor)
+  ));
+
+  await placeOnCanvas("Varactor", 120, 120);
+  const varactorEditor = await evaluate(`(() => {
+    const e = window.__electrow.editor;
+    const device = e.document.elements.find((element) => element.kind === "varactor");
+    const terminals = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((item) => item.textContent);
+    const fields = [...document.querySelectorAll("#properties-panel .prop-input")].map((field) => field.dataset.key);
+    return { exists: Boolean(device), terminals, fields };
+  })()`);
+  results.push(report(
+    "Varactor palette placement exposes two terminals and editable capacitance-law properties",
+    varactorEditor.exists && varactorEditor.terminals.some((name) => name.startsWith("anode")) &&
+      varactorEditor.terminals.some((name) => name.startsWith("cathode")) &&
+      varactorEditor.fields.includes("capacitance_f") && varactorEditor.fields.includes("junction_voltage_v") &&
+      varactorEditor.fields.includes("grading_coefficient"),
+    JSON.stringify(varactorEditor)
   ));
 
   const localFileRoundTrip = await evaluate(`(async () => {

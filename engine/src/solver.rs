@@ -384,6 +384,10 @@ enum ElementMeta {
         ieq: f64,
         series_resistance: f64,
     },
+    Varactor {
+        g: f64,
+        ieq: f64,
+    },
     VoltageSource {
         index: usize,
     },
@@ -1039,7 +1043,7 @@ impl Circuit {
         self.state.elements.clear();
         for element in &self.elements {
             match element.kind.as_str() {
-                "capacitor" => {
+                "capacitor" | "varactor" => {
                     let initial = element
                         .params
                         .get("initial_voltage_v")
@@ -2212,6 +2216,28 @@ impl Circuit {
         (current, conductance)
     }
 
+    fn varactor_capacitance(voltage: f64, zero_bias_capacitance: f64, junction_voltage: f64, grading: f64) -> f64 {
+        if voltage >= 0.0 {
+            zero_bias_capacitance
+        } else {
+            let normalized_reverse_bias = 1.0 + (-voltage).clamp(0.0, 1e6) / junction_voltage;
+            zero_bias_capacitance * normalized_reverse_bias.powf(-grading)
+        }
+    }
+
+    fn varactor_charge(voltage: f64, zero_bias_capacitance: f64, junction_voltage: f64, grading: f64) -> f64 {
+        if voltage >= 0.0 {
+            return zero_bias_capacitance * voltage;
+        }
+        let u = 1.0 + (-voltage).clamp(0.0, 1e6) / junction_voltage;
+        if (1.0 - grading).abs() < 1e-8 {
+            -zero_bias_capacitance * junction_voltage * u.ln()
+        } else {
+            zero_bias_capacitance * junction_voltage / (1.0 - grading)
+                * (1.0 - u.powf(1.0 - grading))
+        }
+    }
+
     fn vactrol_led_current(voltage: f64) -> (f64, f64) {
         const IS: f64 = 3.203535273232067e-9;
         const EMISSION: f64 = 4.077;
@@ -2505,6 +2531,30 @@ impl Circuit {
                             series_resistance,
                         },
                     );
+                }
+                "varactor" => {
+                    let c0 = element.params.get("capacitance_f").copied().unwrap_or(1e-10);
+                    let junction_voltage = element.params.get("junction_voltage_v").copied().unwrap_or(0.7);
+                    let grading = element.params.get("grading_coefficient").copied().unwrap_or(0.5);
+                    if !(1e-18..=1.0).contains(&c0) || !(1e-6..=1e6).contains(&junction_voltage)
+                        || !(1e-3..=1.0).contains(&grading) {
+                        return Err(Diagnostic::InvalidValue { element_id: element.id.clone(), parameter: "capacitance_f/junction_voltage_v/grading_coefficient".to_string() });
+                    }
+                    if dc {
+                        meta.insert(element.id.clone(), ElementMeta::None);
+                        continue;
+                    }
+                    let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
+                    let guess_voltage = previous.v.clamp(-1e6, 1e6);
+                    let old_voltage = previous.v2.clamp(-1e6, 1e6);
+                    let capacitance = Self::varactor_capacitance(guess_voltage, c0, junction_voltage, grading);
+                    let charge = Self::varactor_charge(guess_voltage, c0, junction_voltage, grading);
+                    let old_charge = Self::varactor_charge(old_voltage, c0, junction_voltage, grading);
+                    let g = 2.0 * capacitance / dt;
+                    let ieq = 2.0 / dt * (charge - capacitance * guess_voltage - old_charge) - previous.i;
+                    matrix.stamp_conductance(a, b, g);
+                    matrix.stamp_current(a, b, ieq);
+                    meta.insert(element.id.clone(), ElementMeta::Varactor { g, ieq });
                 }
                 "inductor" => {
                     let nominal_inductance = element.params.get("inductance_h").copied().unwrap_or(0.0);
@@ -3128,6 +3178,11 @@ impl Circuit {
                     entry.v = voltage;
                     entry.v2 = voltage - series_resistance * entry.i;
                 }
+                Some(ElementMeta::Varactor { g, ieq }) => {
+                    entry.i = g * voltage + ieq;
+                    entry.v = voltage;
+                    entry.v2 = voltage;
+                }
                 Some(ElementMeta::Vactrol {
                     g_led,
                     ieq_led,
@@ -3559,6 +3614,15 @@ impl Circuit {
                     new_voltage
                 };
             }
+            "varactor" => {
+                let a = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
+                let b = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
+                let new_voltage = voltages.get(a).copied().unwrap_or(0.0)
+                    - voltages.get(b).copied().unwrap_or(0.0);
+                let previous = working.elements.entry(id).or_default();
+                change = (new_voltage - previous.v).abs();
+                previous.v = new_voltage;
+            }
             "scr" => {
                 let anode = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
                 let cathode = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
@@ -3915,6 +3979,7 @@ impl Circuit {
                         | "tunnel_diode"
                         | "diac"
                         | "triac"
+                        | "varactor"
                         | "scr"
                         | "bjt"
                         | "darlington"
@@ -3996,6 +4061,7 @@ impl Circuit {
                         | "tunnel_diode"
                         | "diac"
                         | "triac"
+                        | "varactor"
                         | "scr"
                         | "bjt"
                         | "darlington"
@@ -4739,6 +4805,22 @@ mod tests {
             outcome.diagnostics
         );
         assert!(circuit.measurement("z1", "current").unwrap() > 0.001);
+    }
+
+    #[test]
+    fn varactor_capacitance_falls_under_reverse_bias_and_matches_charge_derivative() {
+        let c0 = 100e-12;
+        let vj = 0.7;
+        let grading = 0.5;
+        let zero = Circuit::varactor_capacitance(0.0, c0, vj, grading);
+        let one = Circuit::varactor_capacitance(-1.0, c0, vj, grading);
+        let five = Circuit::varactor_capacitance(-5.0, c0, vj, grading);
+        assert!((zero - c0).abs() < 1e-21);
+        assert!(zero > one && one > five, "{zero} > {one} > {five}");
+        let delta = 1e-5;
+        let numerical = (Circuit::varactor_charge(-1.0 + delta, c0, vj, grading)
+            - Circuit::varactor_charge(-1.0 - delta, c0, vj, grading)) / (2.0 * delta);
+        assert!((numerical - one).abs() / one < 1e-8, "{numerical} vs {one}");
     }
 
     #[test]
