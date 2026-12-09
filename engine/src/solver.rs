@@ -218,6 +218,7 @@ pub struct ElementState {
     pub diac_polarity: f64,
     pub triac_latched: bool,
     pub triac_polarity: f64,
+    pub unijunction_latched: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1067,6 +1068,7 @@ impl Circuit {
                                 diac_polarity: 0.0,
                                 triac_latched: false,
                                 triac_polarity: 0.0,
+                                unijunction_latched: false,
                             },
                         );
                     }
@@ -1095,6 +1097,7 @@ impl Circuit {
                                 diac_polarity: 0.0,
                                 triac_latched: false,
                                 triac_polarity: 0.0,
+                                unijunction_latched: false,
                             },
                         );
                     }
@@ -1134,6 +1137,7 @@ impl Circuit {
                                 diac_polarity: 0.0,
                                 triac_latched: false,
                                 triac_polarity: 0.0,
+                                unijunction_latched: false,
                             },
                         );
                     }
@@ -2887,6 +2891,23 @@ impl Circuit {
                     }
                     meta.insert(element.id.clone(), ElementMeta::None);
                 }
+                "unijunction" => {
+                    let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
+                    let on_resistance = element.params.get("on_resistance_ohm").copied().unwrap_or(100.0);
+                    let off_conductance = element.params.get("off_conductance_s").copied().unwrap_or(1e-9);
+                    let valley_voltage = element.params.get("valley_voltage_v").copied().unwrap_or(1.5);
+                    let emitter_voltage = (previous.v - previous.v2).clamp(-1e6, 1e6);
+                    if previous.unijunction_latched && emitter_voltage > valley_voltage {
+                        let conductance = 1.0 / on_resistance;
+                        matrix.stamp_conductance(a, b, conductance);
+                        matrix.stamp_current(a, b, -conductance * valley_voltage);
+                    } else {
+                        matrix.stamp_conductance(a, b, off_conductance);
+                    }
+                    let interbase_resistance = element.params.get("interbase_resistance_ohm").copied().unwrap_or(10000.0);
+                    matrix.stamp_conductance(b, idxs[2], 1.0 / interbase_resistance);
+                    meta.insert(element.id.clone(), ElementMeta::None);
+                }
                 "scr" => {
                     let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
                     let on_voltage = element.params.get("on_voltage_v").copied().unwrap_or(1.0);
@@ -3340,6 +3361,20 @@ impl Circuit {
                         entry.v = mt1;
                         entry.v2 = mt2;
                         entry.v3 = gate;
+                    }
+                    "unijunction" => {
+                        let b2_idx = self.node_index.get(&element.nodes[2]).copied().unwrap_or(0);
+                        let b2 = voltages.get(b2_idx).copied().unwrap_or(0.0);
+                        let emitter_voltage = (entry.v - entry.v2).clamp(-1e6, 1e6);
+                        let valley_voltage = element.params.get("valley_voltage_v").copied().unwrap_or(1.5);
+                        let on_resistance = element.params.get("on_resistance_ohm").copied().unwrap_or(100.0);
+                        let off_conductance = element.params.get("off_conductance_s").copied().unwrap_or(1e-9);
+                        entry.i = if entry.unijunction_latched && emitter_voltage > valley_voltage {
+                            (emitter_voltage - valley_voltage) / on_resistance
+                        } else { off_conductance * emitter_voltage };
+                        entry.v = voltages.get(a).copied().unwrap_or(0.0);
+                        entry.v2 = voltages.get(b).copied().unwrap_or(0.0);
+                        entry.v3 = b2;
                     }
                     "bjt" | "darlington" => {
                         let pnp = element.params.get("pnp").copied().unwrap_or(0.0);
@@ -3806,6 +3841,47 @@ impl Circuit {
                     }
                 }
             }
+            "unijunction" => {
+                let emitter_idx = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
+                let b1_idx = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
+                let b2_idx = self.node_index.get(&element.nodes[2]).copied().unwrap_or(0);
+                let emitter = voltages.get(emitter_idx).copied().unwrap_or(0.0).clamp(-1e6, 1e6);
+                let b1 = voltages.get(b1_idx).copied().unwrap_or(0.0).clamp(-1e6, 1e6);
+                let b2 = voltages.get(b2_idx).copied().unwrap_or(0.0).clamp(-1e6, 1e6);
+                let previous = working.elements.entry(id.clone()).or_default();
+                let old_emitter = previous.v - previous.v2;
+                let emitter_voltage = emitter - b1;
+                let base_voltage = b2 - b1;
+                change = (emitter - previous.v).abs().max((b1 - previous.v2).abs()).max((b2 - previous.v3).abs());
+                previous.v = emitter;
+                previous.v2 = b1;
+                previous.v3 = b2;
+                if !dc {
+                    let valley_voltage = element.params.get("valley_voltage_v").copied().unwrap_or(1.5);
+                    let on_resistance = element.params.get("on_resistance_ohm").copied().unwrap_or(100.0);
+                    let valley_current = element.params.get("valley_current_a").copied().unwrap_or(1e-3);
+                    let intrinsic_ratio = element.params.get("intrinsic_standoff_ratio").copied().unwrap_or(0.6);
+                    let peak_offset = element.params.get("peak_voltage_offset_v").copied().unwrap_or(0.6);
+                    let branch_current = if previous.unijunction_latched && emitter_voltage > valley_voltage {
+                        (emitter_voltage - valley_voltage) / on_resistance
+                    } else { 0.0 };
+                    let transition = if previous.unijunction_latched {
+                        !scr_transitions.contains_key(&id) && branch_current < valley_current
+                    } else {
+                        !scr_transitions.contains_key(&id)
+                            && base_voltage > 0.0
+                            && emitter_voltage >= intrinsic_ratio * base_voltage + peak_offset
+                            && (emitter_voltage - valley_voltage) / on_resistance >= valley_current
+                    };
+                    if transition {
+                        previous.unijunction_latched = !previous.unijunction_latched;
+                        scr_transitions.insert(id.clone(), ScrStepState::Settled);
+                        change = change.max(self.settings.convergence_tolerance_v * 2.0);
+                    } else if previous.unijunction_latched && old_emitter > valley_voltage {
+                        scr_transitions.entry(id).or_insert(ScrStepState::Settled);
+                    }
+                }
+            }
             "vactrol" => {
                 let anode = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
                 let cathode = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
@@ -3980,6 +4056,7 @@ impl Circuit {
                         | "diac"
                         | "triac"
                         | "varactor"
+                        | "unijunction"
                         | "scr"
                         | "bjt"
                         | "darlington"
@@ -4062,6 +4139,7 @@ impl Circuit {
                         | "diac"
                         | "triac"
                         | "varactor"
+                        | "unijunction"
                         | "scr"
                         | "bjt"
                         | "darlington"
@@ -6534,6 +6612,44 @@ mod tests {
             "linear-region ID={n_current}"
         );
         assert!((n_current - p_current).abs() < 1e-9);
+    }
+
+    fn unijunction_test_circuit(emitter_supply: f64) -> Circuit {
+        let mut circuit = Circuit::new();
+        circuit.apply_operations(vec![
+            op_add("ground", "ground", &["gnd"]),
+            op_add("base_supply", "voltage_source", &["b2", "gnd"]),
+            op_add("emitter_supply", "voltage_source", &["es", "gnd"]),
+            op_add("feed", "resistor", &["es", "emitter"]),
+            op_add("ujt", "unijunction", &["emitter", "gnd", "b2"]),
+        ]).unwrap();
+        param(&mut circuit, "base_supply", VOLT, 10.0);
+        param(&mut circuit, "emitter_supply", VOLT, emitter_supply);
+        param(&mut circuit, "feed", OHM, 1000.0);
+        param(&mut circuit, "ujt", "intrinsic_standoff_ratio", 0.6);
+        param(&mut circuit, "ujt", "peak_voltage_offset_v", 0.6);
+        param(&mut circuit, "ujt", "valley_voltage_v", 1.5);
+        param(&mut circuit, "ujt", "valley_current_a", 1e-3);
+        param(&mut circuit, "ujt", "on_resistance_ohm", 100.0);
+        circuit
+    }
+
+    #[test]
+    fn unijunction_blocks_triggers_into_valley_region_and_drops_below_valley_current() {
+        let mut blocked = unijunction_test_circuit(5.0);
+        assert!(!blocked.step(5e-6, 1).failed);
+        assert!(!blocked.state.elements.get("ujt").is_some_and(|s| s.unijunction_latched));
+        assert!(voltage(&blocked, "emitter") > 4.9);
+
+        let mut fired = unijunction_test_circuit(8.0);
+        let outcome = fired.step(5e-6, 100);
+        assert!(!outcome.failed, "{:?}", outcome.diagnostics);
+        assert!(fired.state.elements.get("ujt").unwrap().unijunction_latched);
+        assert!(fired.measurement("ujt", "current").unwrap() > 5e-3);
+        assert!((1.5..3.0).contains(&voltage(&fired, "emitter")));
+        param(&mut fired, "emitter_supply", VOLT, 1.6);
+        assert!(!fired.step(5e-6, 1).failed);
+        assert!(!fired.state.elements.get("ujt").unwrap().unijunction_latched);
     }
 
     fn triac_test_circuit(supply_voltage: f64, gate_voltage: f64) -> Circuit {

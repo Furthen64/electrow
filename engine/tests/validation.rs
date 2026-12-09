@@ -291,6 +291,13 @@ fn varactor_reverse_bias_fixtures() {
 }
 
 #[test]
+fn unijunction_operating_region_fixtures() {
+    for name in ["19-unijunction-blocking.json", "19-unijunction-valley.json"] {
+        run_fixture(name);
+    }
+}
+
+#[test]
 fn falstad_import_fixtures() {
     for name in ["08-falstad-divider.json", "09-unsupported-import.json"] {
         let fixture = fixture(name);

@@ -24,6 +24,7 @@ const COLORS = {
   varactor: "#ffb07a",
   diac: "#ffb07a",
   triac: "#ffb07a",
+  unijunction: "#8fd0b7",
   switch: "#d6dee9",
   relay_coil: "#b9a7ff",
   relay_contact: "#b9a7ff",
@@ -546,6 +547,25 @@ const symbols = {
     line(ctx, cx + 10 * Math.cos(a), cy + 10 * Math.sin(a), x2, y2, 2, c);
     line(ctx, gate.x, gate.y, cx + 6 * Math.cos(a + Math.PI / 2), cy + 6 * Math.sin(a + Math.PI / 2), 2, c);
     label(ctx, "TRIAC", cx, cy - 22, c);
+  },
+  unijunction(ctx, element) {
+    const [ex, ey, b1x, b1y] = endpoints(element);
+    const b2 = terminalPoints(element)[2];
+    const c = COLORS.unijunction;
+    const bx = b1x + 12;
+    const by = (b1y + b2.y) / 2;
+    line(ctx, bx, b1y - 8, bx, b2.y + 8, 2.5, c);
+    line(ctx, b1x, b1y, bx, b1y, 2, c);
+    line(ctx, b2.x, b2.y, bx, b2.y, 2, c);
+    line(ctx, ex, ey, bx - 8, by, 2, c);
+    ctx.beginPath();
+    ctx.moveTo(bx - 8, by);
+    ctx.lineTo(bx - 14, by - 4);
+    ctx.lineTo(bx - 14, by + 4);
+    ctx.closePath();
+    ctx.fillStyle = c;
+    ctx.fill();
+    label(ctx, "UJT", bx, b1y - 20, c);
   },
   switch(ctx, element) {
     const [x1, y1, x2, y2] = endpoints(element);

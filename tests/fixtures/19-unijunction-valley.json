@@ -1,0 +1,23 @@
+{
+  "id": "unijunction-valley",
+  "version": 1,
+  "source": "analytic",
+  "description": "An 8 V emitter drive triggers a UJT with VBB=10 V, producing a lower emitter voltage in its valley conduction region.",
+  "circuit": {
+    "format": "electrow-circuit",
+    "version": 1,
+    "circuit_id": "fixture-ujt-valley",
+    "elements": [
+      {"id": "gnd", "kind": "ground", "nodes": ["gnd"]},
+      {"id": "bb", "kind": "voltage_source", "nodes": ["b2", "gnd"], "params": {"voltage_v": 10}},
+      {"id": "drive", "kind": "voltage_source", "nodes": ["supply", "gnd"], "params": {"voltage_v": 8}},
+      {"id": "feed", "kind": "resistor", "nodes": ["supply", "e"], "params": {"resistance_ohm": 1000}},
+      {"id": "u1", "kind": "unijunction", "nodes": ["e", "gnd", "b2"]}
+    ]
+  },
+  "settings": {"dt_s": 5e-6, "steps": 1},
+  "checks": [
+    {"type": "node", "id": "e", "expected": 2.090909090909091, "atol": 0.02},
+    {"type": "current", "id": "u1", "expected": 0.005909090909090909, "atol": 0.0002}
+  ]
+}

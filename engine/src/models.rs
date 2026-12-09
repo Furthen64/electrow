@@ -437,6 +437,23 @@ static VARACTOR_PARAMS: &[ParamSpec] = &[
         description: "Initial voltage across the junction (V)", label: "Initial voltage", unit: "V" },
 ];
 
+static UNIJUNCTION_PARAMS: &[ParamSpec] = &[
+    ParamSpec { key: "intrinsic_standoff_ratio", default: 0.6, positive: true, binary: false,
+        description: "Fraction of base-to-base voltage that sets the emitter peak trigger level", label: "Standoff ratio", unit: "1" },
+    ParamSpec { key: "interbase_resistance_ohm", default: 10000.0, positive: true, binary: false,
+        description: "Resistance between base 2 and base 1 (ohms)", label: "Interbase resistance", unit: "ohm" },
+    ParamSpec { key: "peak_voltage_offset_v", default: 0.6, positive: true, binary: false,
+        description: "Emitter junction offset added to the peak trigger voltage (V)", label: "Peak voltage offset", unit: "V" },
+    ParamSpec { key: "valley_voltage_v", default: 1.5, positive: true, binary: false,
+        description: "Emitter-to-base 1 voltage at the conducting valley (V)", label: "Valley voltage", unit: "V" },
+    ParamSpec { key: "valley_current_a", default: 1e-3, positive: true, binary: false,
+        description: "Current below which the conducting state resets (A)", label: "Valley current", unit: "A" },
+    ParamSpec { key: "on_resistance_ohm", default: 100.0, positive: true, binary: false,
+        description: "Finite emitter branch resistance after triggering (ohms)", label: "On resistance", unit: "ohm" },
+    ParamSpec { key: "off_conductance_s", default: 1e-9, positive: true, binary: false,
+        description: "Finite off-state leakage conductance (siemens)", label: "Off conductance", unit: "S" },
+];
+
 static MOSFET_PARAMS: &[ParamSpec] = &[
     ParamSpec {
         key: "pnp",
@@ -1971,6 +1988,14 @@ pub static MODELS: &[ModelSpec] = &[
         params: DIAC_PARAMS,
     },
     ModelSpec {
+        kind: "unijunction",
+        label: "Unijunction transistor",
+        terminals: &["emitter", "b1", "b2"],
+        nonlinear: true,
+        description: "Emitter peak-triggered latching device with an interbase resistor and valley-current dropout",
+        params: UNIJUNCTION_PARAMS,
+    },
+    ModelSpec {
         kind: "varactor",
         label: "Varactor",
         terminals: &["anode", "cathode"],
@@ -2163,6 +2188,7 @@ mod tests {
             "diac",
             "triac",
             "varactor",
+            "unijunction",
             "switch",
             "bjt",
             "jfet",
@@ -2459,6 +2485,11 @@ pub fn check_model_param_value(kind: &str, spec: &ParamSpec, value: f64) -> Opti
         ("varactor", "junction_voltage_v") if !(1e-6..=1e6).contains(&value) => Some("must be in [1e-6, 1e6] V"),
         ("varactor", "grading_coefficient") if !(1e-3..=1.0).contains(&value) => Some("must be in [1e-3, 1]"),
         ("varactor", "initial_voltage_v") if value.abs() > 1e6 => Some("magnitude must be at most 1e6 V"),
+        ("unijunction", "intrinsic_standoff_ratio") if !(1e-3..1.0).contains(&value) => Some("must be in [1e-3, 1)"),
+        ("unijunction", "interbase_resistance_ohm" | "on_resistance_ohm") if !(1e-6..=1e9).contains(&value) => Some("must be in [1e-6, 1e9] ohms"),
+        ("unijunction", "peak_voltage_offset_v" | "valley_voltage_v") if value > 1e3 => Some("must be at most 1e3 V"),
+        ("unijunction", "valley_current_a") if value > 1e6 => Some("must be at most 1e6 A"),
+        ("unijunction", "off_conductance_s") if value > 1e3 => Some("must be at most 1e3 S"),
         _ => None,
     }
 }

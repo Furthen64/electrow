@@ -246,7 +246,7 @@ async function main() {
     JSON.stringify(scopeWorkspace)));
 
   const paletteLabels = await evaluate("[...document.querySelectorAll('#palette button')].map(b => b.textContent.trim())");
-  const expectedPalette = ["NPN", "PNP", "NMOS", "PMOS", "Vactrol", "SCR", "DIAC", "TRIAC", "Varactor", "Tunnel diode", "Resistor", "Sweep source", "Diode", "LED", "Zener", "Switch", "Potentiometer", "Momentary push-button", "DPDT switch (provisional)", "Ground"];
+  const expectedPalette = ["NPN", "PNP", "NMOS", "PMOS", "Vactrol", "SCR", "DIAC", "TRIAC", "Varactor", "Unijunction transistor", "Tunnel diode", "Resistor", "Sweep source", "Diode", "LED", "Zener", "Switch", "Potentiometer", "Momentary push-button", "DPDT switch (provisional)", "Ground"];
   const palette = paletteLabels.length;
   results.push(report("palette renders NPN/PNP/NMOS/PMOS/Vactrol/SCR and existing components",
     expectedPalette.every((label) => paletteLabels.includes(label)), paletteLabels.join("|")));
@@ -3075,6 +3075,23 @@ async function main() {
       varactorEditor.fields.includes("capacitance_f") && varactorEditor.fields.includes("junction_voltage_v") &&
       varactorEditor.fields.includes("grading_coefficient"),
     JSON.stringify(varactorEditor)
+  ));
+
+  await placeOnCanvas("Unijunction transistor", -120, 120);
+  const unijunctionEditor = await evaluate(`(() => {
+    const e = window.__electrow.editor;
+    const device = e.document.elements.find((element) => element.kind === "unijunction");
+    const terminals = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((item) => item.textContent);
+    const fields = [...document.querySelectorAll("#properties-panel .prop-input")].map((field) => field.dataset.key);
+    return { exists: Boolean(device), terminals, fields };
+  })()`);
+  results.push(report(
+    "Unijunction palette placement exposes emitter/base pins and editable peak/valley settings",
+    unijunctionEditor.exists && unijunctionEditor.terminals.some((name) => name.startsWith("emitter")) &&
+      unijunctionEditor.terminals.some((name) => name.startsWith("b1")) &&
+      unijunctionEditor.terminals.some((name) => name.startsWith("b2")) &&
+      unijunctionEditor.fields.includes("intrinsic_standoff_ratio") && unijunctionEditor.fields.includes("valley_current_a"),
+    JSON.stringify(unijunctionEditor)
   ));
 
   const localFileRoundTrip = await evaluate(`(async () => {

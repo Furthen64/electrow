@@ -1,0 +1,23 @@
+{
+  "id": "unijunction-blocking",
+  "version": 1,
+  "source": "analytic",
+  "description": "A 5 V emitter drive remains below the UJT peak voltage set by eta * VBB + the emitter junction offset.",
+  "circuit": {
+    "format": "electrow-circuit",
+    "version": 1,
+    "circuit_id": "fixture-ujt-blocking",
+    "elements": [
+      {"id": "gnd", "kind": "ground", "nodes": ["gnd"]},
+      {"id": "bb", "kind": "voltage_source", "nodes": ["b2", "gnd"], "params": {"voltage_v": 10}},
+      {"id": "drive", "kind": "voltage_source", "nodes": ["supply", "gnd"], "params": {"voltage_v": 5}},
+      {"id": "feed", "kind": "resistor", "nodes": ["supply", "e"] , "params": {"resistance_ohm": 1000}},
+      {"id": "u1", "kind": "unijunction", "nodes": ["e", "gnd", "b2"]}
+    ]
+  },
+  "settings": {"dt_s": 5e-6, "steps": 1},
+  "checks": [
+    {"type": "node", "id": "e", "expected": 5, "atol": 1e-5},
+    {"type": "current", "id": "u1", "expected": 5e-9, "atol": 1e-9}
+  ]
+}

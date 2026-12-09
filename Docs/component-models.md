@@ -24,6 +24,7 @@ Conventions: positive current flows from terminal 0 to terminal 1 (or across the
 | `diac` | a1, a2 | Bidirectional breakover switch with hysteresis and holding-current dropout |
 | `triac` | mt1, mt2, gate | Bidirectional gate-triggered latching switch with holding-current dropout |
 | `varactor` | anode, cathode | Voltage-dependent junction capacitor; capacitance falls with reverse bias |
+| `unijunction` | emitter, b1, b2 | Peak-triggered emitter switch with an interbase resistor and valley-current dropout |
 | `switch` | a, b | Ideal switch: closed = small resistance, open = no connection |
 | `bjt` | base, collector, emitter | Simplified two-junction Ebers–Moll BJT |
 | `jfet` | gate, source, drain | Depletion JFET, polarity selected by `p_channel` |
@@ -135,6 +136,10 @@ This reduced model treats the four gate quadrants symmetrically and omits quadra
 For reverse voltage `V = Vanode - Vcathode <= 0`, the depletion capacitance is `C(V) = C0 * (1 - V/Vj)^(-m)`, where `C0` is `capacitance_f`, `Vj` is `junction_voltage_v`, and `m` is `grading_coefficient`. Its integrated charge is used in the trapezoidal companion model, so capacitance and charge remain consistent as the reverse bias changes. At non-reverse bias, capacitance is held at `C0`; this model omits forward Shockley conduction and is intended for reverse-biased tuning circuits. DC analysis treats it as an open circuit.
 
 `19-varactor-reverse-1v.json` and `19-varactor-reverse-5v.json` verify that stored charge grows more slowly per volt at higher reverse bias; a derivative check validates the analytic capacitance against the charge curve.
+
+### `unijunction` (simplified peak-triggered device)
+
+Terminal order is emitter, base 1 and base 2. A fixed interbase resistor connects B2 to B1. The emitter branch remains at its finite off conductance until `Ve - Vb1 >= intrinsic_standoff_ratio * (Vb2 - Vb1) + peak_voltage_offset_v` and the prospective branch current can exceed `valley_current_a`. It then latches into a finite valley branch, `Ie = (Ve - Vb1 - valley_voltage_v) / on_resistance_ohm`, and unlatches below the valley current. State changes are accepted-step-only and reset/load clears the latch. This simplified unijunction model omits device spread, dynamic negative-resistance curves, temperature, capacitance and frequency behavior. `19-unijunction-blocking.json` and `19-unijunction-valley.json` establish the blocking and valley regions.
 
 ### `bjt` (simplified two-junction Ebers–Moll)
 `pnp` sets polarity `pn = +1` for NPN and `-1` for PNP. The two forward-oriented junction voltages are `vbe = pn * (Vb - Ve)` and `vbc = pn * (Vb - Vc)`. Both use `I(v) = is_a * (exp(clamp(v / Vt, -100, 50)) - 1)`, with `Vt = emission * 0.025865`; their differential conductances are the corresponding limited exponential derivative. `Ibe` and `Ibc` denote those transformed-polarity junction currents. The shared `is_a` is a backward-compatible approximation for both junction saturation currents.
