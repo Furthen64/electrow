@@ -224,11 +224,8 @@ async function main() {
     JSON.stringify(gridWorkspace)));
   const scopeWorkspace = await evaluate(`(() => {
     const panel = document.getElementById("scope-panel");
-    const panelRect = panel.getBoundingClientRect();
-    const canvasRect = document.getElementById("scope").getBoundingClientRect();
     return {
-      panelVisible: panelRect.top >= 0 && panelRect.bottom <= window.innerHeight,
-      chartHeight: Math.round(canvasRect.height),
+      hiddenWithoutChannels: panel.hidden,
       controlsCollapsed: !document.getElementById("scope-controls").open,
       headingRemoved: !panel.querySelector("h2"),
       helperTextRemoved: !panel.querySelector(":scope > .hint"),
@@ -238,8 +235,8 @@ async function main() {
       accessibleName: document.getElementById("scope").getAttribute("aria-label")
     };
   })()`);
-  results.push(report("scope panel prioritizes the waveform over collapsed controls",
-    scopeWorkspace.panelVisible && scopeWorkspace.chartHeight >= 210 &&
+  results.push(report("scope stays hidden until a channel is added",
+    scopeWorkspace.hiddenWithoutChannels &&
       scopeWorkspace.controlsCollapsed && scopeWorkspace.headingRemoved && scopeWorkspace.helperTextRemoved &&
       scopeWorkspace.advancedControlsClosed && scopeWorkspace.hasTriggerControls &&
       scopeWorkspace.hasStatistics && scopeWorkspace.accessibleName === "Oscilloscope waveform",
@@ -776,6 +773,13 @@ async function main() {
         end === latest && Math.abs(end - start - rlScope.window) < 1e-12),
     JSON.stringify(rlScope)
   ));
+  const scopeRevealed = await evaluate(`(() => {
+    const panel = document.getElementById("scope-panel");
+    const canvasRect = document.getElementById("scope").getBoundingClientRect();
+    return { hidden: panel.hidden, chartHeight: Math.round(canvasRect.height) };
+  })()`);
+  results.push(report("scope appears once a channel is added",
+    !scopeRevealed.hidden && scopeRevealed.chartHeight >= 210, JSON.stringify(scopeRevealed)));
   const inductionDemo = await loadCircuitDemo("demo-induction");
   const inductionSource = inductionDemo.elements.find((element) => element.kind === "voltage_source");
   const inductionInductor = inductionDemo.elements.find((element) => element.kind === "inductor");
@@ -1965,7 +1969,7 @@ async function main() {
     return { id, ok: Boolean(result && result.ok !== false), count: elements.length };
   })()`);
   results.push(report(
-    "sine source places and syncs through the engine",
+    "AC voltage source places and syncs through the engine",
     Boolean(acSource.id) && acSource.count === 1 && acSource.ok,
     JSON.stringify(acSource)
   ));

@@ -27,6 +27,7 @@ export class SchematicView {
     this.probeNodes = new Set();
     this.diagnosticNodeIds = new Set();
     this.display = this.loadDisplaySettings();
+    this.printView = false;
     this.dpr = 1;
     this.lastClickTime = 0;
 
@@ -52,9 +53,12 @@ export class SchematicView {
   }
 
   loadDisplaySettings() {
-    const defaults = { values: true, current: true, electronFlow: false, voltageColor: false, powerColor: false, grid: true, gridSpacing: "auto", crosshair: false, print: false };
-    try { return { ...defaults, ...JSON.parse(localStorage.getItem("electrow.display") || "{}") }; }
-    catch { return defaults; }
+    const defaults = { values: true, current: true, electronFlow: false, voltageColor: false, powerColor: false, grid: true, gridSpacing: "auto", crosshair: false };
+    try {
+      const stored = JSON.parse(localStorage.getItem("electrow.display") || "{}");
+      delete stored.print; // Print view is URL-driven, not a saved display preference.
+      return { ...defaults, ...stored };
+    } catch { return defaults; }
   }
 
   bindDisplaySettings() {
@@ -82,18 +86,21 @@ export class SchematicView {
     }
     const printButton = document.getElementById("display-print");
     if (printButton) {
-      printButton.setAttribute("aria-pressed", String(this.display.print));
-      printButton.classList.toggle("active", this.display.print);
-      printButton.addEventListener("click", () => {
-        this.display.print = !this.display.print;
-        printButton.classList.toggle("active", this.display.print);
-        printButton.setAttribute("aria-pressed", String(this.display.print));
-        document.body.classList.toggle("print-presentation", this.display.print);
-        this.saveDisplaySettings();
-      });
+      printButton.addEventListener("click", () => this.callbacks.onOpenPrintView?.());
     }
-    document.body.classList.toggle("print-presentation", this.display.print);
+    document.getElementById("exit-print-view")?.addEventListener("click", () => this.callbacks.onClosePrintView?.());
     this.canvas.classList.toggle("crosshair-cursor", this.display.crosshair);
+  }
+
+  setPrintView(enabled) {
+    this.printView = Boolean(enabled);
+    const printButton = document.getElementById("display-print");
+    if (printButton) {
+      printButton.setAttribute("aria-pressed", String(this.printView));
+      printButton.classList.toggle("active", this.printView);
+    }
+    document.body.classList.toggle("print-presentation", this.printView);
+    this.draw();
   }
 
   saveDisplaySettings() {
@@ -494,7 +501,7 @@ export class SchematicView {
   // Render the schematic into any 2D context. Image export uses this with an
   // offscreen canvas so the live view, selection and gesture state stay intact.
   renderTo(ctx, width, height) {
-    this.t = this.display.print
+    this.t = this.printView
       ? { ...canvasTheme(), bg: "#ffffff", grid: "#e2e8f0", node: "#111827", muted: "#475569", label: "#111827", wire: "#334155", lead: "#334155" }
       : canvasTheme();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);

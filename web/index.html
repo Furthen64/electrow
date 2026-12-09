@@ -235,7 +235,7 @@
             <label class="display-toggle"><input id="display-grid" type="checkbox" checked> Grid</label>
             <label class="display-toggle">Display spacing <select id="display-grid-spacing" aria-label="Grid display spacing"><option value="auto">Auto</option><option value="10">10</option><option value="20">20</option><option value="40">40</option><option value="80">80</option></select></label>
             <label class="display-toggle"><input id="display-crosshair" type="checkbox"> Crosshair</label>
-            <button id="display-print" type="button" title="Toggle clean print presentation">Print view</button>
+            <button id="display-print" type="button" title="Open the print view for this circuit">Print view</button>
           </div>
         </details>
         <div id="palette" class="palette"></div>
@@ -601,6 +601,7 @@
       </div>
       </section>
     </main>
+  <button id="exit-print-view" type="button" title="Return to the normal editor (Esc)">Exit print view</button>
   <img id="print-sheet" alt="Schematic print sheet">
   <div id="context-menu" class="context-menu" hidden></div>
     <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true" hidden></div>

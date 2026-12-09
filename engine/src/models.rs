@@ -1740,10 +1740,10 @@ pub static MODELS: &[ModelSpec] = &[
     },
     ModelSpec {
         kind: "sine_source",
-        label: "Sine voltage source",
+        label: "AC Voltage Source",
         terminals: &["a", "b"],
         nonlinear: false,
-        description: "Ideal independent sine voltage source",
+        description: "Ideal independent AC voltage source",
         params: SINE_SOURCE_PARAMS,
     },
     ModelSpec {

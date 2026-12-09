@@ -1,0 +1,72 @@
+Electrow component list - 2026-12-09
+=====================================
+
+Authoritative source: engine/src/models.rs MODELS registry (46 kinds), cross-checked
+against web/js/editor.js palette, web/js/circuit.js terminals, engine/src/solver.rs,
+the Falstad text/XML importers/exporters and Tasks/*.md.
+
+Columns: kind | UI label | category | status | reference-format support
+Status: Complete = native model with text+XML round trip; Partial = native with
+limited format support; Import-only = native model but no reference export;
+Provisional = native with explicitly provisional options; Native-only = native model
+with no Falstad/CircuitJS record mapping.
+
+--- Common (tool) ---
+wire                   Wire                               Complete     text + XML
+--- Common ---
+capacitor              Capacitor (incl. polarized)        Complete     text + XML
+diode                  Diode                              Complete     text + XML + custom card
+ground                 Ground                             Complete     text + XML
+inductor               Inductor                           Provisional  text + XML (saturation/BE provisional)
+led                    LED                                Complete     text + XML
+potentiometer          Potentiometer                      Import-only  text + XML import only
+resistor               Resistor                           Complete     text + XML
+switch                 Switch / momentary push-button     Complete     text + XML
+switch_dpdt            DPDT switch (provisional)          Provisional  no reference mapping
+switch_spdt            SPDT switch                        Native-only  reference S records unsupported
+voltage_source         Voltage source                     Complete     text + XML
+--- Common / Semiconductors ---
+bjt                    BJT (NPN / PNP)                    Complete     text + XML + custom card (partial)
+mosfet                 MOSFET (NMOS / PMOS and presets)   Complete     text + XML + custom card (partial)
+--- Sources ---
+am_source              AM source                          Complete     text + XML
+clock_source           Clock                              Complete     text + XML
+current_source         Current source                     Complete     text + XML
+fm_source              FM source                          Complete     text + XML
+noise_source           Noise source                       Complete     text + XML
+pulse_source           Pulse source                       Complete     text + XML
+sawtooth_source        Sawtooth source                    Complete     text + XML
+sine_source            AC Voltage Source                  Complete     text + XML
+square_source          Square source                      Complete     text + XML
+sweep_source           Sweep source                       Complete     text + XML
+triangle_source        Triangle source                    Complete     text + XML
+variable_rail          Variable rail                      Partial      text only
+voltage_rail           Voltage rail                       Complete     text + XML
+--- Semiconductors ---
+darlington             Darlington (NPN / PNP)             Native-only  dump 400 unsupported
+diac                   DIAC                               Native-only  no reference mapping
+jfet                   JFET (N / P channel)               Import-only  text + XML import only
+mosfet_body            MOSFET with bulk terminal          Complete     text + XML
+scr                    SCR                                Partial      text partial, XML unsupported
+triac                  TRIAC                              Native-only  no reference mapping
+triode                 Triode                             Native-only  no reference mapping
+tunnel_diode           Tunnel diode                       Complete     text + XML
+unijunction            Unijunction transistor             Native-only  no reference mapping
+vactrol                Vactrol                            Native-only  no reference mapping (dump 391 unsupported)
+varactor               Varactor                           Native-only  no reference mapping
+zener                  Zener diode                        Complete     text + XML
+--- Magnetics & lines ---
+custom_transformer     Custom transformer                 Complete     text + XML
+relay_coil             Relay coil                         Provisional  reference records unsupported
+relay_contact          Relay contacts                     Native-only  reference records unsupported
+relay_spdt             Standard / delayed SPDT relay      Provisional  reference records unsupported
+tapped_transformer     Tapped transformer                 Complete     text + XML
+transformer            Coupled inductors / transformer    Complete     text + XML
+transmission_line      Transmission line                  Complete     text + XML
+
+Total: 46 native kinds. All are validated (circuit_doc/validate.rs) and all have solver paths.
+wire is placed by the wire tool rather than a palette button; the other 45 have palette entries.
+Reference-format coverage: 34 kinds import / 32 export as Falstad text; 32 import / 30 export as XML.
+
+Known gaps are tracked in Tasks/20, Tasks/21, Tasks/22, Tasks/23 and Tasks/24; see also
+Docs/component-models.md (model details) and Docs/fork-features.md (adopt/defer decisions).

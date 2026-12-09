@@ -72,6 +72,8 @@ const editor = new Editor({
   },
 });
 view.callbacks.onProbe = (target) => addProbeChannel(target);
+view.callbacks.onOpenPrintView = () => void openPrintView();
+view.callbacks.onClosePrintView = () => closePrintView();
 
 document.getElementById("btn-apply-preset-props")?.addEventListener("click", async () => {
   const name = document.getElementById("prop-preset").value;
@@ -115,6 +117,7 @@ const els = {
   backendLogs: document.getElementById("backend-logs"),
   circuitSolverStatus: document.getElementById("circuit-solver-status"),
   circuitSolverMessage: document.getElementById("circuit-solver-message"),
+  scopePanel: document.getElementById("scope-panel"),
   scopeChannels: document.getElementById("scope-channels"),
   scopeReadout: document.getElementById("scope-readout"),
   scopeCsv: document.getElementById("scope-csv"),
@@ -523,6 +526,7 @@ function updateTrigger() {
 
 function renderScopeChannels() {
   const channels = scope.channelList();
+  els.scopePanel.hidden = channels.length === 0;
   view.setProbeNodes([...scope.signals.values()]
     .filter((signal) => signal.source === "probe" && signal.nodeId)
     .map((signal) => signal.nodeId));
@@ -1300,6 +1304,54 @@ async function openSharedLink(raw) {
   return true;
 }
 
+const PRINT_PATH = "/printview";
+const isPrintRoute = () => window.location.pathname === PRINT_PATH;
+
+async function openPrintView() {
+  let url;
+  if (currentFile && !isDirty()) {
+    url = `${PRINT_PATH}?id=${encodeURIComponent(currentFile)}`;
+  } else {
+    const encoded = await showResult(transport.send("encode_link", { kind: "electrow" }));
+    if (!encoded) return;
+    url = `${PRINT_PATH}?e=${encodeURIComponent(encoded.payload)}`;
+  }
+  history.pushState({}, "", url);
+  view.setPrintView(true);
+}
+
+function closePrintView() {
+  history.replaceState({}, "", "/");
+  view.setPrintView(false);
+}
+
+async function resetForPrintView() {
+  await editor.newCircuit();
+  currentFile = null;
+  currentLocalFileName = null;
+  currentLocalFileHandle = null;
+  setFileLocation("Print view");
+  setDirty(false);
+}
+
+async function loadPrintCircuit(name) {
+  transport.setPolling(false);
+  const result = await transport.fileCommand("/api/circuit/load", name);
+  if (!result.ok) {
+    showToast(`Print view: cannot load “${name}”`);
+    return false;
+  }
+  currentFile = name;
+  currentLocalFileName = null;
+  currentLocalFileHandle = null;
+  setFileLocation(`Library · ${name}`);
+  await editor.pullFromBackend();
+  setDirty(false);
+  return true;
+}
+
+window.addEventListener("popstate", () => view.setPrintView(isPrintRoute()));
+
 bind("btn-open-link", async () => {
   await openSharedLink(document.getElementById("link-input").value);
 });
@@ -1871,8 +1923,17 @@ renderScopeChannels();
 document.getElementById("btn-refresh-files").click();
 bindMenus();
 await showRestoreBanner();
-await newCircuit();
-if (parseShareLink(window.location.href)) await openSharedLink(window.location.href);
+if (isPrintRoute()) {
+  await resetForPrintView();
+  view.setPrintView(true);
+  const id = new URLSearchParams(window.location.search).get("id");
+  if (id) await loadPrintCircuit(id);
+  else if (parseShareLink(window.location.href)) await openSharedLink(window.location.href);
+  else showToast("Print view needs ?id=<circuit> or ?e=<link>");
+} else {
+  await newCircuit();
+  if (parseShareLink(window.location.href)) await openSharedLink(window.location.href);
+}
 refreshBackendStatus();
 setInterval(refreshBackendStatus, 2000);
 window.__electrow = { editor, documentModel, transport, view, scope };

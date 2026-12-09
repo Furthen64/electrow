@@ -1,0 +1,173 @@
+Falstad / CircuitJS1 component list
+====================================
+
+Canonical union of the three checked-out reference forks (SEVA77, Vactrol, LVLabs).
+Source: the UI menu construction code, not a class glob:
+  ref_SEVA77/src/main/java/com/lushprojects/circuitjs1/client/CirSim.java:1342-1510
+  ref_Vactrol/src/com/lushprojects/circuitjs1/client/Menus.java:272-463
+  ref_LVLabs/src/com/lushprojects/circuitjs1/client/Menus.java:258-449
+Vactrol is the superset fork. Locale lists were checked but are stale.
+
+Columns: # | UI name | Java class | dump type | category | forks
+Forks: all = SEVA77 + Vactrol + LVLabs; V+L = Vactrol + LVLabs; V = Vactrol only.
+Dump type 0 means XML-only serialization; a name in parentheses is the dump class alias.
+
+--- Root ---
+  1. Wire                                   WireElm                                w                        Root                 all
+  2. Routed Wire                            RoutedWireElm                          0 (XML rw)               Root                 V+L
+  3. Resistor                               ResistorElm                            r                        Root                 all
+--- Passive ---
+  4. Capacitor                              CapacitorElm                           c                        Passive              all
+  5. Capacitor (polarized)                  PolarCapacitorElm                      209                      Passive              all
+  6. Inductor                               InductorElm                            l                        Passive              all
+  7. Switch                                 SwitchElm                              s                        Passive              all
+  8. Push Switch                            PushSwitchElm                          s (SwitchElm)            Passive              all
+  9. SPDT Switch                            Switch2Elm                             S                        Passive              all
+ 10. DPDT Switch                            DPDTSwitchElm                          429                      Passive              all
+ 11. Make-Before-Break Switch               MBBSwitchElm                           416                      Passive              all
+ 12. Potentiometer                          PotElm                                 174                      Passive              all
+ 13. Transformer                            TransformerElm                         T                        Passive              all
+ 14. Tapped Transformer                     TappedTransformerElm                   169                      Passive              all
+ 15. Custom Transformer                     CustomTransformerElm                   406                      Passive              all
+ 16. Transmission Line                      TransLineElm                           171                      Passive              all
+ 17. Relay                                  RelayElm                               178                      Passive              all
+ 18. Relay Coil                             RelayCoilElm                           425                      Passive              all
+ 19. Relay Contact                          RelayContactElm                        426                      Passive              all
+ 20. Photoresistor                          LDRElm                                 374                      Passive              all
+ 21. Thermistor                             ThermistorNTCElm                       350                      Passive              all
+ 22. Memristor                              MemristorElm                           m                        Passive              all
+ 23. Spark Gap                              SparkGapElm                            187                      Passive              all
+ 24. Fuse                                   FuseElm                                404                      Passive              all
+ 25. Crystal                                CrystalElm                             412                      Passive              all
+ 26. Cross Switch                           CrossSwitchElm                         430                      Passive              all
+ 27. Gyrator                                GyratorElm                             0 (XML Gyrator)          Passive              V+L
+--- Sources ---
+ 28. Ground                                 GroundElm                              g                        Sources              all
+ 29. Voltage Source (2-terminal)            DCVoltageElm                           v (VoltageElm)           Sources              all
+ 30. A/C Voltage Source (2-terminal)        ACVoltageElm                           v (VoltageElm)           Sources              all
+ 31. Voltage Source (1-terminal)            RailElm                                R                        Sources              all
+ 32. A/C Voltage Source (1-terminal)        ACRailElm                              R (RailElm)              Sources              all
+ 33. Square Wave Source (1-terminal)        SquareRailElm                          R (RailElm)              Sources              all
+ 34. Clock                                  ClockElm                               R (RailElm)              Sources              all
+ 35. A/C Sweep                              SweepElm                               170                      Sources              all
+ 36. Battery                                BatteryElm                             0 (XML Battery)          Sources              V
+ 37. Variable Voltage                       VarRailElm                             172                      Sources              all
+ 38. Antenna                                AntennaElm                             A                        Sources              all
+ 39. AM Source                              AMElm                                  200                      Sources              all
+ 40. FM Source                              FMElm                                  201                      Sources              all
+ 41. Current Source                         CurrentElm                             i                        Sources              all
+ 42. Noise Generator                        NoiseElm                               R (legacy n)             Sources              all
+ 43. Audio Input                            AudioInputElm                          411                      Sources              all
+ 44. Data Input                             DataInputElm                           424                      Sources              all
+ 45. External Voltage (JavaScript)          ExtVoltageElm                          418                      Sources              all
+--- Outputs and Labels ---
+ 46. Analog Output                          OutputElm                              O                        Outputs and Labels   all
+ 47. LED                                    LEDElm                                 162                      Outputs and Labels   all
+ 48. Lamp                                   LampElm                                181                      Outputs and Labels   all
+ 49. Text                                   TextElm                                x                        Outputs and Labels   all
+ 50. Box                                    BoxElm                                 b                        Outputs and Labels   all
+ 51. Line                                   LineElm                                423                      Outputs and Labels   all
+ 52. Labeled Node                           LabeledNodeElm                         207                      Outputs and Labels   all
+ 53. Voltmeter/Scope Probe                  ProbeElm                               p                        Outputs and Labels   all
+ 54. Ohmmeter                               OhmMeterElm                            216                      Outputs and Labels   all
+ 55. Ammeter                                AmmeterElm                             370                      Outputs and Labels   all
+ 56. Wattmeter                              WattmeterElm                           420                      Outputs and Labels   all
+ 57. Test Point                             TestPointElm                           368                      Outputs and Labels   all
+ 58. Decimal Display                        DecimalDisplayElm                      419                      Outputs and Labels   all
+ 59. Instruction Display                    InstructionDisplayElm                  0 (XML ins)              Outputs and Labels   V+L
+ 60. LED Array                              LEDArrayElm                            405                      Outputs and Labels   all
+ 61. Data Export                            DataRecorderElm                        210                      Outputs and Labels   all
+ 62. Audio Output                           AudioOutputElm                         211                      Outputs and Labels   all
+ 63. Stop Trigger                           StopTriggerElm                         408                      Outputs and Labels   all
+ 64. DC Motor                               DCMotorElm                             415                      Outputs and Labels   all
+ 65. 3-Phase Motor                          ThreePhaseMotorElm                     427                      Outputs and Labels   all
+--- Active ---
+ 66. Diode                                  DiodeElm                               d                        Active               all
+ 67. Zener Diode                            ZenerElm                               z                        Active               all
+ 68. Transistor (bipolar, NPN)              NTransistorElm                         t (TransistorElm)        Active               all
+ 69. Transistor (bipolar, PNP)              PTransistorElm                         t (TransistorElm)        Active               all
+ 70. MOSFET (N-Channel)                     NMosfetElm                             f (MosfetElm)            Active               all
+ 71. MOSFET (P-Channel)                     PMosfetElm                             f (MosfetElm)            Active               all
+ 72. JFET (N-Channel)                       NJfetElm                               j (JfetElm)              Active               all
+ 73. JFET (P-Channel)                       PJfetElm                               j (JfetElm)              Active               all
+ 74. SCR                                    SCRElm                                 177                      Active               all
+ 75. DIAC                                   DiacElm                                203                      Active               all
+ 76. TRIAC                                  TriacElm                               206                      Active               all
+ 77. Darlington Pair (NPN)                  NDarlingtonElm                         400 (DarlingtonElm)      Active               all
+ 78. Darlington Pair (PNP)                  PDarlingtonElm                         400 (DarlingtonElm)      Active               all
+ 79. Varactor/Varicap                       VaractorElm                            176                      Active               all
+ 80. Tunnel Diode                           TunnelDiodeElm                         175                      Active               all
+ 81. Triode                                 TriodeElm                              173                      Active               all
+ 82. Unijunction Transistor                 UnijunctionElm                         417                      Active               all
+--- Active Building Blocks ---
+ 83. Op Amp (ideal, - on top)               OpAmpElm                               a                        Active Building Blocks all
+ 84. Op Amp (ideal, + on top)               OpAmpSwapElm                           a (OpAmpElm)             Active Building Blocks all
+ 85. Op Amp (real)                          OpAmpRealElm                           409                      Active Building Blocks all
+ 86. Analog Switch (SPST)                   AnalogSwitchElm                        159                      Active Building Blocks all
+ 87. Analog Switch (SPDT)                   AnalogSwitch2Elm                       160                      Active Building Blocks all
+ 88. Analog Multiplexer                     AnalogMuxElm                           432                      Active Building Blocks V+L
+ 89. Tristate Buffer                        TriStateElm                            180                      Active Building Blocks all
+ 90. Schmitt Trigger                        SchmittElm                             182                      Active Building Blocks all
+ 91. Schmitt Trigger (Inverting)            InvertingSchmittElm                    183                      Active Building Blocks all
+ 92. Delay Buffer                           DelayBufferElm                         422                      Active Building Blocks all
+ 93. CCII+                                  CC2Elm                                 179                      Active Building Blocks all
+ 94. CCII-                                  CC2NegElm                              179 (CC2Elm)             Active Building Blocks all
+ 95. Comparator (Hi-Z/GND output)           ComparatorElm                          401                      Active Building Blocks all
+ 96. OTA (LM13700 style)                    OTAElm                                 402                      Active Building Blocks all
+ 97. Norton Amp (LM3900)                    NortonAmpElm                           0 (XML nor)              Active Building Blocks V
+ 98. VCVS                                   VCVSElm                                212                      Active Building Blocks all
+ 99. VCCS                                   VCCSElm                                213                      Active Building Blocks all
+100. CCVS                                   CCVSElm                                214                      Active Building Blocks all
+101. CCCS                                   CCCSElm                                215                      Active Building Blocks all
+102. Optocoupler                            OptocouplerElm                         407                      Active Building Blocks all
+103. Vactrol (LED/LDR)                      VactrolElm                             391                      Active Building Blocks V
+104. Time Delay Relay                       TimeDelayRelayElm                      414                      Active Building Blocks all
+105. LM317                                  CustomCompositeElm:~LM317-v2           410                      Active Building Blocks all
+106. TL431                                  CustomCompositeElm:~TL431              410                      Active Building Blocks all
+107. Motor Protection Switch                MotorProtectionSwitchElm               428                      Active Building Blocks all
+108. Subcircuit Instance                    CustomCompositeElm                     410                      Active Building Blocks all
+--- Logic Gates ---
+109. Logic Input                            LogicInputElm                          L                        Logic Gates          all
+110. Logic Output                           LogicOutputElm                         M                        Logic Gates          all
+111. Bus Input                              BusLogicInputElm                       0 (XML bli)              Logic Gates          V+L
+112. Inverter                               InverterElm                            I                        Logic Gates          all
+113. NAND Gate                              NandGateElm                            151                      Logic Gates          all
+114. NOR Gate                               NorGateElm                             153                      Logic Gates          all
+115. AND Gate                               AndGateElm                             150                      Logic Gates          all
+116. OR Gate                                OrGateElm                              152                      Logic Gates          all
+117. XOR Gate                               XorGateElm                             154                      Logic Gates          all
+118. XNOR Gate                              XnorGateElm                            431                      Logic Gates          V+L
+--- Digital Chips ---
+119. D Flip-Flop                            DFlipFlopElm                           155                      Digital Chips        all
+120. JK Flip-Flop                           JKFlipFlopElm                          156                      Digital Chips        all
+121. T Flip-Flop                            TFlipFlopElm                           193                      Digital Chips        all
+122. 7 Segment LED                          SevenSegElm                            157                      Digital Chips        all
+123. 7 Segment Decoder                      SevenSegDecoderElm                     197                      Digital Chips        all
+124. Multiplexer                            MultiplexerElm                         184                      Digital Chips        all
+125. Demultiplexer                          DeMultiplexerElm                       185                      Digital Chips        all
+126. SIPO shift register                    SipoShiftElm                           189                      Digital Chips        all
+127. PISO shift register                    PisoShiftElm                           186                      Digital Chips        all
+128. Counter                                CounterElm                             164                      Digital Chips        all
+129. Counter w/ Load                        Counter2Elm                            421                      Digital Chips        all
+130. Ring Counter                           DecadeElm -> RingCounterElm            163                      Digital Chips        all
+131. Latch / Latch/Register                 LatchElm                               168                      Digital Chips        all
+132. Sequence generator                     SeqGenElm                              188                      Digital Chips        all
+133. Adder                                  FullAdderElm                           196                      Digital Chips        all
+134. Half Adder                             HalfAdderElm                           195                      Digital Chips        all
+135. Custom Logic                           UserDefinedLogicElm -> CustomLogicElm  208                      Digital Chips        all
+136. Static RAM                             SRAMElm                                413                      Digital Chips        all
+137. ROM                                    ROMElm                                 436                      Digital Chips        V+L
+138. Bus Transceiver                        BusTransceiverElm                      0 (XML BusTransceiver)   Digital Chips        V+L
+139. Bus Splitter                           BusSplitterElm                         433 (XML bs)             Digital Chips        V+L
+--- Analog and Hybrid Chips ---
+140. 555 Timer                              TimerElm                               165                      Analog and Hybrid Chips all
+141. Phase Comparator                       PhaseCompElm                           161                      Analog and Hybrid Chips all
+142. DAC                                    DACElm                                 166                      Analog and Hybrid Chips all
+143. ADC                                    ADCElm                                 167                      Analog and Hybrid Chips all
+144. VCO                                    VCOElm                                 158                      Analog and Hybrid Chips all
+145. Monostable                             MonostableElm                          194                      Analog and Hybrid Chips all
+
+Total: 145 component-creating entries (143 distinct element classes).
+Not listed as components: 5 drag modes and Select/Drag Sel (mouse modes, no element),
+base classes, legacy aliases (VoltageElm, TransistorElm, MosfetElm, JfetElm,
+DarlingtonElm, DecadeElm, UserDefinedLogicElm), ScopeElm, model classes and UI classes.

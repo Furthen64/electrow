@@ -40,7 +40,7 @@ export const PALETTE = [
   { label: "Voltage rail", group: "Sources", kind: "voltage_rail", defaults: {} },
   { label: "Variable rail", group: "Sources", kind: "variable_rail", defaults: {} },
   { label: "Clock", group: "Sources", kind: "clock_source", defaults: {} },
-  { label: "Sine source", group: "Sources", kind: "sine_source", defaults: {} },
+  { label: "AC Voltage Source", group: "Sources", kind: "sine_source", defaults: {} },
   { label: "Square source", group: "Sources", kind: "square_source", defaults: {} },
   { label: "Triangle source", group: "Sources", kind: "triangle_source", defaults: {} },
   { label: "Sawtooth source", group: "Sources", kind: "sawtooth_source", defaults: {} },
@@ -333,6 +333,7 @@ export class Editor {
       } else if (!event.ctrlKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === "g") {
         this.place("ground"); event.preventDefault();
       } else if (event.key === "Escape") {
+        if (this.view?.printView) this.view.callbacks.onClosePrintView?.();
         this.view.cancelPlacement?.();
         this.setTool("select");
         this.hideContextMenu();

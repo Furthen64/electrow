@@ -280,6 +280,8 @@ class Handler(BaseHTTPRequestHandler):
             path = "/index.html"
         elif path == "/admin":
             path = "/admin.html"
+        elif path == "/printview":
+            path = "/index.html"
         candidate = (WEB_ROOT / path.lstrip("/")).resolve()
         if not candidate.is_relative_to(WEB_ROOT.resolve()) or not candidate.is_file():
             self._error(404, "not_found", "not found")

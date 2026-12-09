@@ -457,6 +457,14 @@ body.print-presentation .schematic-row > *:not(.schematic-panel) { display: none
 body.print-presentation .workspace { display: block; }
 body.print-presentation .schematic-row { height: min(84vh, 1000px); min-height: 420px; }
 body.print-presentation #schematic { height: min(78vh, 900px); }
+#exit-print-view { display: none; }
+body.print-presentation #exit-print-view {
+  display: block;
+  position: fixed;
+  top: 12px;
+  right: 16px;
+  z-index: 20;
+}
 @media print {
   .topbar, .menubar, .workspace-sidebar, .toolbar, .display-options, .palette, .hint { display: none !important; }
   body, .panel, .workspace { background: white !important; color: black !important; box-shadow: none !important; }

@@ -220,7 +220,8 @@ function readCurrentLayout() {
   } else {
     updated.sidebarHeight = sidebarRect.height;
   }
-  updated.scopeHeight = scopeRect.height;
+  // A hidden scope reports a zero rect; keep the previously saved height.
+  if (!scopePanel.hidden) updated.scopeHeight = scopeRect.height;
   return normalizeLayout(updated);
 }
 
