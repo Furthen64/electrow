@@ -22,6 +22,7 @@ const COLORS = {
   zener: "#ffcf70",
   tunnel_diode: "#ffb07a",
   diac: "#ffb07a",
+  triac: "#ffb07a",
   switch: "#d6dee9",
   relay_coil: "#b9a7ff",
   relay_contact: "#b9a7ff",
@@ -500,6 +501,26 @@ const symbols = {
     line(ctx, x1, y1, cx - 10 * Math.cos(a), cy - 10 * Math.sin(a), 2, COLORS.scr);
     line(ctx, cx + 10 * Math.cos(a), cy + 10 * Math.sin(a), x2, y2, 2, COLORS.scr);
     label(ctx, "SCR", cx, cy - 22, COLORS.scr);
+  },
+  triac(ctx, element) {
+    const [x1, y1, x2, y2] = endpoints(element);
+    const gate = terminalPoints(element)[2];
+    const cx = (x1 + x2) / 2;
+    const cy = (y1 + y2) / 2;
+    const a = angle(element);
+    const c = COLORS.triac;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(a);
+    line(ctx, -10, -13, -10, 13, 3, c);
+    line(ctx, 10, -13, 10, 13, 3, c);
+    line(ctx, -10, -8, 0, -14, 2, c);
+    line(ctx, 10, 8, 0, 14, 2, c);
+    ctx.restore();
+    line(ctx, x1, y1, cx - 10 * Math.cos(a), cy - 10 * Math.sin(a), 2, c);
+    line(ctx, cx + 10 * Math.cos(a), cy + 10 * Math.sin(a), x2, y2, 2, c);
+    line(ctx, gate.x, gate.y, cx + 6 * Math.cos(a + Math.PI / 2), cy + 6 * Math.sin(a + Math.PI / 2), 2, c);
+    label(ctx, "TRIAC", cx, cy - 22, c);
   },
   switch(ctx, element) {
     const [x1, y1, x2, y2] = endpoints(element);

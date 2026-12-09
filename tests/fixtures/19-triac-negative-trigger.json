@@ -1,0 +1,23 @@
+{
+  "id": "triac-negative-trigger",
+  "version": 1,
+  "source": "analytic",
+  "description": "A gate pulse triggers the opposite main-terminal polarity and the TRIAC conducts in reverse.",
+  "circuit": {
+    "format": "electrow-circuit",
+    "version": 1,
+    "circuit_id": "fixture-triac-negative",
+    "elements": [
+      {"id": "gnd", "kind": "ground", "nodes": ["gnd"]},
+      {"id": "main", "kind": "voltage_source", "nodes": ["supply", "gnd"], "params": {"voltage_v": -5}},
+      {"id": "feed", "kind": "resistor", "nodes": ["supply", "mt2"], "params": {"resistance_ohm": 100}},
+      {"id": "drive", "kind": "voltage_source", "nodes": ["gate", "gnd"], "params": {"voltage_v": 1}},
+      {"id": "t1", "kind": "triac", "nodes": ["gnd", "mt2", "gate"]}
+    ]
+  },
+  "settings": {"dt_s": 5e-6, "steps": 1},
+  "checks": [
+    {"type": "node", "id": "mt2", "expected": -1.0396039603960396, "atol": 0.02},
+    {"type": "current", "id": "t1", "expected": 0.039603960396039604, "atol": 0.001}
+  ]
+}

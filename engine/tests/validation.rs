@@ -277,6 +277,13 @@ fn diac_breakover_fixtures() {
 }
 
 #[test]
+fn triac_trigger_fixtures() {
+    for name in ["19-triac-positive-trigger.json", "19-triac-negative-trigger.json"] {
+        run_fixture(name);
+    }
+}
+
+#[test]
 fn falstad_import_fixtures() {
     for name in ["08-falstad-divider.json", "09-unsupported-import.json"] {
         let fixture = fixture(name);

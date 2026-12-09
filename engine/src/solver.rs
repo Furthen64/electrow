@@ -216,6 +216,8 @@ pub struct ElementState {
     pub scr_latched: bool,
     pub diac_latched: bool,
     pub diac_polarity: f64,
+    pub triac_latched: bool,
+    pub triac_polarity: f64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1059,6 +1061,8 @@ impl Circuit {
                                 scr_latched: false,
                                 diac_latched: false,
                                 diac_polarity: 0.0,
+                                triac_latched: false,
+                                triac_polarity: 0.0,
                             },
                         );
                     }
@@ -1085,6 +1089,8 @@ impl Circuit {
                                 scr_latched: false,
                                 diac_latched: false,
                                 diac_polarity: 0.0,
+                                triac_latched: false,
+                                triac_polarity: 0.0,
                             },
                         );
                     }
@@ -1122,6 +1128,8 @@ impl Circuit {
                                 scr_latched: false,
                                 diac_latched: false,
                                 diac_polarity: 0.0,
+                                triac_latched: false,
+                                triac_polarity: 0.0,
                             },
                         );
                     }
@@ -2804,6 +2812,31 @@ impl Circuit {
                     }
                     meta.insert(element.id.clone(), ElementMeta::None);
                 }
+                "triac" => {
+                    let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
+                    let on_voltage = element.params.get("on_voltage_v").copied().unwrap_or(1.0);
+                    let on_resistance = element.params.get("on_resistance_ohm").copied().unwrap_or(1.0);
+                    let off_conductance = element.params.get("off_conductance_s").copied().unwrap_or(1e-9);
+                    let voltage = (previous.v2 - previous.v).clamp(-1e6, 1e6);
+                    if previous.triac_latched && previous.triac_polarity * voltage > on_voltage {
+                        let conductance = 1.0 / on_resistance;
+                        matrix.stamp_conductance(a, b, conductance);
+                        matrix.stamp_current(a, b, conductance * previous.triac_polarity * on_voltage);
+                    } else {
+                        matrix.stamp_conductance(a, b, off_conductance);
+                    }
+                    let gate_drop = element.params.get("gate_forward_voltage_v").copied().unwrap_or(0.6);
+                    let gate_resistance = element.params.get("gate_resistance_ohm").copied().unwrap_or(100.0);
+                    let gate_voltage = (previous.v3 - previous.v).clamp(-1e6, 1e6);
+                    if gate_voltage.abs() > gate_drop {
+                        let conductance = 1.0 / gate_resistance;
+                        matrix.stamp_conductance(idxs[2], a, conductance);
+                        matrix.stamp_current(idxs[2], a, -conductance * gate_voltage.signum() * gate_drop);
+                    } else {
+                        matrix.stamp_conductance(idxs[2], a, off_conductance);
+                    }
+                    meta.insert(element.id.clone(), ElementMeta::None);
+                }
                 "scr" => {
                     let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
                     let on_voltage = element.params.get("on_voltage_v").copied().unwrap_or(1.0);
@@ -3236,6 +3269,23 @@ impl Circuit {
                         entry.v = voltages.get(a).copied().unwrap_or(0.0);
                         entry.v2 = voltages.get(b).copied().unwrap_or(0.0);
                     }
+                    "triac" => {
+                        let mt1 = voltages.get(a).copied().unwrap_or(0.0);
+                        let mt2_idx = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
+                        let gate_idx = self.node_index.get(&element.nodes[2]).copied().unwrap_or(0);
+                        let mt2 = voltages.get(mt2_idx).copied().unwrap_or(0.0);
+                        let gate = voltages.get(gate_idx).copied().unwrap_or(0.0);
+                        let voltage = (mt2 - mt1).clamp(-1e6, 1e6);
+                        let on_voltage = element.params.get("on_voltage_v").copied().unwrap_or(1.0);
+                        let on_resistance = element.params.get("on_resistance_ohm").copied().unwrap_or(1.0);
+                        let off_conductance = element.params.get("off_conductance_s").copied().unwrap_or(1e-9);
+                        entry.i = if entry.triac_latched && entry.triac_polarity * voltage > on_voltage {
+                            -entry.triac_polarity * (entry.triac_polarity * voltage - on_voltage) / on_resistance
+                        } else { -off_conductance * voltage };
+                        entry.v = mt1;
+                        entry.v2 = mt2;
+                        entry.v3 = gate;
+                    }
                     "bjt" | "darlington" => {
                         let pnp = element.params.get("pnp").copied().unwrap_or(0.0);
                         let beta = element.params.get("beta").copied().unwrap_or(100.0);
@@ -3647,6 +3697,51 @@ impl Circuit {
                     }
                 }
             }
+            "triac" => {
+                let mt1_idx = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
+                let mt2_idx = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
+                let gate_idx = self.node_index.get(&element.nodes[2]).copied().unwrap_or(0);
+                let mt1 = voltages.get(mt1_idx).copied().unwrap_or(0.0).clamp(-1e6, 1e6);
+                let mt2 = voltages.get(mt2_idx).copied().unwrap_or(0.0).clamp(-1e6, 1e6);
+                let gate = voltages.get(gate_idx).copied().unwrap_or(0.0).clamp(-1e6, 1e6);
+                let previous = working.elements.entry(id.clone()).or_default();
+                let voltage = mt2 - mt1;
+                let was_on_branch = previous.triac_latched
+                    && previous.triac_polarity * (previous.v2 - previous.v)
+                        > element.params.get("on_voltage_v").copied().unwrap_or(1.0);
+                change = (mt1 - previous.v).abs().max((mt2 - previous.v2).abs()).max((gate - previous.v3).abs());
+                previous.v = mt1;
+                previous.v2 = mt2;
+                previous.v3 = gate;
+                if !dc {
+                    let on_voltage = element.params.get("on_voltage_v").copied().unwrap_or(1.0);
+                    let on_resistance = element.params.get("on_resistance_ohm").copied().unwrap_or(1.0);
+                    let holding_current = element.params.get("holding_current_a").copied().unwrap_or(5e-3);
+                    let gate_drop = element.params.get("gate_forward_voltage_v").copied().unwrap_or(0.6);
+                    let gate_resistance = element.params.get("gate_resistance_ohm").copied().unwrap_or(100.0);
+                    let trigger_current = element.params.get("gate_trigger_current_a").copied().unwrap_or(1e-3);
+                    let main_current = if previous.triac_latched && previous.triac_polarity * voltage > on_voltage {
+                        (previous.triac_polarity * voltage - on_voltage) / on_resistance
+                    } else { 0.0 };
+                    let gate_current = ((gate - mt1).abs() - gate_drop).max(0.0) / gate_resistance;
+                    let transition = if previous.triac_latched {
+                        !scr_transitions.contains_key(&id) && main_current < holding_current
+                    } else {
+                        !scr_transitions.contains_key(&id)
+                            && voltage.abs() > on_voltage
+                            && gate_current >= trigger_current
+                            && (voltage.abs() - on_voltage) / on_resistance >= holding_current
+                    };
+                    if transition {
+                        previous.triac_latched = !previous.triac_latched;
+                        if previous.triac_latched { previous.triac_polarity = voltage.signum(); }
+                        scr_transitions.insert(id.clone(), ScrStepState::Settled);
+                        change = change.max(self.settings.convergence_tolerance_v * 2.0);
+                    } else if previous.triac_latched && was_on_branch {
+                        scr_transitions.entry(id).or_insert(ScrStepState::Settled);
+                    }
+                }
+            }
             "vactrol" => {
                 let anode = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
                 let cathode = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
@@ -3819,6 +3914,7 @@ impl Circuit {
                         | "zener"
                         | "tunnel_diode"
                         | "diac"
+                        | "triac"
                         | "scr"
                         | "bjt"
                         | "darlington"
@@ -3899,6 +3995,7 @@ impl Circuit {
                         | "zener"
                         | "tunnel_diode"
                         | "diac"
+                        | "triac"
                         | "scr"
                         | "bjt"
                         | "darlington"
@@ -6355,6 +6452,52 @@ mod tests {
             "linear-region ID={n_current}"
         );
         assert!((n_current - p_current).abs() < 1e-9);
+    }
+
+    fn triac_test_circuit(supply_voltage: f64, gate_voltage: f64) -> Circuit {
+        let mut circuit = Circuit::new();
+        circuit.apply_operations(vec![
+            op_add("ground", "ground", &["gnd"]),
+            op_add("supply", "voltage_source", &["supply", "gnd"]),
+            op_add("feed", "resistor", &["supply", "mt2"]),
+            op_add("gate_drive", "voltage_source", &["gate", "gnd"]),
+            op_add("triac", "triac", &["gnd", "mt2", "gate"]),
+        ]).unwrap();
+        param(&mut circuit, "supply", VOLT, supply_voltage);
+        param(&mut circuit, "feed", OHM, 100.0);
+        param(&mut circuit, "gate_drive", VOLT, gate_voltage);
+        param(&mut circuit, "triac", "gate_trigger_current_a", 1e-3);
+        param(&mut circuit, "triac", "gate_forward_voltage_v", 0.6);
+        param(&mut circuit, "triac", "gate_resistance_ohm", 100.0);
+        param(&mut circuit, "triac", "holding_current_a", 5e-3);
+        param(&mut circuit, "triac", "on_voltage_v", 1.0);
+        param(&mut circuit, "triac", "on_resistance_ohm", 1.0);
+        circuit
+    }
+
+    #[test]
+    fn triac_gate_triggers_both_main_polarities_and_holds_after_gate_removed() {
+        for polarity in [1.0, -1.0] {
+            let mut circuit = triac_test_circuit(5.0 * polarity, 1.0);
+            let outcome = circuit.step(5e-6, 100);
+            assert!(!outcome.failed, "polarity {polarity}: {:?}", outcome.diagnostics);
+            let state = circuit.state.elements.get("triac").unwrap();
+            assert!(state.triac_latched, "state {state:?}");
+            assert_eq!(state.triac_polarity, polarity);
+            assert!(circuit.measurement("triac", "current").unwrap().abs() > 0.02);
+            param(&mut circuit, "gate_drive", VOLT, 0.0);
+            assert!(!circuit.step(5e-6, 1).failed);
+            assert!(circuit.state.elements.get("triac").unwrap().triac_latched);
+            param(&mut circuit, "supply", VOLT, 0.5 * polarity);
+            assert!(!circuit.step(5e-6, 1).failed);
+            assert!(!circuit.state.elements.get("triac").unwrap().triac_latched);
+            param(&mut circuit, "supply", VOLT, 5.0 * polarity);
+            param(&mut circuit, "gate_drive", VOLT, 1.0);
+            assert!(!circuit.step(5e-6, 1).failed);
+            assert!(circuit.state.elements.get("triac").unwrap().triac_latched);
+            circuit.reset();
+            assert!(!circuit.state.elements.get("triac").is_some_and(|s| s.triac_latched));
+        }
     }
 
     fn diac_test_circuit(supply_voltage: f64) -> Circuit {

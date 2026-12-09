@@ -220,7 +220,7 @@ export function terminalPoints(element) {
   if (kind === "bjt" || kind === "jfet" || kind === "darlington" || kind === "mosfet") {
     return [{ x, y }, { x: x2, y: y2 }, { x: x2, y: y2 + GRID * 2 }];
   }
-  if (kind === "scr") return [{ x, y }, { x: x2, y: y2 }, { x: x2, y: y2 + GRID * 2 }];
+  if (kind === "scr" || kind === "triac") return [{ x, y }, { x: x2, y: y2 }, { x: x2, y: y2 + GRID * 2 }];
   if (kind === "mosfet_body") {
     return [
       { x, y },
@@ -529,7 +529,7 @@ export function movePostGeometry(element, postIndex, nx, ny) {
     element.y = ny;
     return;
   }
-  if (kind === "bjt" || kind === "jfet" || kind === "darlington" || kind === "mosfet" || kind === "scr") {
+  if (kind === "bjt" || kind === "jfet" || kind === "darlington" || kind === "mosfet" || kind === "scr" || kind === "triac") {
     if (postIndex === 0) { element.x = nx; element.y = ny; }
     else if (postIndex === 1) { element.x2 = nx; element.y2 = ny; }
     else { element.x2 = nx; element.y2 = ny - GRID * 2; }

@@ -409,6 +409,23 @@ static DIAC_PARAMS: &[ParamSpec] = &[
         description: "Finite off-state leakage conductance (siemens)", label: "Off conductance", unit: "S" },
 ];
 
+static TRIAC_PARAMS: &[ParamSpec] = &[
+    ParamSpec { key: "gate_trigger_current_a", default: 1e-3, positive: true, binary: false,
+        description: "Gate current magnitude required to trigger either main-terminal polarity (A)", label: "Gate trigger current", unit: "A" },
+    ParamSpec { key: "gate_forward_voltage_v", default: 0.6, positive: true, binary: false,
+        description: "Magnitude of the piecewise-linear gate junction drop (V)", label: "Gate forward voltage", unit: "V" },
+    ParamSpec { key: "gate_resistance_ohm", default: 100.0, positive: true, binary: false,
+        description: "Dynamic resistance of the conducting gate branch (ohms)", label: "Gate resistance", unit: "ohm" },
+    ParamSpec { key: "holding_current_a", default: 5e-3, positive: true, binary: false,
+        description: "Main-terminal current below which the conducting state resets (A)", label: "Holding current", unit: "A" },
+    ParamSpec { key: "on_voltage_v", default: 1.0, positive: true, binary: false,
+        description: "Piecewise-linear on-state voltage drop magnitude (V)", label: "On voltage", unit: "V" },
+    ParamSpec { key: "on_resistance_ohm", default: 1.0, positive: true, binary: false,
+        description: "Finite on-state differential resistance (ohms)", label: "On resistance", unit: "ohm" },
+    ParamSpec { key: "off_conductance_s", default: 1e-9, positive: true, binary: false,
+        description: "Finite off-state leakage conductance (siemens)", label: "Off conductance", unit: "S" },
+];
+
 static MOSFET_PARAMS: &[ParamSpec] = &[
     ParamSpec {
         key: "pnp",
@@ -1943,6 +1960,14 @@ pub static MODELS: &[ModelSpec] = &[
         params: DIAC_PARAMS,
     },
     ModelSpec {
+        kind: "triac",
+        label: "TRIAC",
+        terminals: &["mt1", "mt2", "gate"],
+        nonlinear: true,
+        description: "Simplified bidirectional gate-triggered latching switch with holding-current dropout",
+        params: TRIAC_PARAMS,
+    },
+    ModelSpec {
         kind: "scr",
         label: "SCR",
         terminals: &["anode", "cathode", "gate"],
@@ -2117,6 +2142,7 @@ mod tests {
             "led",
             "zener",
             "diac",
+            "triac",
             "switch",
             "bjt",
             "jfet",
@@ -2402,6 +2428,13 @@ pub fn check_model_param_value(kind: &str, spec: &ParamSpec, value: f64) -> Opti
         ("diac", "holding_current_a") if value > 1e6 => Some("must be at most 1e6 A"),
         ("diac", "on_resistance_ohm") if !(1e-6..=1e9).contains(&value) => Some("must be in [1e-6, 1e9] ohms"),
         ("diac", "off_conductance_s") if value > 1e3 => Some("must be at most 1e3 S"),
+        ("triac", "gate_trigger_current_a") if value > 1e3 => Some("must be at most 1e3 A"),
+        ("triac", "gate_forward_voltage_v") if value > 100.0 => Some("must be at most 100 V"),
+        ("triac", "gate_resistance_ohm") if !(1e-6..=1e9).contains(&value) => Some("must be in [1e-6, 1e9] ohms"),
+        ("triac", "holding_current_a") if value > 1e6 => Some("must be at most 1e6 A"),
+        ("triac", "on_voltage_v") if value > 1e3 => Some("must be at most 1e3 V"),
+        ("triac", "on_resistance_ohm") if !(1e-6..=1e9).contains(&value) => Some("must be in [1e-6, 1e9] ohms"),
+        ("triac", "off_conductance_s") if value > 1e3 => Some("must be at most 1e3 S"),
         _ => None,
     }
 }

@@ -22,6 +22,7 @@ Conventions: positive current flows from terminal 0 to terminal 1 (or across the
 | `zener` | anode, cathode | Diode with reverse breakdown approximated by a translated exponential |
 | `tunnel_diode` | anode, cathode | Fixed tunnel-diode I-V curve with a negative differential-resistance region |
 | `diac` | a1, a2 | Bidirectional breakover switch with hysteresis and holding-current dropout |
+| `triac` | mt1, mt2, gate | Bidirectional gate-triggered latching switch with holding-current dropout |
 | `switch` | a, b | Ideal switch: closed = small resistance, open = no connection |
 | `bjt` | base, collector, emitter | Simplified two-junction Ebers–Moll BJT |
 | `jfet` | gate, source, drain | Depletion JFET, polarity selected by `p_channel` |
@@ -121,6 +122,12 @@ The analytic derivative is stamped into the nonlinear solve. Exponents are clamp
 The two terminals are `a1` and `a2`. The unlatched device blocks in either direction with `off_conductance_s` leakage until `|Va1 - Va2|` reaches `breakover_voltage_v`. It then latches in that polarity and uses the finite branch `I = sign(V) * (|V| - on_voltage_v) / on_resistance_ohm`. The latch resets when conducting current falls below `holding_current_a`. Each DIAC may change state once per accepted step; state is staged with the nonlinear solve, and reset/load clears it. DC operating-point analysis does not trigger the latch.
 
 This threshold model captures symmetric breakover, switching into the conducting region and holding-current dropout. It omits breakover spread, dynamic resistance changes, capacitance, temperature, turn-on delay and device-specific behavior. Positive and negative breakover operating regions are covered by `19-diac-positive-breakover.json` and `19-diac-negative-breakover.json`.
+
+### `triac` (simplified bidirectional thyristor)
+
+Terminal order is MT1, MT2, gate. A piecewise-linear bidirectional gate branch references MT1; a gate-current magnitude at or above `gate_trigger_current_a` triggers the main branch in either MT2 polarity when the available main current reaches `holding_current_a`. The conducting branch uses `on_voltage_v` and `on_resistance_ohm`, with current polarity following MT2 relative to MT1. The latch remains after gate current is removed and clears when main current drops below the holding threshold. State changes are staged with the nonlinear solve and committed only for accepted steps. Reset/load clears the latch; DC operating-point analysis does not trigger it.
+
+This reduced model treats the four gate quadrants symmetrically and omits quadrant-dependent trigger thresholds, commutation, turn-off time, snubber behavior, reverse breakdown and device-specific effects. `19-triac-positive-trigger.json` and `19-triac-negative-trigger.json` cover both main-terminal polarities.
 
 ### `bjt` (simplified two-junction Ebers–Moll)
 `pnp` sets polarity `pn = +1` for NPN and `-1` for PNP. The two forward-oriented junction voltages are `vbe = pn * (Vb - Ve)` and `vbc = pn * (Vb - Vc)`. Both use `I(v) = is_a * (exp(clamp(v / Vt, -100, 50)) - 1)`, with `Vt = emission * 0.025865`; their differential conductances are the corresponding limited exponential derivative. `Ibe` and `Ibc` denote those transformed-polarity junction currents. The shared `is_a` is a backward-compatible approximation for both junction saturation currents.
