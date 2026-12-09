@@ -743,6 +743,10 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
             ))
         }
         "diode" | "led" | "zener" => diode_export_line(element, geometry),
+        "tunnel_diode" => Ok(format!(
+            "175 {} {} {} {} {}",
+            geometry.x1, geometry.y1, geometry.x2, geometry.y2, geometry.flags
+        )),
         "bjt" => {
             let pnp = param(element, "pnp").unwrap_or(0.0);
             let beta = param(element, "beta").unwrap_or(0.0);

@@ -20,6 +20,7 @@ Conventions: positive current flows from terminal 0 to terminal 1 (or across the
 | `diode` | anode, cathode | Shockley model (forward-only) |
 | `led` | anode, cathode | Shockley model with a current-driven display in the schematic |
 | `zener` | anode, cathode | Diode with reverse breakdown approximated by a translated exponential |
+| `tunnel_diode` | anode, cathode | Fixed tunnel-diode I-V curve with a negative differential-resistance region |
 | `switch` | a, b | Ideal switch: closed = small resistance, open = no connection |
 | `bjt` | base, collector, emitter | Simplified two-junction Ebers–Moll BJT |
 | `jfet` | gate, source, drain | Depletion JFET, polarity selected by `p_channel` |
@@ -101,6 +102,18 @@ Uses a trapezoidal companion model. `series_resistance_ohm` adds a series ESR wh
 ### `diode`, `led` and `zener`
 
 Diodes, LEDs and Zeners use an implicit Shockley branch with optional non-negative `series_resistance_ohm` and `breakdown_v`. The solver solves for junction voltage and stamps the differential conductance transformed through the series resistance. Zero resistance and zero breakdown preserve the ideal Shockley branch. Named diode presets include CircuitJS saturation current, emission coefficient, series resistance and breakdown voltage for 1N5711, 1N5712, BAT85, 1N4004 and 1N4148; these remain approximate compact models, not vendor SPICE models.
+
+### `tunnel_diode`
+
+Uses a fixed two-terminal curve with peak current near 0.1 V and a falling-current region through the valley near 0.37 V. With `Vp = 0.1 V`, `Ip = 4.7 mA`, `Vv = 0.37 V`, `Vt = 0.026 V`, `Vpp = 0.525 V`, and `Iv = 370 µA`:
+
+```
+I = Ip * exp(-Vpp/Vt) * (exp(V/Vt) - 1)
+  + Ip * (V/Vp) * exp(1 - V/Vp)
+  + Iv * exp(V - Vv) - Iv * exp(-Vv)
+```
+
+The analytic derivative is stamped into the nonlinear solve. Exponents are clamped to `[-100, 50]`, conductance and current are bounded, and per-iteration voltage limiting is shared with the diode family. This fixed compact model has no user-editable device parameters, temperature behavior or junction capacitance. Falstad type `175` and XML `<TunnelDiode>` records round-trip without saved transient state.
 
 ### `bjt` (simplified two-junction Ebers–Moll)
 `pnp` sets polarity `pn = +1` for NPN and `-1` for PNP. The two forward-oriented junction voltages are `vbe = pn * (Vb - Ve)` and `vbc = pn * (Vb - Vc)`. Both use `I(v) = is_a * (exp(clamp(v / Vt, -100, 50)) - 1)`, with `Vt = emission * 0.025865`; their differential conductances are the corresponding limited exponential derivative. `Ibe` and `Ibc` denote those transformed-polarity junction currents. The shared `is_a` is a backward-compatible approximation for both junction saturation currents.

@@ -1,0 +1,3 @@
+<circuit f="0" ts="0.000005" vr="10" mts="5e-11">
+  <TunnelDiode x="0 0 40 0" f="0"/>
+</circuit>

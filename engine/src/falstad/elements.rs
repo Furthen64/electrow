@@ -24,6 +24,7 @@ pub(crate) fn map_kind(raw: &RawElement) -> Option<&'static str> {
         "174" => Some("potentiometer"),
         "d" => Some("diode"),
         "162" => Some("led"),
+        "175" => Some("tunnel_diode"),
         "z" => Some("zener"),
         "t" => Some("bjt"),
         "j" => Some("jfet"),
@@ -685,6 +686,11 @@ pub(crate) fn parse_element(
         }
         "diode" | "led" | "zener" => {
             parse_diode_like(raw, kind, &mut params, warnings, diode_models)?
+        }
+        "tunnel_diode" => {
+            if !raw.tokens.is_empty() {
+                warnings.push(format!("line {}: tunnel-diode trailing tokens are not imported", raw.line));
+            }
         }
         "jfet" => {
             // JfetElm uses the MOSFET legacy vt/beta fields, but its threshold

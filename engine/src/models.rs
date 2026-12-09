@@ -1347,6 +1347,8 @@ static DIODE_PARAMS: &[ParamSpec] = &[
     },
 ];
 
+static TUNNEL_DIODE_PARAMS: &[ParamSpec] = &[];
+
 static LED_PARAMS: &[ParamSpec] = &[
     ParamSpec {
         key: "is_a",
@@ -1790,6 +1792,14 @@ pub static MODELS: &[ModelSpec] = &[
         nonlinear: true,
         description: "Diode with reverse breakdown based on breakdown voltage",
         params: ZENER_PARAMS,
+    },
+    ModelSpec {
+        kind: "tunnel_diode",
+        label: "Tunnel diode",
+        terminals: &["anode", "cathode"],
+        nonlinear: true,
+        description: "Fixed piecewise tunnel-diode I-V model with a negative-resistance region",
+        params: TUNNEL_DIODE_PARAMS,
     },
     ModelSpec {
         kind: "transformer",

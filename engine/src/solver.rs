@@ -2144,6 +2144,35 @@ impl Circuit {
         Self::current_through_series_resistance(element, voltage, Self::ideal_zener_current)
     }
 
+    /// CircuitJS-inspired fixed tunnel-diode curve with a finite negative-
+    /// resistance region. Exponentials and returned values are bounded for
+    /// stable Newton iterations outside the normal operating range.
+    fn tunnel_diode_current(voltage: f64) -> (f64, f64) {
+        const PEAK_V: f64 = 0.1;
+        const PEAK_I: f64 = 4.7e-3;
+        const VALLEY_V: f64 = 0.37;
+        const VT: f64 = 0.026;
+        const PEAK_V2: f64 = 0.525;
+        const VALLEY_I: f64 = 370e-6;
+        let exp_limited = |argument: f64| {
+            let clamped = argument.clamp(-100.0, 50.0);
+            (clamped.exp(), clamped == argument)
+        };
+        let (forward_exp, forward_derivative) = exp_limited(voltage / VT);
+        let (peak_exp, peak_derivative) = exp_limited(1.0 - voltage / PEAK_V);
+        let (valley_exp, valley_derivative) = exp_limited(voltage - VALLEY_V);
+        let forward_scale = PEAK_I * (-PEAK_V2 / VT).exp();
+        let offset = VALLEY_I * (-VALLEY_V).exp();
+        let current = forward_scale * (forward_exp - 1.0)
+            + PEAK_I * (voltage / PEAK_V) * peak_exp
+            + VALLEY_I * valley_exp
+            - offset;
+        let conductance = (if forward_derivative { forward_scale * forward_exp / VT } else { 0.0 })
+            + (if peak_derivative { PEAK_I * peak_exp / PEAK_V * (1.0 - voltage / PEAK_V) } else { 0.0 })
+            + (if valley_derivative { VALLEY_I * valley_exp } else { 0.0 });
+        (current.clamp(-1e9, 1e9), conductance.clamp(-1e9, 1e9))
+    }
+
     fn ideal_zener_current(element: &Element, voltage: f64) -> (f64, f64) {
         const VT: f64 = 0.025865;
         let (is, thermal) = Self::diode_parameters(element);
@@ -2739,6 +2768,14 @@ impl Circuit {
                 "diode" | "led" | "zener" => {
                     let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
                     let (current, g) = Self::zener_current(element, previous.v);
+                    let ieq = current - g * previous.v;
+                    matrix.stamp_conductance(a, b, g);
+                    matrix.stamp_current(a, b, ieq);
+                    meta.insert(element.id.clone(), ElementMeta::Passive { g, ieq });
+                }
+                "tunnel_diode" => {
+                    let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
+                    let (current, g) = Self::tunnel_diode_current(previous.v);
                     let ieq = current - g * previous.v;
                     matrix.stamp_conductance(a, b, g);
                     matrix.stamp_current(a, b, ieq);
@@ -3423,7 +3460,7 @@ impl Circuit {
         let id = element.id.clone();
         let mut change = 0.0;
         match element.kind.as_str() {
-            "diode" | "led" | "zener" => {
+            "diode" | "led" | "zener" | "tunnel_diode" => {
                 let a = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
                 let b = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
                 let new_voltage = voltages.get(a).copied().unwrap_or(0.0)
@@ -3707,6 +3744,7 @@ impl Circuit {
                     "diode"
                         | "led"
                         | "zener"
+                        | "tunnel_diode"
                         | "scr"
                         | "bjt"
                         | "darlington"
@@ -3785,6 +3823,7 @@ impl Circuit {
                     "diode"
                         | "led"
                         | "zener"
+                        | "tunnel_diode"
                         | "scr"
                         | "bjt"
                         | "darlington"
@@ -4528,6 +4567,42 @@ mod tests {
             outcome.diagnostics
         );
         assert!(circuit.measurement("z1", "current").unwrap() > 0.001);
+    }
+
+    #[test]
+    fn tunnel_diode_has_a_finite_negative_resistance_region() {
+        let (zero_current, _) = Circuit::tunnel_diode_current(0.0);
+        let (peak_current, _) = Circuit::tunnel_diode_current(0.1);
+        let (negative_slope_current, negative_slope) = Circuit::tunnel_diode_current(0.15);
+        let (valley_current, _) = Circuit::tunnel_diode_current(0.5);
+        assert!(zero_current.abs() < 1e-12);
+        assert!(peak_current > negative_slope_current);
+        assert!(negative_slope < 0.0);
+        assert!(negative_slope_current > valley_current);
+        for voltage in [-1000.0, -1.0, 0.0, 0.1, 0.5, 1000.0] {
+            let (current, conductance) = Circuit::tunnel_diode_current(voltage);
+            assert!(current.is_finite() && conductance.is_finite());
+        }
+    }
+
+    #[test]
+    fn tunnel_diode_solver_reports_decreasing_current_after_the_peak() {
+        let current_at = |supply| {
+            let mut circuit = Circuit::new();
+            circuit.apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("source", "voltage_source", &["n1", "gnd"]),
+                op_add("tunnel", "tunnel_diode", &["n1", "gnd"]),
+            ]).unwrap();
+            param(&mut circuit, "source", VOLT, supply);
+            let (_, residual) = circuit.solve_dc().expect("tunnel diode DC point");
+            assert!(residual < 1e-6, "residual {residual}");
+            circuit.measurement("tunnel", "current").unwrap()
+        };
+        let peak = current_at(0.1);
+        let after_peak = current_at(0.2);
+        assert!(peak > after_peak, "peak {peak}, after-peak {after_peak}");
+        assert!(peak > 0.004 && after_peak > 0.002);
     }
 
     #[test]

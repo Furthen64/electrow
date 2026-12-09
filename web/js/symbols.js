@@ -20,6 +20,7 @@ const COLORS = {
   diode: "#ffb07a",
   led: "#ff6b6b",
   zener: "#ffcf70",
+  tunnel_diode: "#ffb07a",
   switch: "#d6dee9",
   relay_coil: "#b9a7ff",
   relay_contact: "#b9a7ff",
@@ -358,6 +359,29 @@ const symbols = {
     line(ctx, x1, y1, cx - 10 * Math.cos(a), cy - 10 * Math.sin(a), 2, COLORS.diode);
     line(ctx, cx + 10 * Math.cos(a), cy + 10 * Math.sin(a), x2, y2, 2, COLORS.diode);
     label(ctx, "▶|", cx, cy - 20, COLORS.diode);
+  },
+  tunnel_diode(ctx, element) {
+    const [x1, y1, x2, y2] = endpoints(element);
+    const cx = (x1 + x2) / 2;
+    const cy = (y1 + y2) / 2;
+    const a = angle(element);
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(a);
+    ctx.beginPath();
+    ctx.moveTo(-10, -10);
+    ctx.lineTo(8, 0);
+    ctx.lineTo(-10, 10);
+    ctx.closePath();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = COLORS.tunnel_diode;
+    ctx.stroke();
+    line(ctx, 7, -13, 13, -7, 2.5, COLORS.tunnel_diode);
+    line(ctx, 7, -7, 13, -1, 2.5, COLORS.tunnel_diode);
+    ctx.restore();
+    line(ctx, x1, y1, cx - 10 * Math.cos(a), cy - 10 * Math.sin(a), 2, COLORS.tunnel_diode);
+    line(ctx, cx + 10 * Math.cos(a), cy + 10 * Math.sin(a), x2, y2, 2, COLORS.tunnel_diode);
+    label(ctx, "TUNNEL", cx, cy - 22, COLORS.tunnel_diode);
   },
   led(ctx, element, style = {}) {
     const [x1, y1, x2, y2] = endpoints(element);

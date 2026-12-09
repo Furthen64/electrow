@@ -246,7 +246,7 @@ async function main() {
     JSON.stringify(scopeWorkspace)));
 
   const paletteLabels = await evaluate("[...document.querySelectorAll('#palette button')].map(b => b.textContent.trim())");
-  const expectedPalette = ["NPN", "PNP", "NMOS", "PMOS", "Vactrol", "SCR", "Resistor", "Sweep source", "Diode", "LED", "Zener", "Switch", "Potentiometer", "Momentary push-button", "DPDT switch (provisional)", "Ground"];
+  const expectedPalette = ["NPN", "PNP", "NMOS", "PMOS", "Vactrol", "SCR", "Tunnel diode", "Resistor", "Sweep source", "Diode", "LED", "Zener", "Switch", "Potentiometer", "Momentary push-button", "DPDT switch (provisional)", "Ground"];
   const palette = paletteLabels.length;
   results.push(report("palette renders NPN/PNP/NMOS/PMOS/Vactrol/SCR and existing components",
     expectedPalette.every((label) => paletteLabels.includes(label)), paletteLabels.join("|")));
@@ -482,6 +482,17 @@ async function main() {
   })()`);
   results.push(report("Zener places with a breakdown voltage through the palette path",
     Boolean(zenerPlacement.id) && zenerPlacement.breakdown === 5.6, JSON.stringify(zenerPlacement)));
+
+  const tunnelPlacement = await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    await e.newCircuit();
+    e.view.callbacks.onPlace("tunnel_diode", 200, 100, 240, 100, {}, null);
+    await e.sync();
+    const tunnel = e.document.elements.find((item) => item.kind === "tunnel_diode");
+    return { id: tunnel?.id, kind: tunnel?.kind, terminalCount: tunnel?.nodes?.length };
+  })()`);
+  results.push(report("tunnel diode places through the editor and creates a two-terminal engine element",
+    tunnelPlacement.kind === "tunnel_diode" && tunnelPlacement.terminalCount === 2, JSON.stringify(tunnelPlacement)));
 
   const diodeModelProperties = await evaluate(`(async () => {
     const e = window.__electrow.editor;

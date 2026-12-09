@@ -1037,6 +1037,7 @@ fn process_element(
                 }
                 Ok(make_element(tag, kind, geometry, params))
             }
+            "TunnelDiode" => Ok(make_element(tag, "tunnel_diode", geometry, params)),
             "s" => {
                 let position = node.attr_i64("p").unwrap_or(0);
                 if !matches!(position, 0 | 1) { return unsupported(index, tag, "unsupported SPST switch position"); }

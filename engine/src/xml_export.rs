@@ -355,6 +355,7 @@ fn encode_element(element: &CircuitElement, geometry: &Geometry) -> Result<Strin
             );
             Ok(format!("{custom_definition}{element_xml}"))
         }
+        "tunnel_diode" => Ok(attrs("TunnelDiode", geometry, &[])),
         "switch" => {
             let closed = p("closed", 0.0)?;
             if closed != 0.0 && closed != 1.0 {
@@ -867,6 +868,7 @@ mod tests {
             "diode",
             "led",
             "zener",
+            "tunnel_diode",
             "switch",
             "bjt",
             "mosfet",

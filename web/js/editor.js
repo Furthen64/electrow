@@ -52,6 +52,7 @@ export const PALETTE = [
   { label: "Diode", group: "Common", kind: "diode", defaults: {} },
   { label: "LED", group: "Common", kind: "led", defaults: {} },
   { label: "Zener", group: "Semiconductors", kind: "zener", defaults: {} },
+  { label: "Tunnel diode", group: "Semiconductors", kind: "tunnel_diode", defaults: {} },
   { label: "Switch", group: "Common", kind: "switch", defaults: {} },
   { label: "SPDT switch", group: "Common", kind: "switch_spdt", defaults: {} },
   { label: "Momentary push-button", group: "Common", kind: "switch", defaults: { momentary: 1, closed: 0 } },

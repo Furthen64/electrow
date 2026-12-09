@@ -508,6 +508,29 @@ fn custom_mosfet_xml_model_maps_editable_channel_and_body_parameters() {
 }
 
 #[test]
+fn tunnel_diode_imports_from_both_formats_and_round_trips() {
+    let text_import = falstad::parse_falstad_text(include_str!("../../tests/fixtures/19-tunnel-diode-text.txt")).unwrap();
+    let xml_import = electrow_engine::xml_import::parse_xml_import(include_str!("../../tests/fixtures/19-tunnel-diode-xml.xml")).unwrap();
+    for (format, document, unsupported) in [
+        ("text", text_import.document, text_import.unsupported),
+        ("xml", xml_import.document, xml_import.unsupported),
+    ] {
+        assert!(unsupported.is_empty(), "{format}: {unsupported:?}");
+        assert_eq!(document.elements[0].kind, "tunnel_diode");
+        let text_export = falstad::export_falstad_text(&document);
+        assert!(text_export.skipped.is_empty(), "{format}: {:?}", text_export.skipped);
+        let text_round_trip = falstad::parse_falstad_text(&text_export.text).unwrap();
+        assert!(text_round_trip.unsupported.is_empty(), "{format}: {:?}", text_round_trip.unsupported);
+        assert_eq!(text_round_trip.document.elements[0].kind, "tunnel_diode");
+        let xml_export = electrow_engine::xml_export::export_xml(&document);
+        assert!(xml_export.skipped.is_empty(), "{format}: {:?}", xml_export.skipped);
+        let xml_round_trip = electrow_engine::xml_import::parse_xml_import(&xml_export.text).unwrap();
+        assert!(xml_round_trip.unsupported.is_empty(), "{format}: {:?}", xml_round_trip.unsupported);
+        assert_eq!(xml_round_trip.document.elements[0].kind, "tunnel_diode");
+    }
+}
+
+#[test]
 fn named_diode_imports_match_equivalent_electrow_circuit() {
     let cases = [
         (
