@@ -776,7 +776,7 @@ pub(crate) fn parse_element(
             params.insert("turns_ratio".to_string(), ratio);
             params.insert("coupling_coefficient".to_string(), coupling);
             params.insert("initial_primary_current_a".to_string(), primary_current);
-            params.insert("initial_secondary_current_a".to_string(), secondary_current);
+            params.insert("initial_secondary_current_a".to_string(), if raw.flags & 4 != 0 { -secondary_current } else { secondary_current });
             params.insert(
                 "reverse_polarity".to_string(),
                 if raw.flags & 4 != 0 { 1.0 } else { 0.0 },
@@ -961,6 +961,7 @@ pub(crate) fn parse_element(
                     make_unsupported(raw, format!("bad switch position token {other:?}"))
                 })?,
             };
+            if !matches!(position, 0 | 1) { return Err(make_unsupported(raw, "unsupported SPST switch position")); }
             params.insert("closed".to_string(), if position == 0 { 1.0 } else { 0.0 });
             if let Some(momentary) = raw.tokens.get(1) {
                 match momentary.as_str() {

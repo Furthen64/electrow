@@ -641,7 +641,7 @@ fn process_element(
                 params.insert("turns_ratio".to_string(), ratio);
                 params.insert("coupling_coefficient".to_string(), coupling);
                 params.insert("initial_primary_current_a".to_string(), primary_current);
-                params.insert("initial_secondary_current_a".to_string(), secondary_current);
+                params.insert("initial_secondary_current_a".to_string(), if flags & 4 != 0 { -secondary_current } else { secondary_current });
                 params.insert(
                     "reverse_polarity".to_string(),
                     if flags & 4 != 0 { 1.0 } else { 0.0 },
@@ -1012,6 +1012,7 @@ fn process_element(
             }
             "s" => {
                 let position = node.attr_i64("p").unwrap_or(0);
+                if !matches!(position, 0 | 1) { return unsupported(index, tag, "unsupported SPST switch position"); }
                 params.insert("closed".to_string(), if position == 0 { 1.0 } else { 0.0 });
                 if let Some(resistance) = node.attr_f64("r") {
                     if resistance.is_finite() && resistance > 0.0 {
@@ -1601,7 +1602,7 @@ w 112 368 240 368 0
         );
         assert_eq!(
             transformer.params.get("initial_secondary_current_a"),
-            Some(&-0.02)
+            Some(&0.02)
         );
         assert_eq!(transformer.params.get("reverse_polarity"), Some(&1.0));
         assert_eq!(transformer.params.get("backward_euler"), Some(&0.0));

@@ -748,6 +748,7 @@ export class Editor {
         y,
         x2,
         y2,
+        flags: existing?.flags ?? geometry?.flags ?? 0,
         nodes: [...element.nodes],
         params: { ...(element.params || {}) },
         ...(element.winding_description ? { winding_description: element.winding_description } : {}),
@@ -772,6 +773,7 @@ export class Editor {
         y: geometry ? geometry.y1 : fallback.y,
         x2: geometry ? geometry.x2 : fallback.x2,
         y2: geometry ? geometry.y2 : fallback.y2,
+        flags: geometry?.flags ?? 0,
         nodes: [...element.nodes],
         params: { ...(element.params || {}) },
         ...(element.winding_description ? { winding_description: element.winding_description } : {}),
@@ -899,52 +901,52 @@ export class Editor {
             event.preventDefault();
             apply();
           }
-          if (element.kind === "relay_coil" || element.kind === "relay_contact") {
-            const row = document.createElement("label");
-            row.className = "prop-row";
-            const label = document.createElement("span");
-            label.textContent = "Relay identity";
-            const input = document.createElement("input");
-            input.type = "text";
-            input.className = "prop-input";
-            input.value = element.relay_id || "";
-            input.dataset.key = "relay_id";
-            input.placeholder = "shared-id";
-            const unit = document.createElement("span");
-            unit.className = "prop-unit";
-            unit.textContent = "pair";
-            const error = document.createElement("small");
-            error.className = "prop-error";
-            error.dataset.key = "relay_id";
-            row.append(label, input, unit, error);
-            fields.append(row);
-            const apply = async () => {
-              const value = input.value.trim();
-              if (!value) {
-                error.textContent = "required";
-                return;
-              }
-              const response = await this.transport.send("relay_id_edit", {
-                base_revision: this.transport.revision,
-                element_id: element.id,
-                relay_id: value,
-              });
-              if (!response.ok) {
-                error.textContent = response.error?.message || "invalid";
-                return;
-              }
-              element.relay_id = value;
-              error.textContent = "";
-              this.onDirty(true);
-              this.status(`Relay identity set to ${value}`);
-            };
-            input.addEventListener("change", apply);
-            input.addEventListener("keydown", (event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                apply();
-              }
-            });
+        });
+      }
+      if (element.kind === "relay_coil" || element.kind === "relay_contact") {
+        const row = document.createElement("label");
+        row.className = "prop-row";
+        const label = document.createElement("span");
+        label.textContent = "Relay identity";
+        const input = document.createElement("input");
+        input.type = "text";
+        input.className = "prop-input";
+        input.value = element.relay_id || "";
+        input.dataset.key = "relay_id";
+        input.placeholder = "shared-id";
+        const unit = document.createElement("span");
+        unit.className = "prop-unit";
+        unit.textContent = "pair";
+        const error = document.createElement("small");
+        error.className = "prop-error";
+        error.dataset.key = "relay_id";
+        row.append(label, input, unit, error);
+        fields.append(row);
+        const apply = async () => {
+          const value = input.value.trim();
+          if (!value) {
+            error.textContent = "required";
+            return;
+          }
+          const response = await this.transport.send("relay_id_edit", {
+            base_revision: this.transport.revision,
+            element_id: element.id,
+            relay_id: value,
+          });
+          if (!response.ok) {
+            error.textContent = response.error?.message || "invalid";
+            return;
+          }
+          element.relay_id = value;
+          error.textContent = "";
+          this.onDirty(true);
+          this.status(`Relay identity set to ${value}`);
+        };
+        input.addEventListener("change", apply);
+        input.addEventListener("keydown", (event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            apply();
           }
         });
       }

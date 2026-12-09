@@ -541,7 +541,7 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
                 fmt_number(inductance),
                 fmt_number(ratio),
                 fmt_number(param(element, "initial_primary_current_a").unwrap_or(0.0)),
-                fmt_number(param(element, "initial_secondary_current_a").unwrap_or(0.0)),
+                fmt_number(param(element, "initial_secondary_current_a").unwrap_or(0.0) * if flags & 4 != 0 { -1.0 } else { 1.0 }),
                 fmt_number(coupling)
             ))
         }
@@ -685,6 +685,9 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
             ))
         }
         "switch" => {
+            if param(element, "resistance_ohm").unwrap_or(1e-3) != 1e-3 {
+                return Err(SkipOrEmit::Skip("custom switch contact resistance is not represented in the supported text record; use XML or Electrow JSON".to_string()));
+            }
             let closed = param(element, "closed").unwrap_or(0.0);
             let position = if closed != 0.0 { 0 } else { 1 };
             Ok(format!(
@@ -770,6 +773,16 @@ mod tests {
             let imported = crate::falstad::parse_falstad_text(&exported.text).unwrap();
             assert_eq!(imported.document.elements[0].params["saturation_current_a"], 0.5);
         }
+    }
+
+    #[test]
+    fn text_switch_export_explicitly_skips_unrepresentable_contact_resistance() {
+        let switch = el("switch", "sw", 0, 0, 100, 0, HashMap::from([
+            ("closed".to_string(), 1.0), ("resistance_ohm".to_string(), 0.2),
+        ]));
+        let exported = export_falstad_text(&document(vec![switch]));
+        assert_eq!(exported.skipped.len(), 1);
+        assert!(exported.skipped[0].reason.contains("contact resistance"));
     }
 
     fn document(elements: Vec<CircuitElement>) -> CircuitDocument {
@@ -1086,7 +1099,7 @@ mod tests {
         assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
         assert_eq!(
             exported.text.lines().nth(1).unwrap(),
-            "T 0 0 0 100 14 0.01 2 0.1 -0.05 0.999"
+            "T 0 0 0 100 14 0.01 2 0.1 0.05 0.999"
         );
         let import = crate::falstad::parse_falstad_text(&exported.text).unwrap();
         let transformer = import

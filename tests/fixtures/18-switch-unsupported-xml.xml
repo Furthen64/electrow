@@ -1,0 +1,5 @@
+<circuit f="0" ts="5e-6" vr="10">
+  <S x="0 0 100 0" f="0" p="0" mm="false" li="1" th="2"/>
+  <S x="0 100 100 100" f="1" p="2" mm="false" li="0" th="2"/>
+  <S x="0 200 100 200" f="0" p="0" mm="false" li="0" th="3"/>
+</circuit>

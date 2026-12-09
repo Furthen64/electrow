@@ -4,6 +4,7 @@ function readVar(name, fallback) {
 }
 
 const COLORS = ["#6ee7ff", "#f6c86e", "#a8e6a1", "#ff9ecb", "#c3a6ff", "#9fb0c3"];
+const TIME_DIVISIONS = 4;
 
 export class Scope {
   constructor(canvas, capacity = 4096) {
@@ -465,6 +466,7 @@ export class Scope {
     this.dpr = window.devicePixelRatio || 1;
     this.canvas.width = Math.max(1, Math.round(rect.width * this.dpr));
     this.canvas.height = Math.max(1, Math.round(rect.height * this.dpr));
+    this.draw();
   }
 
   samples(signal) {
@@ -586,10 +588,10 @@ export class Scope {
       ctx.moveTo(left, gy);
       ctx.lineTo(right, gy);
     }
-    const division = this.windowSeconds / 4;
+    const division = (rolling ? this.windowSeconds : plotEnd - start) / TIME_DIVISIONS;
     const gridOffset = rolling ? (plotEnd % division) / division : 0;
-    for (let i = 0; i + gridOffset <= 4; i += 1) {
-      const gx = right - ((right - left) * (i + gridOffset)) / 4;
+    for (let i = 0; i + gridOffset <= TIME_DIVISIONS; i += 1) {
+      const gx = right - ((right - left) * (i + gridOffset)) / TIME_DIVISIONS;
       ctx.moveTo(gx, top);
       ctx.lineTo(gx, bottom);
     }
@@ -603,9 +605,17 @@ export class Scope {
       ctx.fillText(`${group.max.toPrecision(3)} ${unit}`, axis, top + 8);
       ctx.fillText(`${group.min.toPrecision(3)} ${unit}`, axis, bottom - 2);
     }
-    ctx.textAlign = "center";
-    ctx.fillText(`${(start * 1000).toFixed(2)} ms`, left + 20, bottom + 15);
-    ctx.fillText(`${(plotEnd * 1000).toFixed(2)} ms`, right - 20, bottom + 15);
+    const timeLabelY = bottom + 15;
+    const timeLabelWidth = Math.max(1, (right - left) / 3 - 4);
+    ctx.textAlign = "left";
+    ctx.fillText(`${(start * 1000).toFixed(2)} ms`, left, timeLabelY, timeLabelWidth);
+    ctx.textAlign = "right";
+    ctx.fillText(`${(plotEnd * 1000).toFixed(2)} ms`, right, timeLabelY, timeLabelWidth);
+    if (division > 0) {
+      ctx.textAlign = "center";
+      const milliseconds = Number((division * 1000).toPrecision(4));
+      ctx.fillText(`${milliseconds} ms/div`, (left + right) / 2, timeLabelY, timeLabelWidth);
+    }
     if (this.gapCount) {
       ctx.fillStyle = "#ff9b72";
       ctx.textAlign = "right";

@@ -78,7 +78,7 @@ Work:
 - [x] Add a three-terminal potentiometer (wiper ratio 0–1, exposed in the engine/model registry).
 - [x] Add live wiper widgets that update the ratio while the simulation runs; the widget edits the persisted `wiper_ratio` parameter and uses the existing importer/model parameter path.
 - [x] Provisional live-wiper implementation uses a draggable on-symbol handle and normal parameter sync; browser drag/save/reopen and real import fixtures still need exercising under 18.7.
-- [ ] Cover the potentiometer's text/XML variants with numeric and placement fixtures under 18.7.
+- [x] Cover supported unlinked potentiometer text/XML records with powered numerical fixtures and browser import/save/reopen checks. Linked sliders remain diagnostic-only.
 
 Acceptance checks:
 
@@ -92,16 +92,16 @@ Extend the existing SPST and SPDT switching with momentary and multi-pole varian
 Work:
 
 - [x] Add SPDT (changeover) switching with position 0/1 and per-pole resistance.
-- [ ] Add momentary (push-button) controls and DPDT/make-before-break variants, with defined state on reset, save/reopen and import.
+- [x] Add momentary (push-button) controls and timed DPDT/make-before-break variants. Momentary buttons reset/reopen released; DPDT reopens in its saved position and resets without transient overlap. SPST momentary import is supported; CircuitJS linked/center-off/multi-throw records remain explicit unsupported diagnostics.
 - [x] Provisional momentary control: SPST palette variant presses closed and releases open, including pointer cancel, with state sent through parameter sync.
 - [x] Provisional DPDT model: two ganged poles use common/pole-a/pole-b ordering on each side. Make-before-break overlaps both throws for `overlap_time_s` after a position change; timers advance on solver steps and reset starts in the configured position without overlap. This is an Electrow extension, not a CircuitJS import mapping.
-- [ ] Cover the switch text/XML variants with numeric and placement fixtures under 18.7.
+- [x] Cover supported SPST latching/momentary text/XML variants with powered numeric fixtures and palette workflows; unsupported linked, center-off and multi-throw `S` records have text/XML diagnostic fixtures. Custom contact resistance is explicit on text export; XML preserves it.
 
 Acceptance checks:
 
 - [x] Exercise momentary and changeover switches while running in the browser. Powered button press/release changes engine current from about 5 microamps to 5 mA and back; SPDT Properties toggling moves 5 V between throws while Run stays active.
 - [x] Verify DPDT pole order, timed overlap, release to the selected throw and reset against a numeric engine fixture.
-- [ ] Verify DPDT/make-before-break pole order and released state after reset and save/reopen.
+- [x] Verify both DPDT poles after save/reopen, overlap during transition, settled throws and reset without overlap through engine snapshots in the browser harness.
 
 ### 18.5 Coupled inductors, transformers and transmission lines
 
@@ -111,7 +111,7 @@ Work:
 
 - [x] Add coupled inductors and transformers with explicit polarity and turns ratio; transient fixtures cover polarity, turns ratio and loaded behavior.
 - [x] Add tapped/custom transformer windings and lossless transmission lines; custom winding descriptions support variable coils and taps, and transient checks cover transformer ratios plus line delay/reset.
-- [ ] Cover the transformer and transmission-line text/XML variants with placement fixtures under 18.7.
+- [x] Cover the transformer and transmission-line text/XML variants with powered placement fixtures under 18.7. Browser checks cover normal/reversed, tapped and custom transformers and transmission lines in both formats after save/reopen.
 
 Acceptance checks:
 
@@ -131,7 +131,7 @@ Acceptance checks:
 
 - [x] Add relay transient/model checks for coil drive, pickup, dropout hysteresis, NO/NC pin order and deterministic reset. Browser harness covers palette placement, relay property editing, terminal labels and transient use.
 - [x] Verify provisional delayed pickup timing in an engine transient fixture.
-- [ ] Verify delayed-relay dropout timing and browser save/reopen behavior against reference timing.
+- [x] Verify delayed-relay dropout timing and browser save/reopen behavior against reference timing. Engine timing regression checks filtered pickup/dropout against the reference exponential threshold timing; browser checks persist pickup/dropout delays and the shared paired-coil/contact workflow through save/reopen, then drive NO and release NC.
 
 ### 18.7 Shared placement, pins and import fixtures
 
@@ -139,12 +139,12 @@ Apply one consistent placement/edit and import contract across 18.1–18.6.
 
 Work:
 
-- [ ] Give each supported element named pins, a placement/edit workflow and fixtures for the text/XML variants it claims to import.
-- [ ] Report unimplemented variants explicitly through importer diagnostics and keep existing Electrow documents loadable when adding fields.
+- [x] Give each supported element named pins, a placement/edit workflow and fixtures for the text/XML variants it claims to import. Browser harness covers palette placement, named pins, property edits and save/reopen for the touched component families; claimed magnetic and line variants have powered text/XML fixtures.
+- [x] Report unimplemented variants explicitly through importer diagnostics and keep existing Electrow documents loadable when adding fields. Import fixtures exercise unsupported switch variants and prior compatibility tests cover legacy documents.
 
 Acceptance checks:
 
-- [ ] For every element touched by 18.1–18.6, place it from the palette, edit its properties, save/reopen the document, and exercise real text/XML records with numeric fixtures for every claimed variant.
+- [x] For every element touched by 18.1–18.6, place it from the palette, edit its properties, save/reopen the document, and exercise real text/XML records with numeric fixtures for every claimed variant. Verification: 164/164 browser checks passed, including paired-relay linking, persisted delay/resistance, powered pickup, and normally open/closed contact state.
 
 ## Verified follow-up evidence (2026-12-08)
 
@@ -186,7 +186,7 @@ remain diagnostic-only. Potentiometer text `174` and XML `pt` now import resista
 slider position and all three posts, using the file grid and orientation flags.
 Labels remain diagnostic-only; linked XML sliders and invalid geometry report
 unsupported records. Powered fixtures verify 7.97 V, native save/reopen, a live
-parameter edit and 2 V after reset. Browser import/save/reopen verification is pending.
+parameter edit and 2 V after reset. The completed 145-check browser run verified import/save/reopen for both formats.
 
 Further relay comparison (2026-12-09): `RelayCoilElm` does implement on-delay
 and off-delay modes. It filters absolute coil current with a 1 ms exponential
@@ -206,8 +206,11 @@ These three-repeat measurements are noisy and do not establish a general speedup
 
 Electrow entry points are [models.rs](../engine/src/models.rs), [solver.rs](../engine/src/solver.rs) and [circuit document types](../engine/src/circuit_doc/types.rs). CircuitJS behavior references include `CapacitorElm.java`, `InductorElm.java`, `PotElm.java`, `Adjustable.java`, `Switch2Elm.java`, `TransformerElm.java`, `TransLineElm.java` and `RelayElm.java`.
 
-Checkpoint status: work is intentionally paused and incomplete. The last fully
-completed browser run passed 145 enabled checks before the latest DPDT/relay
-and saturation-import changes. The subsequent browser run was interrupted on
-pause. Latest targeted inductor tests pass (10); final full verification and
-remaining unchecked subtasks are still required.
+Checkpoint status: complete. The last fully completed browser run passed 145
+enabled checks before the latest DPDT/relay and saturation-import changes. The
+subsequent browser run was interrupted on pause. Final verification on
+2026-12-09 passed 259 Rust unit tests (one
+ignored), 18 integration tests, HTTP smoke, all 26 API tests and 164/164 browser
+checks. The browser run confirms the corrected paired-relay workflow after
+save/reopen: matching `relay_id`, configured pickup delay and contact resistance,
+NO driven to approximately 5 V and NC held at ground.

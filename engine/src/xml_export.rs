@@ -321,9 +321,9 @@ fn encode_element(element: &CircuitElement, geometry: &Geometry) -> Result<Strin
                 ("ra", number(ratio)),
                 ("co", number(coupling)),
                 ("c0", number(p("initial_primary_current_a", 0.0)?)),
-                ("c1", number(p("initial_secondary_current_a", 0.0)?)),
+                ("c1", number(p("initial_secondary_current_a", 0.0)? * if p("reverse_polarity", 0.0)? == 1.0 { -1.0 } else { 1.0 })),
             ];
-            let flags = geometry.flags
+            let flags = (geometry.flags & !(2 | 4))
                 | if binary(p("backward_euler", 0.0)?, "backward_euler")? {
                     2
                 } else {

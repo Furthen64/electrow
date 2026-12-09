@@ -2310,6 +2310,12 @@ async function main() {
     limit.value = "2.5";
     limit.dispatchEvent(new Event("change", { bubbles: true }));
     await new Promise((resolve) => setTimeout(resolve, 300));
+    for (const [key, value] of [["initial_voltage_v", "1.25"], ["series_resistance_ohm", "12"]]) {
+      const field = [...document.querySelectorAll("#properties-panel .prop-input")].find((input) => input.dataset.key === key);
+      field.value = value;
+      field.dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
     const synced = await e.sync();
     return {
       placed: c?.params?.polarized === 1,
@@ -2338,7 +2344,8 @@ async function main() {
   const polarizedReloaded = (await exportElements()).find((item) => item.kind === "capacitor");
   results.push(report(
     "polarized capacitor configuration survives save/reopen",
-    polarizedReloaded?.params?.polarized === 1 && polarizedReloaded?.params?.max_reverse_voltage_v === 2.5,
+    polarizedReloaded?.params?.polarized === 1 && polarizedReloaded?.params?.max_reverse_voltage_v === 2.5 &&
+      polarizedReloaded?.params?.initial_voltage_v === 1.25 && polarizedReloaded?.params?.series_resistance_ohm === 12,
     JSON.stringify(polarizedReloaded?.params)
   ));
 
@@ -2545,6 +2552,43 @@ async function main() {
     JSON.stringify(reopenedDpdt?.params)
   ));
 
+  const dpdtTiming = await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    const d = e.document;
+    const sw = d.elements.find((item) => item.kind === "switch_dpdt");
+    const ground = d.elements.find((item) => item.kind === "ground")?.nodes[0] || "dpdt-gnd";
+    if (!d.elements.some((item) => item.kind === "ground")) d.add("ground", 800, 400, 800, 400, "dpdt-ground", null, [ground]);
+    const [ca, a1, b1, cb, a2, b2] = sw.nodes;
+    d.add("voltage_source", 800, 100, 800, 400, "dpdt-supply-a", { voltage_v: 10 }, [ca, ground]);
+    d.add("voltage_source", 900, 100, 900, 400, "dpdt-supply-b", { voltage_v: 5 }, [cb, ground]);
+    for (const [index, node] of [a1, b1, a2, b2].entries()) {
+      d.add("resistor", 1000 + index * 100, 100, 1000 + index * 100, 400, "dpdt-load-" + index, { resistance_ohm: 1000 }, [node, ground]);
+    }
+    await e.sync();
+    const step = async (steps) => {
+      const result = await window.__electrow.transport.send("step", { dt_s: 0.000005, steps });
+      const reply = await window.__electrow.transport.send("snapshot", {}, { silent: true });
+      return { ok: result.ok, values: [a1, b1, a2, b2].map((id) => reply.result?.nodes?.find((node) => node.id === id)?.voltage_v) };
+    };
+    const initial = await step(1);
+    d.setParam(sw.id, "position", 0);
+    await e.sync();
+    const overlap = await step(1);
+    const settled = await step(500);
+    await window.__electrow.transport.send("reset", {});
+    const reset = await step(1);
+    return { initial, overlap, settled, reset };
+  })()`);
+  const closeDpdtValues = (reading, expected) => reading.ok && reading.values.every((value, index) => Math.abs(value - expected[index]) < 0.0001);
+  results.push(report(
+    "reopened DPDT overlaps both poles during transition, settles and resets without overlap",
+    closeDpdtValues(dpdtTiming.initial, [0, 10, 0, 5]) &&
+      closeDpdtValues(dpdtTiming.overlap, [10, 10, 5, 5]) &&
+      closeDpdtValues(dpdtTiming.settled, [10, 0, 5, 0]) &&
+      closeDpdtValues(dpdtTiming.reset, [10, 0, 5, 0]),
+    JSON.stringify(dpdtTiming)
+  ));
+
   await evaluate("window.__electrow.editor.newCircuit()");
   await wait(300);
   await placeOnCanvas("SPDT switch");
@@ -2644,6 +2688,7 @@ async function main() {
   }
 
   for (const [label, kind, key, value, pinCount] of [
+    ["Capacitor", "capacitor", "series_resistance_ohm", 12, 2],
     ["Coupled inductors", "transformer", "coupling_coefficient", 0.85, 4],
     ["Transformer", "transformer", "turns_ratio", 3, 4],
     ["Tapped transformer", "tapped_transformer", "turns_ratio", 3, 5],
@@ -2718,6 +2763,123 @@ async function main() {
       JSON.stringify(importedPot)
     ));
   }
+
+  for (const [family, kind] of [
+    ["transformer", "transformer"], ["transformer-reversed", "transformer"], ["tapped-transformer", "tapped_transformer"],
+    ["custom-transformer", "custom_transformer"], ["transmission-line", "transmission_line"],
+  ]) {
+    for (const format of ["text", "xml"]) {
+      const extension = format === "text" ? "txt" : "xml";
+      const dump = fs.readFileSync(path.join(__dirname, "fixtures", `18-${family}-driven-${format}.${extension}`), "utf8");
+      await evaluate("window.__electrow.editor.newCircuit()");
+      await wait(300);
+      await evaluate(`document.getElementById('dump-input').value = ${JSON.stringify(dump)}; document.getElementById('dump-format').value = '${format}'`);
+      await click("btn-load-dump");
+      if (await evaluate("!document.getElementById('import-report').hidden")) await click("btn-import-confirm");
+      await dismissDiscardBanner();
+      await wait(400);
+      await evaluate("document.getElementById('file-name').value = 'task18-imported-magnetics'");
+      await click("btn-save-file");
+      await wait(500);
+      await evaluate("window.__electrow.editor.newCircuit()");
+      await wait(300);
+      await evaluate("document.getElementById('file-name').value = 'task18-imported-magnetics'");
+      await click("btn-load-file");
+      await wait(600);
+      const measured = await evaluate(`(async () => {
+        const e = window.__electrow.editor;
+        const element = e.document.elements.find((item) => item.kind === '${kind}');
+        const read = async (steps) => {
+          const step = await window.__electrow.transport.send("step", { dt_s: 0.000005, steps });
+          const response = await window.__electrow.transport.send("snapshot", {}, { silent: true });
+          const nodes = response.result?.nodes || [];
+          return { ok: step.ok, values: element.nodes.map((id) => nodes.find((node) => node.id === id)?.voltage_v) };
+        };
+        const early = await read(10);
+        const late = await read(40);
+        e.selected = element.id; e.view.selected = element.id; e.openProperties();
+        const pins = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((node) => node.textContent);
+        return { early, late, pins, flags: element.flags, reversed: element.params?.reverse_polarity };
+      })()`);
+      const v = measured.late.values;
+      let numeric;
+      if (kind === "transmission_line") {
+        const initial = measured.early.values;
+        numeric = Math.abs(initial[1] - initial[3]) < 1e-9 && Math.abs(v[1] - v[3] - 0.5) < 1e-6;
+      } else {
+        const primary = kind === "transformer" ? v[0] - v[2] : v[0] - v[1];
+        const secondary = kind === "transformer" ? v[1] - v[3]
+          : kind === "tapped_transformer" ? v[2] - v[4] : v[2] - v[3];
+        numeric = Math.abs(primary) > 0.9 && Math.abs(secondary / primary - (family === "transformer-reversed" ? -2 : 2)) < 0.02;
+        if (family === "transformer-reversed") numeric = numeric && (measured.flags & 4) !== 0 && measured.reversed === 1;
+      }
+      results.push(report(
+        `${format} ${family} import preserves named pins and powered measurements after save/reopen`,
+        measured.early.ok && measured.late.ok && measured.pins.length === (kind === "tapped_transformer" ? 5 : 4) && numeric,
+        JSON.stringify(measured)
+      ));
+    }
+  }
+
+  await evaluate("window.__electrow.editor.newCircuit()");
+  await wait(300);
+  await placeOnCanvas("Relay coil", -120, 0);
+  await placeOnCanvas("Relay contacts", 120, 0);
+  const pairedRelayConfigured = await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    const d = e.document;
+    const coil = d.elements.find((item) => item.kind === "relay_coil");
+    const contacts = d.elements.find((item) => item.kind === "relay_contact");
+    for (const item of [coil, contacts]) {
+      e.selected = item.id; e.view.selected = item.id; e.openProperties();
+      const parameter = item.kind === "relay_coil" ? "pickup_delay_s" : "resistance_ohm";
+      const parameterField = [...document.querySelectorAll("#properties-panel .prop-input")].find((input) => input.dataset.key === parameter);
+      parameterField.value = item.kind === "relay_coil" ? "0.002" : "0.02";
+      parameterField.dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const field = [...document.querySelectorAll("#properties-panel .prop-input")].find((input) => input.dataset.key === "relay_id");
+      if (!field) return false;
+      field.value = "browser-paired-relay";
+      field.dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+    const [a, b] = coil.nodes;
+    const [common, no, nc] = contacts.nodes;
+    d.add("ground", 800, 400, 800, 400, "pair-ground", null, [b]);
+    d.add("voltage_source", 800, 100, 800, 400, "pair-coil-source", { voltage_v: 48 }, [a, b]);
+    d.add("voltage_source", 900, 100, 900, 400, "pair-contact-source", { voltage_v: 5 }, [common, b]);
+    d.add("resistor", 1000, 100, 1000, 400, "pair-no-load", { resistance_ohm: 1000 }, [no, b]);
+    d.add("resistor", 1100, 100, 1100, 400, "pair-nc-load", { resistance_ohm: 1000 }, [nc, b]);
+    return (await e.sync()).ok && coil.relay_id === contacts.relay_id;
+  })()`);
+  await evaluate("document.getElementById('file-name').value = 'task18-paired-relay'");
+  await click("btn-save-file");
+  await wait(500);
+  await evaluate("window.__electrow.editor.newCircuit()");
+  await wait(300);
+  await evaluate("document.getElementById('file-name').value = 'task18-paired-relay'");
+  await click("btn-load-file");
+  await wait(600);
+  const pairedRelayReopened = await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    const coil = e.document.elements.find((item) => item.kind === "relay_coil");
+    const contacts = e.document.elements.find((item) => item.kind === "relay_contact");
+    const step = await window.__electrow.transport.send("step", { dt_s: 0.000005, steps: 1000 });
+    const reply = await window.__electrow.transport.send("snapshot", {}, { silent: true });
+    const voltage = (id) => reply.result?.nodes?.find((node) => node.id === id)?.voltage_v;
+    return { ok: step.ok, coilId: coil?.relay_id, contactId: contacts?.relay_id,
+      pickupDelay: coil?.params?.pickup_delay_s, contactResistance: contacts?.params?.resistance_ohm,
+      no: voltage(contacts.nodes[1]), nc: voltage(contacts.nodes[2]), ground: voltage(coil.nodes[1]) };
+  })()`);
+  results.push(report(
+    "palette relay coil and contacts link through Properties, reopen linked and drive the NO contact",
+    pairedRelayConfigured && pairedRelayReopened.ok && pairedRelayReopened.coilId === "browser-paired-relay" &&
+      pairedRelayReopened.contactId === pairedRelayReopened.coilId &&
+      pairedRelayReopened.pickupDelay === 0.002 && pairedRelayReopened.contactResistance === 0.02 &&
+      pairedRelayReopened.no - pairedRelayReopened.ground > 4.9 &&
+      Math.abs(pairedRelayReopened.nc - pairedRelayReopened.ground) < 0.01,
+    JSON.stringify(pairedRelayReopened)
+  ));
 
   const semiconductorEditor = await evaluate(`(async () => {
     const e = window.__electrow.editor;

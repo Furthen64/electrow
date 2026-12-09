@@ -72,10 +72,7 @@ export function transformerPosts(element) {
     x: Math.floor(first.x * (1 - f) + second.x * f + offset * gx / length + 0.48),
     y: Math.floor(first.y * (1 - f) + second.y * f + offset * gy / length + 0.48),
   });
-  let posts = [first, second, at(0), at(1)];
-  const reversed = element.params?.reverse_polarity === 1 || (flags & 4) !== 0;
-  if (reversed) posts = [posts[0], posts[3], posts[2], posts[1]];
-  return posts;
+  return [first, second, at(0), at(1)];
 }
 
 export function parseCustomWindingDescription(description) {
@@ -468,7 +465,7 @@ export function elementBox(element) {
 }
 
 function geometryOf(element) {
-  return { x1: element.x, y1: element.y, x2: element.x2, y2: element.y2 };
+  return { x1: element.x, y1: element.y, x2: element.x2, y2: element.y2, flags: element.flags ?? element.geometry?.flags ?? 0 };
 }
 
 function pushWire(elements, doc, a, b, na, nb) {
@@ -1030,7 +1027,8 @@ export class CircuitDocument {
           previous.x !== element.x ||
           previous.y !== element.y ||
           previous.x2 !== element.x2 ||
-          previous.y2 !== element.y2;
+          previous.y2 !== element.y2 ||
+          (previous.flags ?? 0) !== (element.flags ?? 0);
         if ((nodesChanged || geometryChanged) && windingChanged) {
           if (geometryChanged) {
             ops.push({ op: "connect", element_id: element.id, node_ids: [...previous.nodes], geometry });

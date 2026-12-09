@@ -359,7 +359,7 @@ T 100 100 100 200 12 0.01 2 0.05 -0.02 0.998
         );
         assert_eq!(
             transformer.params.get("initial_secondary_current_a"),
-            Some(&-0.02)
+            Some(&0.02)
         );
         assert_eq!(transformer.params.get("reverse_polarity"), Some(&1.0));
         assert_eq!(transformer.params.get("backward_euler"), Some(&0.0));

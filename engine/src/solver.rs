@@ -436,6 +436,7 @@ pub struct CircuitProfile {
 pub struct Circuit {
     pub elements: Vec<Element>,
     raw_nodes: HashMap<String, Vec<String>>,
+    dpdt_indices: Vec<usize>,
     pub node_ids: Vec<String>,
     node_index: HashMap<String, usize>,
     voltage_sources: Vec<String>,
@@ -1003,6 +1004,7 @@ impl Circuit {
         let mut circuit = Self {
             elements: Vec::new(),
             raw_nodes: HashMap::new(),
+            dpdt_indices: Vec::new(),
             node_ids: Vec::new(),
             node_index: HashMap::new(),
             voltage_sources: Vec::new(),
@@ -1661,6 +1663,13 @@ impl Circuit {
         self.elements[index] = candidate;
         self.raw_nodes.insert(element_id.to_string(), nodes);
         self.state.elements.remove(element_id);
+        // Rebuild every wire alias from client node IDs. The new winding nodes
+        // must not be mixed with other elements' previously merged node IDs.
+        for element in &mut self.elements {
+            if let Some(nodes) = self.raw_nodes.get(&element.id) {
+                element.nodes = nodes.clone();
+            }
+        }
         self.analyze();
         Ok(())
     }
@@ -1692,6 +1701,7 @@ impl Circuit {
     }
 
     pub fn analyze(&mut self) {
+        self.dpdt_indices = self.elements.iter().enumerate().filter_map(|(index, element)| (element.kind == "switch_dpdt").then_some(index)).collect();
         let profile_start = if self.perf.enabled {
             Some(Instant::now())
         } else {
@@ -3284,16 +3294,16 @@ impl Circuit {
         }
         for element in &self.elements {
             if element.kind == "switch_dpdt" {
-            let entry = state.elements.entry(element.id.clone()).or_default();
-            let target = element.params.get("position").copied().unwrap_or(0.0);
-            let enabled = element.params.get("make_before_break").copied().unwrap_or(0.0) == 1.0;
-            let duration = element.params.get("overlap_time_s").copied().unwrap_or(0.001);
-            entry.v4 = if !enabled || entry.v5 != 1.0 || dt <= 0.0 { 0.0 }
-                else if entry.g != target { (duration - dt).max(0.0) }
-                else { (entry.v4 - dt).max(0.0) };
-            entry.g = target;
-            entry.v5 = 1.0;
-            continue;
+                let entry = state.elements.entry(element.id.clone()).or_default();
+                let target = element.params.get("position").copied().unwrap_or(0.0);
+                let enabled = element.params.get("make_before_break").copied().unwrap_or(0.0) == 1.0;
+                let duration = element.params.get("overlap_time_s").copied().unwrap_or(0.001);
+                entry.v4 = if !enabled || entry.v5 != 1.0 || dt <= 0.0 || duration <= 0.0 { 0.0 }
+                    else if entry.g != target { (duration - dt).max(0.0) }
+                    else { (entry.v4 - dt).max(0.0) };
+                entry.g = target;
+                entry.v5 = 1.0;
+                continue;
             }
             if !matches!(element.kind.as_str(), "relay_coil" | "relay_spdt") {
                 continue;
@@ -3842,6 +3852,19 @@ impl Circuit {
             }
             let saved_dt = self.current_dt;
             let mut dt = self.current_dt;
+            for &index in &self.dpdt_indices {
+                let element = &self.elements[index];
+                if element.params.get("make_before_break") != Some(&1.0) { continue; }
+                let Some(state) = self.state.elements.get(&element.id) else { continue; };
+                if state.v5 != 1.0 { continue; }
+                let position = element.params.get("position").copied().unwrap_or(0.0);
+                let remaining = if position != state.g {
+                    element.params.get("overlap_time_s").copied().unwrap_or(0.001)
+                } else { state.v4 };
+                if remaining > 0.0 {
+                    dt = dt.min(remaining.max(self.settings.min_dt_s));
+                }
+            }
             let mut accepted = false;
             for _ in 0..=self.settings.max_halvings {
                 match self.attempt_step(dt) {
@@ -5573,6 +5596,15 @@ mod tests {
         let result = circuit.step(1e-6, 1);
         assert!(!result.failed, "{:?}", result.diagnostics);
         assert!(voltage(&circuit, "b1").abs() < 1e-9);
+        circuit.settings.max_dt_s = 1e-3;
+        param(&mut circuit, "sw", "position", 1.0);
+        let result = circuit.step(1e-3, 1);
+        assert!(!result.failed, "{:?}", result.diagnostics);
+        assert!((result.advanced_s - 3e-6).abs() < 1e-15, "overlap boundary must cap a large requested step");
+        let result = circuit.step(1e-3, 1);
+        assert!(!result.failed, "{:?}", result.diagnostics);
+        assert!(voltage(&circuit, "a1").abs() < 1e-9);
+        assert!((voltage(&circuit, "b1") - 10.0).abs() < 2e-5);
     }
 
     #[test]

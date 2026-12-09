@@ -511,6 +511,11 @@ const symbols = {
     };
     drawWinding(ctx, posts[0], posts[2], second, color);
     drawWinding(ctx, posts[1], posts[3], first, color);
+    const primaryDot = { x: posts[0].x * 0.8 + posts[2].x * 0.2, y: posts[0].y * 0.8 + posts[2].y * 0.2 };
+    const fraction = element.params?.reverse_polarity === 1 ? 0.8 : 0.2;
+    const secondaryDot = { x: posts[1].x * (1 - fraction) + posts[3].x * fraction, y: posts[1].y * (1 - fraction) + posts[3].y * fraction };
+    circle(ctx, primaryDot.x + 7, primaryDot.y, 3, color);
+    circle(ctx, secondaryDot.x - 7, secondaryDot.y, 3, color);
 
     const dx = second.x - first.x;
     const dy = second.y - first.y;
