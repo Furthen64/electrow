@@ -1,4 +1,4 @@
-import { GRID, snap, nodeId, formatEngineering, parseEngineering } from "./circuit.js";
+import { GRID, snap, nodeId, formatEngineering, parseEngineering, customTransformerTerminalNames } from "./circuit.js";
 
 export const PALETTE = [
   { label: "NPN", group: "Common", kind: "bjt", defaults: { pnp: 0 } },
@@ -53,10 +53,11 @@ export const PALETTE = [
   { label: "LED", group: "Common", kind: "led", defaults: {} },
   { label: "Zener", group: "Semiconductors", kind: "zener", defaults: {} },
   { label: "Switch", group: "Common", kind: "switch", defaults: {} },
+  { label: "SPDT switch", group: "Common", kind: "switch_spdt", defaults: {} },
   { label: "Momentary push-button", group: "Common", kind: "switch", defaults: { momentary: 1, closed: 0 } },
   { label: "DPDT switch (provisional)", group: "Common", kind: "switch_dpdt", defaults: {} },
   { label: "Standard SPDT relay", group: "Magnetics & lines", kind: "relay_spdt", defaults: {} },
-  { label: "Delayed SPDT relay (provisional)", group: "Magnetics & lines", kind: "relay_spdt", defaults: { pickup_delay_s: 0.01, dropout_delay_s: 0.01 } },
+  { label: "Delayed SPDT relay (provisional)", group: "Magnetics & lines", kind: "relay_spdt", defaults: { pickup_delay_s: 0.01, dropout_delay_s: 0.01, current_filter_s: 0.001 } },
   { label: "Relay coil", group: "Magnetics & lines", kind: "relay_coil", defaults: {} },
   { label: "Relay contacts", group: "Magnetics & lines", kind: "relay_contact", defaults: {} },
   { label: "Ground", group: "Common", kind: "ground", defaults: {} },
@@ -858,7 +859,9 @@ export class Editor {
     const terminals = panel.querySelector("[data-terminals]");
     if (terminals) {
       terminals.replaceChildren();
-      const names = registry?.terminals || element.nodes.map((n, i) => `t${i}`);
+      const names = element.kind === "custom_transformer"
+        ? customTransformerTerminalNames(element.winding_description || "1:1")
+        : registry?.terminals || element.nodes.map((n, i) => `t${i}`);
       element.nodes.forEach((node, index) => {
         const chip = document.createElement("span");
         chip.className = "terminal-chip";
@@ -1002,9 +1005,9 @@ export class Editor {
       this._pendingValues = previousValues;
     }
     const toggleBtn = panel.querySelector("[data-toggle-switch]");
-    if (toggleBtn) toggleBtn.hidden = element.kind !== "switch";
+    if (toggleBtn) toggleBtn.hidden = !["switch", "switch_spdt", "switch_dpdt"].includes(element.kind);
     const toggle = document.getElementById("btn-toggle-switch");
-    if (toggle) toggle.hidden = element.kind !== "switch";
+    if (toggle) toggle.hidden = !["switch", "switch_spdt", "switch_dpdt"].includes(element.kind);
     const presetRow = panel.querySelector("[data-preset]");
     const presets = this.presetsFor(element.kind);
     const names = Object.keys(presets);
@@ -1157,12 +1160,13 @@ export class Editor {
       return false;
     }
     const element = id ? this.document.find(id) : (this.selected ? this.document.find(this.selected) : null);
-    if (!element || element.kind !== "switch") {
+    if (!element || !["switch", "switch_spdt", "switch_dpdt"].includes(element.kind)) {
       this.status("Select a switch first");
       return false;
     }
-    const next = element.params.closed === 1 ? 0 : 1;
-    const token = this.document.setParams(element.id, { closed: next });
+    const key = element.kind === "switch" ? "closed" : "position";
+    const next = element.params[key] === 1 ? 0 : 1;
+    const token = this.document.setParams(element.id, { [key]: next });
     if (!token) return false;
     const result = await this.sync();
     if (result && !result.ok) {
@@ -1175,7 +1179,7 @@ export class Editor {
       this.status("Stale session refreshed from engine");
       return false;
     }
-    this.status(`${element.id} ${next ? "closed" : "open"}`);
+    this.status(element.kind === "switch" ? `${element.id} ${next ? "closed" : "open"}` : `${element.id} position ${next}`);
     this.refreshPropertiesPanel();
     return true;
   }
@@ -1211,6 +1215,9 @@ export class Editor {
       }
       if (element.kind === "switch") {
         addItem(element.params.closed === 1 ? "Open switch" : "Close switch", () => this.toggleSwitch(element.id));
+      }
+      if (["switch_spdt", "switch_dpdt"].includes(element.kind)) {
+        addItem("Change switch position", () => this.toggleSwitch(element.id));
       }
       if (element.kind === "wire") {
         addItem("Split wire here", () => this.splitWireAt(element.id, world.x, world.y));

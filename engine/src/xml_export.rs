@@ -251,10 +251,15 @@ fn encode_element(element: &CircuitElement, geometry: &Geometry) -> Result<Strin
                 )
             }
         }
-        "inductor" => numeric(
-            "l",
-            &[("l", positive(p("inductance_h", 1e-3)?, "inductance")?)],
-        ),
+        "inductor" => {
+            let mut g = geometry.clone();
+            g.flags = (g.flags & !2) | if p("integration_mode", 0.0)? == 1.0 { 2 } else { 0 };
+            Ok(attrs("l", &g, &[
+                attr_num("l", positive(p("inductance_h", 1e-3)?, "inductance")?),
+                attr_num("ic", p("initial_current_a", 0.0)?),
+                attr_num("isat", p("saturation_current_a", 0.0)?),
+            ]))
+        }
         "diode" | "led" | "zener" => {
             let model = matching_preset(&element.kind, element).ok_or_else(|| {
                 format!(
@@ -295,6 +300,7 @@ fn encode_element(element: &CircuitElement, geometry: &Geometry) -> Result<Strin
                 return Err("switch closed state must be 0 or 1".to_string());
             }
             let mut values = vec![("p", if closed == 1.0 { "0" } else { "1" }.to_string())];
+            values.push(("mm", if p("momentary", 0.0)? == 1.0 { "true" } else { "false" }.to_string()));
             if let Some(resistance) = element.params.get("resistance_ohm") {
                 if !resistance.is_finite() || *resistance <= 0.0 {
                     return Err("switch resistance must be positive and finite".to_string());
@@ -681,6 +687,30 @@ mod tests {
             .warnings
             .iter()
             .any(|warning| warning.contains("winding-current state is exported as zero")));
+    }
+
+    #[test]
+    fn inductor_initial_current_integration_and_saturation_round_trip() {
+        for mode in [0.0, 1.0] {
+            let mut inductor = element("l1", "inductor", None, &[
+                ("inductance_h", 0.1), ("initial_current_a", -0.3),
+                ("integration_mode", mode),
+            ]);
+            inductor.geometry.as_mut().unwrap().flags = if mode == 0.0 { 2 } else { 0 };
+            let mut document = CircuitDocument {
+                elements: vec![inductor], ..CircuitDocument::default()
+            };
+            let exported = export_xml(&document);
+            assert!(exported.skipped.is_empty());
+            let imported = crate::xml_import::parse_xml_import(&exported.text).unwrap();
+            assert_eq!(imported.document.elements[0].params["initial_current_a"], -0.3);
+            assert_eq!(imported.document.elements[0].params["integration_mode"], mode);
+            document.elements[0].params.insert("saturation_current_a".to_string(), 0.5);
+            let exported = export_xml(&document);
+            assert!(exported.skipped.is_empty());
+            let imported = crate::xml_import::parse_xml_import(&exported.text).unwrap();
+            assert_eq!(imported.document.elements[0].params["saturation_current_a"], 0.5);
+        }
     }
 
     #[test]

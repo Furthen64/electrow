@@ -1,0 +1,3 @@
+<circuit f="0" ts="5e-6" vr="10">
+  <pt x="0 0 100 0" f="0" ma="1000" po="0.25" sl="Gain" li="1"/>
+</circuit>

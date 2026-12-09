@@ -220,6 +220,32 @@ fn custom_transformer_posts(element: &CircuitElement, geometry: &Geometry) -> Ve
     points.into_iter().flatten().collect()
 }
 
+pub(crate) fn potentiometer_wiper_ratio(position: f64) -> f64 {
+    let slider = ((position - 0.005) / 0.0099).round().clamp(0.0, 100.0);
+    1.0 - (0.005 + 0.0099 * slider)
+}
+
+pub(crate) fn potentiometer_geometry(geometry: &mut Geometry, grid: i64) -> Result<f64, &'static str> {
+    if !coords_in_range(geometry) { return Err("potentiometer coordinates out of range"); }
+    let dx = geometry.x2 - geometry.x1;
+    let dy = geometry.y2 - geometry.y1;
+    let horizontal = (dx.abs() > dy.abs()) != (geometry.flags & 2 != 0);
+    let (length, mut offset) = if horizontal {
+        geometry.y2 = geometry.y1;
+        let length = dx.signum() * ((dx.abs() + 2 * grid - 1) / (2 * grid)) * 2 * grid;
+        geometry.x2 = geometry.x1 + length;
+        (length, if dx < 0 { -dy } else { dy })
+    } else {
+        geometry.x2 = geometry.x1;
+        let length = dy.signum() * ((dy.abs() + 2 * grid - 1) / (2 * grid)) * 2 * grid;
+        geometry.y2 = geometry.y1 + length;
+        (length, if dy > 0 { -dx } else { dx })
+    };
+    if length == 0 { return Err("zero-length potentiometer"); }
+    if offset == 0 { offset = if geometry.flags & 4 != 0 { grid } else { -grid }; }
+    Ok(offset as f64)
+}
+
 fn post_points(element: &CircuitElement) -> Result<Vec<(i64, i64)>, String> {
     let geometry = element
         .geometry
@@ -229,6 +255,14 @@ fn post_points(element: &CircuitElement) -> Result<Vec<(i64, i64)>, String> {
         return Err(format!("coordinate outside ±{MAX_COORD}"));
     }
     match element.kind.as_str() {
+        "potentiometer" => {
+            let start = (geometry.x1, geometry.y1);
+            let end = (geometry.x2, geometry.y2);
+            if start == end { return Err("zero-length potentiometer".to_string()); }
+            let offset = element.params.get("wiper_pin_offset").copied().unwrap_or(0.0);
+            let wiper = interp_point2(start, end, 0.5, -offset)[0];
+            Ok(vec![start, end, wiper])
+        }
         "bjt" => {
             let pnp = if element.params.get("pnp").copied().unwrap_or(0.0) == 1.0 {
                 -1
@@ -396,4 +430,41 @@ pub(crate) fn assign_nodes(
         elements.push(element);
     }
     (elements, failures)
+}
+
+#[cfg(test)]
+mod potentiometer_tests {
+    use super::*;
+
+    #[test]
+    fn loaded_slider_positions_follow_reference_quantization() {
+        for (position, ratio) in [(0.0, 0.995), (0.25, 0.7475), (0.5, 0.5), (1.0, 0.005)] {
+            assert!((potentiometer_wiper_ratio(position) - ratio).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn grid_rounding_orientation_and_offset_flags_preserve_reference_posts() {
+        for (x2, y2, flags, grid, end, expected_wiper) in [
+            (100, 0, 0, 16, (128, 0), (64, -16)),
+            (100, 0, 4, 16, (128, 0), (64, 16)),
+            (100, 0, 0, 8, (112, 0), (56, -8)),
+            (-100, 0, 0, 16, (-128, 0), (-64, 16)),
+            (0, 100, 0, 16, (0, 128), (16, 64)),
+            (0, -100, 0, 16, (0, -128), (-16, -64)),
+            (128, 32, 0, 16, (128, 0), (64, 32)),
+            (32, 128, 0, 16, (0, 128), (32, 64)),
+            (100, 32, 2, 16, (0, 32), (100, 16)),
+        ] {
+            let mut geometry = Geometry { x1: 0, y1: 0, x2, y2, flags };
+            let offset = potentiometer_geometry(&mut geometry, grid).unwrap();
+            assert_eq!((geometry.x2, geometry.y2), end);
+            let element = CircuitElement {
+                id: "pot".to_string(), kind: "potentiometer".to_string(), nodes: vec![],
+                params: HashMap::from([("wiper_pin_offset".to_string(), offset)]),
+                geometry: Some(geometry), winding_description: None, relay_id: None,
+            };
+            assert_eq!(post_points(&element).unwrap()[2], expected_wiper);
+        }
+    }
 }

@@ -81,7 +81,6 @@ document.getElementById("btn-apply-preset-props")?.addEventListener("click", asy
   if (!ok) showResult({ ok: false, error: { code: "bad_request", message: "Select a compatible component and preset" } });
 });
 
-document.getElementById("btn-toggle-switch")?.addEventListener("click", () => editor.toggleSwitch());
 
 document.addEventListener("click", (event) => {
   const menu = document.getElementById("context-menu");
@@ -1192,6 +1191,12 @@ bind("btn-reset", async () => {
   scope.clear();
   renderScopeChannels();
   await showResult(transport.send("reset"));
+  for (const element of editor.document.elements) {
+    if (element.kind === "switch" && element.params?.momentary === 1) {
+      editor.document.setParam(element.id, "closed", 0);
+    }
+  }
+  editor.view.draw();
 });
 bind("btn-snapshot", async () => await showResult(transport.send("snapshot")));
 

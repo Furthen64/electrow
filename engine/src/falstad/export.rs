@@ -505,13 +505,14 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
             if inductance <= 0.0 {
                 return Err(SkipOrEmit::Skip("inductance must be positive".to_string()));
             }
+            let flags = (geometry.flags & !2)
+                | if param(element, "integration_mode").unwrap_or(0.0) == 1.0 { 2 } else { 0 };
             Ok(format!(
-                "l {} {} {} {} 0 {}",
-                geometry.x1,
-                geometry.y1,
-                geometry.x2,
-                geometry.y2,
-                fmt_number(inductance)
+                "l {} {} {} {} {} {} 0 {} {}",
+                geometry.x1, geometry.y1, geometry.x2, geometry.y2, flags,
+                fmt_number(inductance),
+                fmt_number(param(element, "initial_current_a").unwrap_or(0.0)),
+                fmt_number(param(element, "saturation_current_a").unwrap_or(0.0))
             ))
         }
         "transformer" => {
@@ -687,8 +688,9 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
             let closed = param(element, "closed").unwrap_or(0.0);
             let position = if closed != 0.0 { 0 } else { 1 };
             Ok(format!(
-                "s {} {} {} {} 0 {position}",
-                geometry.x1, geometry.y1, geometry.x2, geometry.y2
+                "s {} {} {} {} 0 {position} {}",
+                geometry.x1, geometry.y1, geometry.x2, geometry.y2,
+                if param(element, "momentary").unwrap_or(0.0) == 1.0 { "true" } else { "false" }
             ))
         }
         _ => Err(SkipOrEmit::Skip(
@@ -744,6 +746,31 @@ pub fn export_falstad_text(document: &CircuitDocument) -> FalstadExport {
 mod tests {
     use super::*;
     use crate::circuit_doc::{CircuitDocument, CircuitElement, CircuitOptions, Geometry};
+
+    #[test]
+    fn inductor_initial_current_integration_and_saturation_round_trip() {
+        for mode in [0.0, 1.0] {
+            let mut inductor = el("inductor", "l1", 0, 0, 100, 0,
+                HashMap::from([
+                    ("inductance_h".to_string(), 0.1),
+                    ("initial_current_a".to_string(), -0.3),
+                    ("integration_mode".to_string(), mode),
+                ]));
+            // Parameter state overrides stale imported geometry flags.
+            inductor.geometry.as_mut().unwrap().flags = if mode == 0.0 { 2 } else { 0 };
+            let exported = export_falstad_text(&document(vec![inductor.clone()]));
+            assert!(exported.skipped.is_empty());
+            let imported = crate::falstad::parse_falstad_text(&exported.text).unwrap();
+            let params = &imported.document.elements[0].params;
+            assert_eq!(params["initial_current_a"], -0.3);
+            assert_eq!(params["integration_mode"], mode);
+            inductor.params.insert("saturation_current_a".to_string(), 0.5);
+            let exported = export_falstad_text(&document(vec![inductor]));
+            assert!(exported.skipped.is_empty());
+            let imported = crate::falstad::parse_falstad_text(&exported.text).unwrap();
+            assert_eq!(imported.document.elements[0].params["saturation_current_a"], 0.5);
+        }
+    }
 
     fn document(elements: Vec<CircuitElement>) -> CircuitDocument {
         CircuitDocument {

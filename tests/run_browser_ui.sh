@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Start a local backend and headless Chrome, run the browser UI harness, then clean up.
 # Output (screenshots and logs) goes to Temp/browser-ui/.
+# Set ELECTROW_TEST_UI_ERRORS=0 to skip deliberate UI-error scenarios.
 set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

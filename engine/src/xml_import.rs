@@ -473,6 +473,7 @@ fn process_element(
     index: usize,
     node: &XmlNode,
     max_time_step_s: f64,
+    grid_size: i64,
 ) -> ElementOutcome {
     if !node.children.is_empty() {
         return ElementOutcome {
@@ -485,7 +486,7 @@ fn process_element(
             warnings: Vec::new(),
         };
     }
-    let geometry = match geometry_from_attr(tag, index, node) {
+    let mut geometry = match geometry_from_attr(tag, index, node) {
         Ok(geometry) => geometry,
         Err(record) => {
             return ElementOutcome {
@@ -912,13 +913,42 @@ fn process_element(
             "pc" => {
                 parse_capacitor_xml(node, index, tag, geometry, &mut params, &mut warnings, true)
             }
+            "pt" => {
+                if node.attr_i64("li").unwrap_or(0) != 0 {
+                    return unsupported(index, tag, "linked potentiometer sliders are not imported");
+                }
+                let resistance = node.attr_f64("ma").unwrap_or(0.0);
+                let position = node.attr_f64("po").unwrap_or(0.5);
+                if resistance <= 0.0 || !resistance.is_finite() || !(0.0..=1.0).contains(&position) {
+                    return unsupported(index, tag, "invalid potentiometer resistance/position");
+                }
+                let offset = match crate::import_common::potentiometer_geometry(&mut geometry, grid_size) {
+                    Ok(offset) => offset,
+                    Err(reason) => return unsupported(index, tag, reason),
+                };
+                params.insert("resistance_ohm".to_string(), resistance);
+                params.insert("wiper_ratio".to_string(), crate::import_common::potentiometer_wiper_ratio(position));
+                params.insert("wiper_pin_offset".to_string(), offset);
+                if node.attr("sl").is_some() {
+                    warnings.push(format!("element {index}: potentiometer slider label is not imported"));
+                }
+                Ok(make_element(tag, "potentiometer", geometry, params))
+            }
             "l" => {
                 let Some(inductance) = node.attr_f64("l") else {
                     return unsupported(index, tag, "missing inductance attribute");
                 };
                 params.insert("inductance_h".to_string(), inductance);
+                params.insert("integration_mode".to_string(), if flags & 2 != 0 { 1.0 } else { 0.0 });
+                if let Some(initial) = node.attr_f64("ic") {
+                    params.insert("initial_current_a".to_string(), initial);
+                }
+                if let Some(saturation) = node.attr_f64("isat") {
+                    if !saturation.is_finite() || saturation < 0.0 { return unsupported(index, tag, "invalid saturation current"); }
+                    params.insert("saturation_current_a".to_string(), saturation);
+                }
                 let mut anything = false;
-                for attr in ["ic", "isat", "i"] {
+                for attr in ["i"] {
                     if let Some(value) = node.attr_f64(attr) {
                         if value != 0.0 {
                             anything = true;
@@ -930,7 +960,7 @@ fn process_element(
                         "element {index}: inductor initial state is not imported"
                     ));
                 }
-                if ["isat", "flags", "be", "backwardEuler"]
+                if ["flags", "be", "backwardEuler"]
                     .iter()
                     .any(|attribute| node.attr(attribute).is_some_and(|value| value != "0" && value != "false"))
                 {
@@ -992,12 +1022,16 @@ fn process_element(
                         ));
                     }
                 }
-                if node.attr("mm").is_some()
-                    || node.attr("lab").is_some()
-                    || node.attr("key").is_some()
-                {
+                if let Some(momentary) = node.attr("mm") {
+                    match momentary {
+                        "true" => { params.insert("momentary".to_string(), 1.0); }
+                        "false" => { params.insert("momentary".to_string(), 0.0); }
+                        _ => return unsupported(index, tag, "invalid switch momentary flag"),
+                    }
+                }
+                if node.attr("lab").is_some() || node.attr("key").is_some() {
                     warnings.push(format!(
-                        "element {index}: switch momentary/label/keyShortcut is not imported"
+                        "element {index}: switch label/keyShortcut is not imported"
                     ));
                 }
                 Ok(make_element("s", "switch", geometry, params))
@@ -1139,7 +1173,7 @@ pub fn parse_xml_import(text: &str) -> Result<XmlImport, DocDiagnostic> {
     let mut unsupported = Vec::new();
 
     for (index, child) in root.children.iter().enumerate() {
-        let outcome = process_element(&child.tag, index + 1, child, options.max_time_step_s);
+        let outcome = process_element(&child.tag, index + 1, child, options.max_time_step_s, if options.flags & 2 != 0 { 8 } else { 16 });
         warnings.extend(outcome.warnings);
         if let Some(record) = outcome.unsupported {
             unsupported.push(record);
@@ -1580,7 +1614,7 @@ w 112 368 240 368 0
         assert!(imported.unsupported.is_empty(), "{:?}", imported.unsupported);
         assert_eq!(imported.document.elements.len(), 1);
         assert_eq!(imported.document.elements[0].kind, "inductor");
-        assert!(imported.warnings.iter().any(|warning| warning.contains("initial state is not imported")));
+        assert_eq!(imported.document.elements[0].params.get("initial_current_a"), Some(&0.2));
         assert!(imported.warnings.iter().any(|warning| warning.contains("saturation/integration settings are not imported")));
     }
 

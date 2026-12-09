@@ -195,6 +195,12 @@ const symbols = {
     const value = element.params.resistance_ohm;
     label(ctx, `${formatValue(value)}Ω`, (x1 + x2) / 2 + px * 22, (y1 + y2) / 2 + py * 22, COLORS.resistor);
   },
+  switch_spdt(ctx, element) {
+    const [common, poleA, poleB] = terminalPoints(element);
+    const target = element.params?.position === 1 ? poleB : poleA;
+    line(ctx, common.x, common.y, target.x, target.y, 3, COLORS.switch);
+    for (const point of [common, poleA, poleB]) circle(ctx, point.x, point.y, 4, COLORS.switch);
+  },
   switch_dpdt(ctx, element) {
     const points = terminalPoints(element);
     const position = element.params?.position === 1 ? 1 : 0;
@@ -220,6 +226,8 @@ const symbols = {
     line(ctx, x1 + dx * 0.25 - px * 8, y1 + dy * 0.25 - py * 8, x1 + dx * 0.25, y1 + dy * 0.25, 2, COLORS.resistor);
     line(ctx, x1 + dx * 0.25, y1 + dy * 0.25, x1, y1, 2, COLORS.resistor);
     const position = 1 - ratio;
+    const post = terminalPoints(element)[2];
+    line(ctx, post.x, post.y, x1 + dx * position + px * 22, y1 + dy * position + py * 22, 2, COLORS.resistor);
     line(ctx, x1 + dx * position + px * 22, y1 + dy * position + py * 22, x1 + dx * position, y1 + dy * position, 2, COLORS.resistor);
     circle(ctx, x1 + dx * position + px * 22, y1 + dy * position + py * 22, 5, COLORS.accent);
     line(ctx, x1 + dx * 0.75, y1 + dy * 0.75, x2, y2, 2, COLORS.resistor);

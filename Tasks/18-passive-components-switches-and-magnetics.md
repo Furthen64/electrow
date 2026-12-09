@@ -18,6 +18,23 @@ Estimates are implementation estimates in focused engineer-days; integration and
 | 18.6 delayed relay | 2–3 days | Use explicit pickup/dropout delays and accepted-step timing state. Exact delay reset and event timing need reference comparison. |
 | 18.7 shared fixtures and workflow | 3–5 days | Add real text/XML fixture coverage for supported variants; unconfirmed variants remain diagnostic-only until formats are verified. |
 
+Reference inspection (2026-12-08): Vactrol `InductorElm` stores text fields
+`L, saved current, configured initial current, saturation current`; XML uses
+`l`, `ic`, `isat` and optional transient `i`. `Inductor.FLAG_BACK_EULER` is 2.
+Its effective-inductance curve matches Electrow's formula, but per-step update semantics match the inspected reference. Configured initial current and backward-Euler
+flag bit 2 are now imported from text/XML, with save/reopen/reset coverage;
+saved transient current remains diagnostic-only; saturation now imports and exports. Vactrol `Switch2Elm`
+represents ganged poles through linked SPDT elements, rather than Electrow's
+six-post DPDT element; it does not establish compatibility for simultaneous
+overlap mode. The inspected `RelayElm` has no explicit delay parameter, so
+Electrow's delay options must remain documented extensions until a matching
+reference model is identified.
+
+Verification progress: the relay solver regression now checks retention during
+a 10 ms dropout delay and release afterward, in addition to pickup, hysteresis,
+contact pin order and deterministic reset. Workspace tests, smoke and all 26
+API tests pass. Browser persistence and reference timing acceptance remain open.
+
 The estimates above are not compatibility claims. Track temporary assumptions in code/docs and replace them when reference behavior is available.
 
 ### 18.1 Capacitors
@@ -42,15 +59,15 @@ Complete the inductor family around the existing ideal inductor with configured 
 Work:
 
 - [x] Add explicit capacitor initial voltage and inductor initial current, with defined reset behavior and import semantics for saved state versus configured initial conditions (configured values only; saved transient state is not imported).
-- [x] Add provisional saturation and integration-mode options as document parameters; reset derives transient state from configured initial current and save/reopen retains the options. Import still reports saturation/integration records as unsupported pending format mapping.
-- [x] Provisional model uses a smooth current-dependent effective inductance and offers trapezoidal/backward-Euler integration. Importers emit diagnostics for unsupported saturation or integration flags. Replace these choices after comparison with CircuitJS `InductorElm`.
-- [ ] Cover the inductor's text/XML variants with numeric and placement fixtures under 18.7.
+- [x] Add provisional saturation and integration-mode options as document parameters; reset derives transient state from configured initial current and save/reopen retains the options. Import maps configured initial current and integration flag bit 2; saturation is mapped; saved transient state remains unimported.
+- [x] Provisional model uses a smooth current-dependent effective inductance and offers trapezoidal/backward-Euler integration. Importers emit diagnostics for unsupported saturation or nonstandard integration attributes. Replace these choices after comparison with CircuitJS `InductorElm`.
+- [x] Cover supported inductor text/XML initial-current and integration variants with numeric import, export round-trip and browser placement/edit/save/reopen fixtures. Saturation is now mapped; saved transient current remains explicitly unimported.
 
 Acceptance checks:
 
 - [x] Check an inductor with nonzero initial current through reset and save/reopen.
 - [x] Verify provisional saturation and trapezoidal/backward-Euler behavior against a numeric fixture.
-- [x] Check configured inductor saturation and integration-mode parameters survive save/reopen; XML/text fixture records explicitly report unsupported state/settings pending CircuitJS mapping.
+- [x] Check configured inductor saturation and integration-mode parameters survive save/reopen; XML/text fixtures preserve configured initial current and integration mode while reporting unimported saved transient state and nonstandard settings.
 
 ### 18.3 Potentiometers
 
@@ -66,7 +83,7 @@ Work:
 Acceptance checks:
 
 - [x] Sweep a potentiometer and check voltage at midpoint.
-- [ ] Drag a live wiper widget while running and confirm the ratio and circuit readouts update, then survive save/reopen.
+- [x] Drag a live wiper widget while running and confirm the ratio and circuit readouts update, then survive save/reopen. Browser regression verifies approximately 8 V at 80% of a 10 V divider. The electrical wiper post stays fixed while its handle moves.
 
 ### 18.4 Switches
 
@@ -77,13 +94,13 @@ Work:
 - [x] Add SPDT (changeover) switching with position 0/1 and per-pole resistance.
 - [ ] Add momentary (push-button) controls and DPDT/make-before-break variants, with defined state on reset, save/reopen and import.
 - [x] Provisional momentary control: SPST palette variant presses closed and releases open, including pointer cancel, with state sent through parameter sync.
-- [x] Provisional DPDT model: two ganged poles use common/pole-a/pole-b ordering on each side. Optional overlap mode stamps both throws; verify this against `Switch2Elm` before claiming CircuitJS parity.
+- [x] Provisional DPDT model: two ganged poles use common/pole-a/pole-b ordering on each side. Make-before-break overlaps both throws for `overlap_time_s` after a position change; timers advance on solver steps and reset starts in the configured position without overlap. This is an Electrow extension, not a CircuitJS import mapping.
 - [ ] Cover the switch text/XML variants with numeric and placement fixtures under 18.7.
 
 Acceptance checks:
 
-- [ ] Exercise momentary and changeover switches while running in the browser.
-- [x] Verify provisional DPDT pole order and simultaneous-overlap mode against a numeric engine fixture.
+- [x] Exercise momentary and changeover switches while running in the browser. Powered button press/release changes engine current from about 5 microamps to 5 mA and back; SPDT Properties toggling moves 5 V between throws while Run stays active.
+- [x] Verify DPDT pole order, timed overlap, release to the selected throw and reset against a numeric engine fixture.
 - [ ] Verify DPDT/make-before-break pole order and released state after reset and save/reopen.
 
 ### 18.5 Coupled inductors, transformers and transmission lines
@@ -129,6 +146,68 @@ Acceptance checks:
 
 - [ ] For every element touched by 18.1–18.6, place it from the palette, edit its properties, save/reopen the document, and exercise real text/XML records with numeric fixtures for every claimed variant.
 
+## Verified follow-up evidence (2026-12-08)
+
+- Browser harness: 143/143 enabled checks pass with
+  `ELECTROW_TEST_UI_ERRORS=0 ./tests/run_browser_ui.sh`. Deliberate UI-error
+  scenarios were skipped per repository instructions. Verified wiper drag and
+  save/reopen, momentary press/release, DPDT position/overlap save/reopen,
+  delayed-relay pickup/dropout configuration save/reopen, and named relay pins.
+  Live wiper voltage readouts and running switch acceptance remain open.
+- Fixed integrated relay metadata to expose both delay parameters; negative
+  delays are rejected during parameter/document validation. Engine document
+  regression covers delay persistence through save/reopen/reset.
+- Text/XML inductor fixtures map configured initial current and integration
+  flag bit 2. Export round-trip tests cover both modes, negative initial
+  current, overriding stale geometry flags, and saturation parameter round trips.
+  Saved transient state remains separate from configured initial conditions.
+- Hand-authored real-format text/XML inductor decay fixtures use 0.1 H,
+  100 ohms, zero source voltage, configured initial current 0.5 A and saved
+  transient current 9 A. The first 5 microsecond backward-Euler step must be
+  `0.5 / (1 + 100 * 5e-6 / 0.1)` A within 1e-10 A, including after reset.
+  `imported_inductor_uses_configured_current_for_backward_euler_decay` passes
+  for both fixtures. Records were authored from the documented field layout;
+  no reference source or catalog circuit was copied.
+- Momentary reset now releases the button in the engine and editor. Engine
+  regression confirms latching switches retain position during reset.
+- HTTP smoke and all 26 API tests pass. Full Rust run before the latest import additions: 245 unit tests and 18 integration tests passed
+  (one ignored).
+
+These checks do not complete 18.7: live measurement workflows, remaining
+cross-device placement/import fixtures, saturation iteration compatibility,
+and broader transition/retry coverage still require work.
+
+Momentary SPST text/XML import/export now maps the reference boolean flag
+(text token 2, XML `mm`). Engine load and document export normalize a momentary
+button to released; exporting during a live press does not alter live state.
+Hand-authored `18-momentary-text.txt` and `18-momentary-xml.xml` fixtures verify
+both formats and cross-format export round trips. Labels and keyboard shortcuts
+remain diagnostic-only. Potentiometer text `174` and XML `pt` now import resistance, reference-quantized
+slider position and all three posts, using the file grid and orientation flags.
+Labels remain diagnostic-only; linked XML sliders and invalid geometry report
+unsupported records. Powered fixtures verify 7.97 V, native save/reopen, a live
+parameter edit and 2 V after reset. Browser import/save/reopen verification is pending.
+
+Further relay comparison (2026-12-09): `RelayCoilElm` does implement on-delay
+and off-delay modes. It filters absolute coil current with a 1 ms exponential
+average and, once a delay starts, continues timing in the hysteresis band until
+the opposite threshold cancels it. Electrow now offers the same filter time constant through `current_filter_s`,
+and pending delays continue in that band. The delayed palette preset uses 1 ms;
+legacy documents default to no filter. Analytical pickup/dropout timing tests
+pass within two solver steps. Updated browser persistence verification remains pending.
+
+Release performance evidence is under `Temp/perf-task18-{baseline,current}.json`
+and `Temp/task18-perf-comparison.json`. After merging switch timer updates into
+the relay state pass, median wall times versus HEAD ranged from -12.7% to +17.2%
+across six short stepping cases; the largest slowdown was the BJT case (~1–2 ms).
+These three-repeat measurements are noisy and do not establish a general speedup.
+
 ## Reference entry points
 
 Electrow entry points are [models.rs](../engine/src/models.rs), [solver.rs](../engine/src/solver.rs) and [circuit document types](../engine/src/circuit_doc/types.rs). CircuitJS behavior references include `CapacitorElm.java`, `InductorElm.java`, `PotElm.java`, `Adjustable.java`, `Switch2Elm.java`, `TransformerElm.java`, `TransLineElm.java` and `RelayElm.java`.
+
+Checkpoint status: work is intentionally paused and incomplete. The last fully
+completed browser run passed 145 enabled checks before the latest DPDT/relay
+and saturation-import changes. The subsequent browser run was interrupted on
+pause. Latest targeted inductor tests pass (10); final full verification and
+remaining unchecked subtasks are still required.

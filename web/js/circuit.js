@@ -113,6 +113,20 @@ export function parseCustomWindingDescription(description) {
   return { windings, nodeCount: nextNode, separators };
 }
 
+export function customTransformerTerminalNames(description) {
+  const parsed = parseCustomWindingDescription(description);
+  if (!parsed) return [];
+  const names = Array.from({ length: parsed.nodeCount }, () => []);
+  let primary = 0;
+  let secondary = 0;
+  for (const winding of parsed.windings) {
+    const name = winding.primary ? `primary${++primary}` : `secondary${++secondary}`;
+    names[winding.nodeA].push(`${name}_a`);
+    names[winding.nodeB].push(`${name}_b`);
+  }
+  return names.map((parts) => parts.join("/"));
+}
+
 function offsetPoint(start, end, fraction, offset) {
   const dx = end.x - start.x;
   const dy = end.y - start.y;
@@ -177,9 +191,11 @@ export function terminalPoints(element) {
   const { kind, x, y, x2, y2 } = element;
   if (kind === "ground") return [{ x, y }];
   if (kind === "potentiometer") {
-    const ratio = Math.max(0, Math.min(1, Number(element.params?.wiper_ratio ?? 0.5)));
-    const position = 1 - ratio;
-    const wiper = { x: snap(x + (x2 - x) * position), y: snap(y + (y2 - y) * position) };
+    // The control moves along the symbol; the electrical post stays fixed.
+    const offset = Number(element.params?.wiper_pin_offset ?? 0);
+    const wiper = offset === 0
+      ? { x: snap((x + x2) / 2), y: snap((y + y2) / 2) }
+      : offsetPoint({ x, y }, { x: x2, y: y2 }, 0.5, offset);
     return [{ x, y }, { x: x2, y: y2 }, wiper];
   }
   if (kind === "relay_coil") return [{ x, y }, { x, y: y + GRID * 2 }];
@@ -971,7 +987,14 @@ export class CircuitDocument {
   loadElements(elements) {
     this.commit((current) => {
       current.length = 0;
-      for (const element of elements) current.push(clone([element])[0]);
+      for (const element of elements) {
+        const loaded = clone([element])[0];
+        if (loaded.nodes?.length) {
+          loaded._nodeOverrides = { ...loaded._nodeOverrides };
+          loaded.nodes.forEach((node, index) => { loaded._nodeOverrides[index] = node; });
+        }
+        current.push(loaded);
+      }
       let maxId = 0;
       for (const element of elements) {
         const match = /^d(\d+)$/.exec(element.id || "");

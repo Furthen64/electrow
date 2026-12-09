@@ -478,6 +478,12 @@ impl Engine {
                 }
             }
         }
+        // A held pointer is runtime interaction state, not a saved button press.
+        for element in &mut self.circuit.elements {
+            if element.kind == "switch" && element.params.get("momentary") == Some(&1.0) {
+                element.params.insert("closed".to_string(), 0.0);
+            }
+        }
         self.circuit.apply_initial_conditions();
 
         let options = document.options.clone();
@@ -696,7 +702,13 @@ impl Engine {
                 id: element.id.clone(),
                 kind: element.kind.clone(),
                 nodes: element.nodes.clone(),
-                params: element.params.clone(),
+                params: {
+                    let mut params = element.params.clone();
+                    if element.kind == "switch" && params.get("momentary") == Some(&1.0) {
+                        params.insert("closed".to_string(), 0.0);
+                    }
+                    params
+                },
                 winding_description: element.winding_description.clone(),
                 relay_id: element.relay_id.clone(),
                 geometry: self.layout.get(&element.id).cloned().or_else(|| {
@@ -2569,6 +2581,128 @@ w 112 368 240 368 0
     }
 
     #[test]
+    fn potentiometer_reference_formats_preserve_wiper_connection_and_divider_voltage() {
+        for (format, dump) in [
+            ("text", include_str!("../../tests/fixtures/18-potentiometer-divider-text.txt")),
+            ("xml", include_str!("../../tests/fixtures/18-potentiometer-divider-xml.xml")),
+        ] {
+            let mut engine = Engine::new();
+            engine.handle(&request("create", "create", &[]));
+            let loaded = engine.handle(&request("load", "load_circuit", &[
+                ("format", text(format)), ("dump", text(dump)),
+            ]));
+            assert_eq!(loaded.get("ok"), Some(&Value::Bool(true)), "{}", loaded.to_json());
+            let pot = engine.circuit.elements.iter().find(|e| e.kind == "potentiometer").unwrap();
+            let wiper = pot.nodes[2].clone();
+            assert_eq!(pot.params["wiper_pin_offset"], 32.0);
+            assert!((pot.params["wiper_ratio"] - 0.797).abs() < 1e-12);
+            let load = engine.circuit.elements.iter().find(|e| e.kind == "resistor").unwrap();
+            assert_eq!(wiper, load.nodes[0]);
+            let result = engine.circuit.step(5e-6, 2);
+            assert!(!result.failed, "{:?}", result.diagnostics);
+            let voltage = engine.circuit.node_voltage(&wiper).unwrap();
+            assert!((voltage - 7.97).abs() < 1e-4, "{format}: {voltage}");
+            let saved = circuit_doc::document_to_json(&engine.export_document()).to_json();
+            let loaded = engine.handle(&request("reopen", "load_circuit", &[
+                ("format", text("electrow-json")), ("dump", text(&saved)),
+            ]));
+            assert_eq!(loaded.get("ok"), Some(&Value::Bool(true)));
+            let pot = engine.circuit.elements.iter().find(|e| e.kind == "potentiometer").unwrap();
+            let id = pot.id.clone();
+            assert_eq!(pot.nodes[2], wiper);
+            engine.circuit.set_parameter(&id, "wiper_ratio", 0.2).unwrap();
+            engine.circuit.reset();
+            let result = engine.circuit.step(5e-6, 2);
+            assert!(!result.failed, "{:?}", result.diagnostics);
+            let voltage = engine.circuit.node_voltage(&wiper).unwrap();
+            assert!((voltage - 2.0).abs() < 1e-4, "{format} reopened edited voltage: {voltage}");
+        }
+    }
+
+    #[test]
+    fn unimplemented_potentiometer_formats_report_records_without_substitution() {
+        let text_import = falstad::parse_falstad_text(include_str!(
+            "../../tests/fixtures/18-potentiometer-unsupported-text.txt"
+        )).unwrap();
+        assert!(text_import.document.elements.is_empty());
+        assert_eq!(text_import.unsupported.len(), 1);
+        assert_eq!(text_import.unsupported[0].type_token, "174");
+        let xml_import = xml_import::parse_xml_import(include_str!(
+            "../../tests/fixtures/18-potentiometer-unsupported-xml.xml"
+        )).unwrap();
+        assert!(xml_import.document.elements.is_empty());
+        assert_eq!(xml_import.unsupported.len(), 1);
+        assert_eq!(xml_import.unsupported[0].type_token, "pt");
+    }
+
+    #[test]
+    fn imported_inductor_decay_matches_integration_and_saturation_settings() {
+        for (format, source) in [
+            ("text", include_str!("../../tests/fixtures/18-inductor-initial-decay-text.txt")),
+            ("xml", include_str!("../../tests/fixtures/18-inductor-initial-decay-xml.xml")),
+        ] {
+            for mode in [0.0, 1.0] {
+                for saturation in [0.0, 0.5] {
+                    let mut dump = source.to_string();
+                    if mode == 0.0 {
+                        dump = if format == "text" {
+                            dump.replace("l 100 0 0 100 2", "l 100 0 0 100 0")
+                        } else { dump.replace("f=\"2\" l=", "f=\"0\" l=") };
+                    }
+                    if saturation > 0.0 {
+                        dump = if format == "text" { dump.replace("9 0.5 0", "9 0.5 0.5") }
+                            else { dump.replace("ic=\"0.5\"", "ic=\"0.5\" isat=\"0.5\"") };
+                    }
+                    let mut engine = Engine::new();
+                    engine.handle(&request("create", "create", &[]));
+                    let loaded = engine.handle(&request("load", "load_circuit", &[
+                        ("format", text(format)), ("dump", text(&dump)),
+                    ]));
+                    assert_eq!(loaded.get("ok"), Some(&Value::Bool(true)), "{}", loaded.to_json());
+                    let id = engine.circuit.elements.iter().find(|e| e.kind == "inductor").unwrap().id.clone();
+                    engine.circuit.settings.adaptive = false;
+                    for _ in 0..2 {
+                        engine.circuit.reset();
+                        let outcome = engine.circuit.step(5e-6, 1);
+                        assert!(!outcome.failed, "{:?}", outcome.diagnostics);
+                        let current = engine.circuit.measurement(&id, "current").unwrap();
+                        // The reference evaluates L from the previous accepted current.
+                        let inductance = if saturation > 0.0 { 0.1 / 2.0 } else { 0.1 };
+                        let scale = if mode == 1.0 { 1.0 } else { 0.5 };
+                        let expected = 0.5 / (1.0 + 100.0 * 5e-6 * scale / inductance);
+                        assert!((current - expected).abs() < 1e-10, "{format}, mode {mode}, Isat {saturation}: {current} vs {expected}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn imported_inductor_configured_current_survives_save_reopen_and_reset() {
+        for (format, dump, expected) in [
+            ("text", include_str!("../../tests/fixtures/18-inductor-state-text.txt"), 0.3),
+            ("xml", include_str!("../../tests/fixtures/17-inductor-unsupported-state-xml.xml"), 0.2),
+        ] {
+            let mut engine = Engine::new();
+            engine.handle(&request("create", "create", &[]));
+            let loaded = engine.handle(&request("load", "load_circuit", &[
+                ("format", text(format)), ("dump", text(dump)),
+            ]));
+            assert_eq!(loaded.get("ok"), Some(&Value::Bool(true)), "{}", loaded.to_json());
+            let saved = engine.handle(&request("save", "export_circuit", &[]))
+                .get("result").unwrap().to_json();
+            let loaded = engine.handle(&request("reopen", "load_circuit", &[
+                ("format", text("electrow-json")), ("dump", text(&saved)),
+            ]));
+            assert_eq!(loaded.get("ok"), Some(&Value::Bool(true)));
+            engine.circuit.reset();
+            let inductor = engine.circuit.elements.iter().find(|e| e.kind == "inductor").unwrap();
+            assert_eq!(inductor.params.get("initial_current_a"), Some(&expected));
+            assert_eq!(inductor.params.get("integration_mode"), Some(&1.0));
+        }
+    }
+
+    #[test]
     fn inductor_initial_current_survives_document_save_and_reopen() {
         let doc = r#"{"format":"electrow-circuit","version":1,"circuit_id":"inductor",
           "elements":[{"id":"l1","kind":"inductor","nodes":["n1","gnd"],
@@ -2602,6 +2736,76 @@ w 112 368 240 368 0
         assert_eq!(inductor.params.get("initial_current_a"), Some(&0.5));
         assert_eq!(inductor.params.get("saturation_current_a"), Some(&0.8));
         assert_eq!(inductor.params.get("integration_mode"), Some(&1.0));
+    }
+
+    #[test]
+    fn momentary_switch_reference_formats_load_released_and_round_trip_flag() {
+        for (format, dump) in [
+            ("text", include_str!("../../tests/fixtures/18-momentary-text.txt")),
+            ("xml", include_str!("../../tests/fixtures/18-momentary-xml.xml")),
+        ] {
+            let mut engine = Engine::new();
+            engine.handle(&request("create", "create", &[]));
+            let loaded = engine.handle(&request("load", "load_circuit", &[
+                ("format", text(format)), ("dump", text(dump)),
+            ]));
+            assert_eq!(loaded.get("ok"), Some(&Value::Bool(true)), "{}", loaded.to_json());
+            let doc = engine.export_document();
+            assert_eq!(doc.elements[0].params["closed"], 0.0);
+            assert_eq!(doc.elements[0].params["momentary"], 1.0);
+            let text_export = falstad::export_falstad_text(&doc);
+            assert!(text_export.skipped.is_empty());
+            let parsed = falstad::parse_falstad_text(&text_export.text).unwrap();
+            assert_eq!(parsed.document.elements[0].params["momentary"], 1.0);
+            let xml_export = xml_export::export_xml(&doc);
+            assert!(xml_export.skipped.is_empty());
+            let parsed = xml_import::parse_xml_import(&xml_export.text).unwrap();
+            assert_eq!(parsed.document.elements[0].params["momentary"], 1.0);
+        }
+    }
+
+    #[test]
+    fn momentary_switch_document_reopens_released_and_export_does_not_release_live_press() {
+        let doc = r#"{"format":"electrow-circuit","version":1,"circuit_id":"button","elements":[
+          {"id":"button","kind":"switch","nodes":["a","b"],"params":{"momentary":1,"closed":1}}]}"#;
+        let mut engine = Engine::new();
+        engine.handle(&request("create", "create", &[]));
+        let loaded = engine.handle(&request("load", "load_circuit", &[
+            ("format", text("electrow-json")), ("dump", text(doc)),
+        ]));
+        assert_eq!(loaded.get("ok"), Some(&Value::Bool(true)));
+        assert_eq!(engine.circuit.elements[0].params["closed"], 0.0);
+        engine.circuit.set_parameter("button", "closed", 1.0).unwrap();
+        let saved = engine.export_document();
+        assert_eq!(saved.elements[0].params["closed"], 0.0);
+        assert_eq!(engine.circuit.elements[0].params["closed"], 1.0);
+    }
+
+    #[test]
+    fn delayed_relay_configuration_survives_document_round_trip_and_reset() {
+        let doc = r#"{"format":"electrow-circuit","version":1,"circuit_id":"delayed",
+          "elements":[{"id":"k1","kind":"relay_spdt",
+            "nodes":["coil","gnd","common","no","nc"],
+            "params":{"pickup_delay_s":0.02,"dropout_delay_s":0.03,"current_filter_s":0.001}}]}"#;
+        let mut engine = Engine::new();
+        engine.handle(&request("create", "create", &[]));
+        let loaded = engine.handle(&request("load", "load_circuit", &[
+            ("format", text("electrow-json")), ("dump", text(doc)),
+        ]));
+        assert_eq!(loaded.get("ok"), Some(&Value::Bool(true)), "{}", loaded.to_json());
+        let saved = engine.handle(&request("save", "export_circuit", &[]))
+            .get("result").unwrap().to_json();
+        let mut reopened = Engine::new();
+        reopened.handle(&request("create", "create", &[]));
+        let loaded = reopened.handle(&request("reopen", "load_circuit", &[
+            ("format", text("electrow-json")), ("dump", text(&saved)),
+        ]));
+        assert_eq!(loaded.get("ok"), Some(&Value::Bool(true)));
+        reopened.circuit.reset();
+        let relay = &reopened.circuit.elements[0];
+        assert_eq!(relay.params.get("pickup_delay_s"), Some(&0.02));
+        assert_eq!(relay.params.get("dropout_delay_s"), Some(&0.03));
+        assert_eq!(relay.params.get("current_filter_s"), Some(&0.001));
     }
 
     #[test]

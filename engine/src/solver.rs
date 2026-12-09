@@ -1971,6 +1971,11 @@ impl Circuit {
     }
 
     pub fn reset(&mut self) {
+        for element in &mut self.elements {
+            if element.kind == "switch" && element.params.get("momentary") == Some(&1.0) {
+                element.params.insert("closed".to_string(), 0.0);
+            }
+        }
         self.state = State::default();
         self.transmission_history.clear();
         self.time_s = 0.0;
@@ -2267,7 +2272,11 @@ impl Circuit {
                 }
                 "switch_dpdt" => {
                     let position = element.params.get("position").copied().unwrap_or(0.0);
-                    let overlap = element.params.get("make_before_break").copied().unwrap_or(0.0) == 1.0;
+                    let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
+                    let duration = element.params.get("overlap_time_s").copied().unwrap_or(0.001);
+                    let overlap = element.params.get("make_before_break").copied().unwrap_or(0.0) == 1.0
+                        && dt > 0.0 && duration > 0.0 && previous.v5 == 1.0
+                        && (previous.g != position || previous.v4 > 0.0);
                     let resistance = element.params.get("resistance_ohm").copied().unwrap_or(1e-3);
                     if resistance <= 0.0 || !resistance.is_finite() || !matches!(position, 0.0 | 1.0) {
                         return Err(Diagnostic::InvalidValue { element_id: element.id.clone(), parameter: "position/resistance_ohm".to_string() });
@@ -2426,8 +2435,9 @@ impl Circuit {
                         continue;
                     }
                     let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
-                    // Provisional Electrow saturation knee: smooth differential-inductance
-                    // roll-off. Replace with CircuitJS's exact constitutive curve when verified.
+                    // The Vactrol reference Inductor uses the same L0/(1+(I/Isat)^2)
+                    // curve. Electrow evaluates it from the previous accepted current;
+                    // nonlinear iteration and import compatibility remain separate work.
                     let ratio = if saturation_current > 0.0 { previous.i / saturation_current } else { 0.0 };
                     let inductance = nominal_inductance / (1.0 + ratio * ratio);
                     let (g, ieq) = if integration_mode == 1.0 {
@@ -3273,11 +3283,29 @@ impl Circuit {
             }
         }
         for element in &self.elements {
+            if element.kind == "switch_dpdt" {
+            let entry = state.elements.entry(element.id.clone()).or_default();
+            let target = element.params.get("position").copied().unwrap_or(0.0);
+            let enabled = element.params.get("make_before_break").copied().unwrap_or(0.0) == 1.0;
+            let duration = element.params.get("overlap_time_s").copied().unwrap_or(0.001);
+            entry.v4 = if !enabled || entry.v5 != 1.0 || dt <= 0.0 { 0.0 }
+                else if entry.g != target { (duration - dt).max(0.0) }
+                else { (entry.v4 - dt).max(0.0) };
+            entry.g = target;
+            entry.v5 = 1.0;
+            continue;
+            }
             if !matches!(element.kind.as_str(), "relay_coil" | "relay_spdt") {
                 continue;
             }
             let state_entry = state.elements.entry(element.id.clone()).or_default();
-            let current = state_entry.i.abs();
+            let raw_current = state_entry.i.abs();
+            let filter = element.params.get("current_filter_s").copied().unwrap_or(0.0);
+            let current = if filter > 0.0 && dt > 0.0 {
+                let alpha = (-dt / filter).exp();
+                alpha * state_entry.v3 + (1.0 - alpha) * raw_current
+            } else { raw_current };
+            state_entry.v3 = current;
             let pickup = element
                 .params
                 .get("pickup_current_a")
@@ -3291,6 +3319,10 @@ impl Circuit {
             let target = if current >= pickup {
                 Some(1.0)
             } else if current < dropout {
+                Some(0.0)
+            } else if state_entry.v5 > 0.0 {
+                Some(1.0)
+            } else if state_entry.v5 < 0.0 {
                 Some(0.0)
             } else {
                 None
@@ -5482,7 +5514,7 @@ mod tests {
     }
 
     #[test]
-    fn dpdt_switch_keeps_pole_order_and_overlap_mode() {
+    fn dpdt_switch_keeps_pole_order_and_timed_make_before_break() {
         let mut circuit = Circuit::new();
         circuit.apply_operations(vec![
             op_add("gnd", "ground", &["gnd"]),
@@ -5513,10 +5545,84 @@ mod tests {
         assert!((voltage(&circuit, "b2") - 5.0).abs() < 2e-5);
 
         param(&mut circuit, "sw", "make_before_break", 1.0);
+        param(&mut circuit, "sw", "overlap_time_s", 3e-6);
+        param(&mut circuit, "sw", "position", 0.0);
+        circuit.settings.adaptive = false;
         let result = circuit.step(1e-6, 1);
         assert!(!result.failed, "{:?}", result.diagnostics);
         assert!((voltage(&circuit, "a1") - 10.0).abs() < 2e-5);
         assert!((voltage(&circuit, "b1") - 10.0).abs() < 2e-5);
+        assert!((voltage(&circuit, "a2") - 5.0).abs() < 2e-5);
+        assert!((voltage(&circuit, "b2") - 5.0).abs() < 2e-5);
+        assert!((circuit.state.elements["sw"].v4 - 2e-6).abs() < 1e-15);
+        // Force an invalid stamp to verify retries cannot consume overlap time.
+        circuit.elements.iter_mut().find(|e| e.id == "sw").unwrap()
+            .params.insert("resistance_ohm".to_string(), -1.0);
+        let saved_time = circuit.time_s();
+        let result = circuit.step(1e-6, 1);
+        assert!(result.failed);
+        assert_eq!(circuit.time_s(), saved_time);
+        assert!((circuit.state.elements["sw"].v4 - 2e-6).abs() < 1e-15);
+        circuit.elements.iter_mut().find(|e| e.id == "sw").unwrap()
+            .params.insert("resistance_ohm".to_string(), 1e-3);
+        let result = circuit.step(1e-6, 5);
+        assert!(!result.failed, "{:?}", result.diagnostics);
+        assert!((voltage(&circuit, "a1") - 10.0).abs() < 2e-5);
+        assert!(voltage(&circuit, "b1").abs() < 1e-9);
+        circuit.reset();
+        let result = circuit.step(1e-6, 1);
+        assert!(!result.failed, "{:?}", result.diagnostics);
+        assert!(voltage(&circuit, "b1").abs() < 1e-9);
+    }
+
+    #[test]
+    fn filtered_relay_pickup_and_dropout_match_exponential_threshold_timing() {
+        let mut circuit = Circuit::new();
+        circuit.apply_operations(vec![
+            op_add("gnd", "ground", &["gnd"]),
+            op_add("drive", "voltage_source", &["drive", "gnd"]),
+            op_add("supply", "voltage_source", &["common", "gnd"]),
+            op_add("relay", "relay_spdt", &["drive", "gnd", "common", "no", "nc"]),
+            op_add("no-load", "resistor", &["no", "gnd"]),
+            op_add("nc-load", "resistor", &["nc", "gnd"]),
+        ]).unwrap();
+        param(&mut circuit, "drive", VOLT, 12.0);
+        param(&mut circuit, "supply", VOLT, 5.0);
+        param(&mut circuit, "relay", "resistance_ohm", 100.0);
+        // Coil settling is negligible compared with the reference's 1 ms filter.
+        param(&mut circuit, "relay", "inductance_h", 1e-6);
+        param(&mut circuit, "relay", "pickup_current_a", 0.05);
+        param(&mut circuit, "relay", "dropout_current_a", 0.02);
+        param(&mut circuit, "relay", "pickup_delay_s", 0.01);
+        param(&mut circuit, "relay", "dropout_delay_s", 0.01);
+        param(&mut circuit, "relay", "current_filter_s", 0.001);
+        circuit.settings.adaptive = false;
+        let dt = 5e-6;
+        let mut pickup_time = None;
+        for _ in 0..4000 {
+            let result = circuit.step(dt, 1);
+            assert!(!result.failed, "{:?}", result.diagnostics);
+            if circuit.state.elements["relay"].g == 1.0 {
+                pickup_time = Some(circuit.time_s());
+                break;
+            }
+        }
+        let expected_pickup = -0.001 * (1.0_f64 - 0.05 / 0.12).ln() + 0.01;
+        assert!((pickup_time.unwrap() - expected_pickup).abs() <= 2.0 * dt);
+        assert!(!circuit.step(dt, 10000).failed);
+        param(&mut circuit, "drive", VOLT, 0.0);
+        let dropout_start = circuit.time_s();
+        let mut dropout_time = None;
+        for _ in 0..4000 {
+            let result = circuit.step(dt, 1);
+            assert!(!result.failed, "{:?}", result.diagnostics);
+            if circuit.state.elements["relay"].g == 0.0 {
+                dropout_time = Some(circuit.time_s() - dropout_start);
+                break;
+            }
+        }
+        let expected_dropout = 0.001 * (0.12_f64 / 0.02).ln() + 0.01;
+        assert!((dropout_time.unwrap() - expected_dropout).abs() <= 2.0 * dt);
     }
 
     #[test]
@@ -5543,17 +5649,24 @@ mod tests {
         param(&mut circuit, "relay", "pickup_current_a", 0.05);
         param(&mut circuit, "relay", "dropout_current_a", 0.02);
         param(&mut circuit, "relay", "pickup_delay_s", 0.01);
+        param(&mut circuit, "relay", "current_filter_s", 0.001);
         param(&mut circuit, "relay", "contact_resistance_ohm", 0.01);
         param(&mut circuit, "no_load", OHM, 1000.0);
         param(&mut circuit, "nc_load", OHM, 1000.0);
         circuit.settings.adaptive = false;
-        let result = circuit.step(5e-6, 1000);
+        let result = circuit.step(5e-6, 1);
+        assert!(!result.failed, "{:?}", result.diagnostics);
+        let expected_average = (1.0 - (-result.advanced_s / 0.001).exp()) * circuit.state.elements["relay"].i.abs();
+        assert!((circuit.state.elements["relay"].v3 - expected_average).abs() < 1e-14);
+        let result = circuit.step(5e-6, 999);
         assert!(!result.failed, "{:?}", result.diagnostics);
         let current = circuit.measurement("relay", "current").unwrap();
         assert!(current > 0.05, "coil current {current}");
         assert_eq!(circuit.state.elements["relay"].g, 0.0, "pickup delay should hold contacts released");
         assert!(voltage(&circuit, "no") < 0.1);
         assert!(voltage(&circuit, "nc") > 4.9);
+        // A pending pickup must continue when current enters the hysteresis band.
+        param(&mut circuit, "coil_supply", VOLT, 3.0);
         let result = circuit.step(5e-6, 1500);
         assert!(!result.failed, "{:?}", result.diagnostics);
         assert_eq!(circuit.state.elements["relay"].g, 1.0, "relay should pick up after its delay");
@@ -5566,8 +5679,14 @@ mod tests {
         assert_eq!(circuit.state.elements["relay"].g, 1.0);
         assert!(voltage(&circuit, "no") > 4.9);
 
+        param(&mut circuit, "relay", "dropout_delay_s", 0.01);
         param(&mut circuit, "coil_supply", VOLT, 0.0);
         let result = circuit.step(5e-6, 1000);
+        assert!(!result.failed, "{:?}", result.diagnostics);
+        assert!(circuit.state.elements["relay"].i.abs() < 0.02);
+        assert_eq!(circuit.state.elements["relay"].g, 1.0, "dropout delay must retain energized contacts");
+        assert!(voltage(&circuit, "no") > 4.9);
+        let result = circuit.step(5e-6, 1500);
         assert!(!result.failed, "{:?}", result.diagnostics);
         assert!(circuit.state.elements["relay"].i.abs() < 0.02);
         assert_eq!(circuit.state.elements["relay"].g, 0.0);
@@ -5766,6 +5885,23 @@ mod tests {
         let closed_current = circuit.measurement("r1", "current").unwrap();
         assert!(closed_current > 0.0);
         assert!((voltage(&circuit, "n2")).abs() < 0.01);
+    }
+
+    #[test]
+    fn reset_releases_momentary_switch_and_preserves_latching_switch() {
+        let mut circuit = Circuit::new();
+        circuit.apply_operations(vec![
+            op_add("button", "switch", &["n1", "gnd"]),
+            op_add("latch", "switch", &["n2", "gnd"]),
+        ]).unwrap();
+        param(&mut circuit, "button", "momentary", 1.0);
+        param(&mut circuit, "button", "closed", 1.0);
+        param(&mut circuit, "latch", "closed", 1.0);
+        circuit.reset();
+        assert_eq!(circuit.elements[0].params["closed"], 0.0);
+        assert_eq!(circuit.elements[1].params["closed"], 1.0);
+        circuit.reset();
+        assert_eq!(circuit.elements[0].params["closed"], 0.0);
     }
 
     #[test]

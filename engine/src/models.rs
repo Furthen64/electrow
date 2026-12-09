@@ -58,6 +58,15 @@ static POTENTIOMETER_PARAMS: &[ParamSpec] = &[
         label: "Wiper position",
         unit: "1",
     },
+    ParamSpec {
+        key: "wiper_pin_offset",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Signed perpendicular distance of the fixed wiper pin from the resistor midpoint",
+        label: "Wiper pin offset",
+        unit: "grid",
+    },
 ];
 
 static SPDT_PARAMS: &[ParamSpec] = &[
@@ -88,7 +97,9 @@ static DPDT_PARAMS: &[ParamSpec] = &[
     ParamSpec { key: "resistance_ohm", default: 1e-3, positive: true, binary: false,
         description: "Closed contact resistance per pole (ohms)", label: "Contact resistance", unit: "ohm" },
     ParamSpec { key: "make_before_break", default: 0.0, positive: false, binary: true,
-        description: "Provisional static overlap mode: both throws conduct at the same time; not transition timing", label: "Static overlap mode (provisional)", unit: "1" },
+        description: "Both throws conduct briefly when position changes", label: "Make before break", unit: "1" },
+    ParamSpec { key: "overlap_time_s", default: 0.001, positive: false, binary: false,
+        description: "Accepted simulation time for contact overlap after changing position", label: "Overlap time", unit: "s" },
 ];
 
 static SWITCH_PARAMS: &[ParamSpec] = &[
@@ -176,6 +187,8 @@ static RELAY_COIL_PARAMS: &[ParamSpec] = &[
         label: "Dropout delay",
         unit: "s",
     },
+    ParamSpec { key: "current_filter_s", default: 0.0, positive: false, binary: false,
+        description: "Time constant for filtering absolute coil current; 0 disables filtering", label: "Current filter", unit: "s" },
 ];
 
 static RELAY_CONTACT_PARAMS: &[ParamSpec] = &[ParamSpec {
@@ -199,6 +212,9 @@ static RELAY_SPDT_CONTACT_RESISTANCE: ParamSpec = ParamSpec {
 };
 
 static RELAY_SPDT_PARAMS: &[ParamSpec] = &[
+    RELAY_COIL_PARAMS[6],
+    RELAY_COIL_PARAMS[4],
+    RELAY_COIL_PARAMS[5],
     RELAY_COIL_PARAMS[0],
     RELAY_COIL_PARAMS[1],
     RELAY_COIL_PARAMS[2],
@@ -2103,6 +2119,18 @@ mod tests {
     }
 
     #[test]
+    fn relay_delay_metadata_accepts_zero_and_rejects_negative_values() {
+        for kind in ["relay_coil", "relay_spdt"] {
+            for key in ["pickup_delay_s", "dropout_delay_s", "current_filter_s"] {
+                let spec = param_spec(kind, key).expect("relay delay must be editable and persisted");
+                assert_eq!(check_model_param_value(kind, spec, 0.0), None);
+                assert_eq!(check_model_param_value(kind, spec, 0.03), None);
+                assert!(check_model_param_value(kind, spec, -0.01).is_some());
+            }
+        }
+    }
+
+    #[test]
     fn custom_transformer_description_rejects_bad_separators_and_ratios() {
         for description in ["", "1:1:1", "1:0", "1,,1", "1:", ":1", "1e999:1"] {
             assert!(
@@ -2190,6 +2218,11 @@ pub fn check_model_param_value(kind: &str, spec: &ParamSpec, value: f64) -> Opti
         return Some(reason);
     }
     match (kind, spec.key) {
+        ("switch_dpdt", "overlap_time_s") if value < 0.0 => Some("must be nonnegative"),
+        ("potentiometer", "wiper_pin_offset") if value.abs() > 1e6 => Some("magnitude must be at most 1e6"),
+        ("relay_coil" | "relay_spdt", "pickup_delay_s" | "dropout_delay_s" | "current_filter_s") if value < 0.0 => {
+            Some("must be nonnegative")
+        }
         ("jfet", "idss_a") if value > 1e6 => Some("must be at most 1e6 A"),
         ("jfet", "pinch_off_v") if !(1e-6..=1e6).contains(&value) => {
             Some("must be in [1e-6, 1e6] V")

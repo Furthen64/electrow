@@ -110,7 +110,7 @@ pub fn parse_falstad_text(text: &str) -> Result<FalstadImport, DocDiagnostic> {
 
     let mut pending = Vec::new();
     for raw in &raw_elements {
-        match elements::parse_element(raw, &mut warnings) {
+        match elements::parse_element(raw, &mut warnings, if options.flags & 2 != 0 { 8 } else { 16 }) {
             Ok(element) => pending.push(PendingRecord {
                 line: raw.line,
                 type_token: raw.type_token.clone(),
@@ -412,7 +412,8 @@ r 100 100 100 200 0 1000
         assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
         assert_eq!(import.document.elements.len(), 1);
         assert_eq!(import.document.elements[0].kind, "inductor");
-        assert!(import.warnings.iter().any(|warning| warning.contains("inductor initial state/saturation is not imported")));
+        assert_eq!(import.document.elements[0].params.get("initial_current_a"), Some(&0.3));
+        assert!(import.warnings.iter().any(|warning| warning.contains("inductor saved transient state is not imported")));
     }
 
     #[test]

@@ -20,6 +20,7 @@ pub(crate) fn map_kind(raw: &RawElement) -> Option<&'static str> {
         "i" => Some("current_source"),
         "c" | "209" => Some("capacitor"),
         "l" => Some("inductor"),
+        "174" => Some("potentiometer"),
         "d" => Some("diode"),
         "162" => Some("led"),
         "z" => Some("zener"),
@@ -266,6 +267,7 @@ fn parse_capacitor(
 pub(crate) fn parse_element(
     raw: &RawElement,
     warnings: &mut Vec<String>,
+    grid_size: i64,
 ) -> Result<CircuitElement, UnsupportedRecord> {
     let mut kind = match map_kind(raw) {
         Some(kind) => kind,
@@ -277,7 +279,7 @@ pub(crate) fn parse_element(
         }
     };
 
-    let geometry = Geometry {
+    let mut geometry = Geometry {
         x1: raw.x1,
         y1: raw.y1,
         x2: raw.x2,
@@ -591,11 +593,36 @@ pub(crate) fn parse_element(
         "capacitor" => {
             parse_capacitor(raw, &mut params, warnings, raw.type_token == "209")?;
         }
+        "potentiometer" => {
+            let resistance = parse_f64_token(raw, &raw.tokens, 0, "resistance")?;
+            let position = parse_f64_token(raw, &raw.tokens, 1, "position")?;
+            if resistance <= 0.0 || !(0.0..=1.0).contains(&position) {
+                return Err(make_unsupported(raw, "invalid potentiometer resistance/position"));
+            }
+            let offset = crate::import_common::potentiometer_geometry(&mut geometry, grid_size)
+                .map_err(|reason| make_unsupported(raw, reason))?;
+            params.insert("resistance_ohm".to_string(), resistance);
+            params.insert("wiper_ratio".to_string(), crate::import_common::potentiometer_wiper_ratio(position));
+            params.insert("wiper_pin_offset".to_string(), offset);
+            if raw.tokens.len() > 2 {
+                warnings.push(format!("line {}: potentiometer slider label is not imported", raw.line));
+            }
+        }
         "inductor" => {
             let inductance = parse_f64_token(raw, &raw.tokens, 0, "inductance")?;
             params.insert("inductance_h".to_string(), inductance);
+            params.insert("integration_mode".to_string(), if raw.flags & 2 != 0 { 1.0 } else { 0.0 });
+            if raw.tokens.len() > 2 {
+                let initial = parse_f64_token(raw, &raw.tokens, 2, "configured initial current")?;
+                params.insert("initial_current_a".to_string(), initial);
+            }
+            if raw.tokens.len() > 3 {
+                let saturation = parse_f64_token(raw, &raw.tokens, 3, "saturation current")?;
+                if saturation < 0.0 { return Err(make_unsupported(raw, "negative saturation current")); }
+                params.insert("saturation_current_a".to_string(), saturation);
+            }
             warnings.push(format!(
-                "line {}: inductor initial state/saturation is not imported",
+                "line {}: inductor saved transient state is not imported",
                 raw.line
             ));
         }
@@ -935,11 +962,15 @@ pub(crate) fn parse_element(
                 })?,
             };
             params.insert("closed".to_string(), if position == 0 { 1.0 } else { 0.0 });
-            if raw.tokens.len() > 1 {
-                warnings.push(format!(
-                    "line {}: switch momentary/label is not imported",
-                    raw.line
-                ));
+            if let Some(momentary) = raw.tokens.get(1) {
+                match momentary.as_str() {
+                    "true" => { params.insert("momentary".to_string(), 1.0); }
+                    "false" => { params.insert("momentary".to_string(), 0.0); }
+                    _ => return Err(make_unsupported(raw, "invalid switch momentary flag")),
+                }
+            }
+            if raw.tokens.len() > 2 {
+                warnings.push(format!("line {}: switch label is not imported", raw.line));
             }
         }
         _ => unreachable!(),

@@ -42,6 +42,7 @@ function report(name, ok, detail = "") {
 
 async function main() {
   const options = parseArgs(process.argv);
+  const testUiErrors = process.env.ELECTROW_TEST_UI_ERRORS !== "0";
   const port = new URL(options.base).port;
   fs.mkdirSync(options.out, { recursive: true });
 
@@ -863,6 +864,7 @@ async function main() {
   results.push(report("run advances simulated time", parsedTime > 0.0001, afterRun.time));
   results.push(report("scope draws traces", afterRun.scopePixels > 10, `${afterRun.scopePixels} lit samples`));
 
+  if (testUiErrors) {
   // Break the circuit while running with the same drag path a user takes.
   await click("btn-run");
   await wait(600);
@@ -905,6 +907,8 @@ async function main() {
   results.push(report("reconnecting the component re-enables Run",
     repaired.status === "ready" && repaired.closedLoop === true && repaired.runDisabled === false,
     JSON.stringify(repaired)));
+  }
+
   await click("btn-reset");
   await evaluate("document.getElementById('scope').scrollIntoView({block:'center'})");
   await wait(200);
@@ -1028,6 +1032,7 @@ async function main() {
   const bjtAfter = (await exportElements()).find((e) => e.kind === "bjt");
   results.push(report("properties edit applies emission (engineering notation)", bjtAfter?.params?.emission === 2.5,
     String(bjtAfter?.params?.emission)));
+  if (testUiErrors) {
   await evaluate(`(() => {
     const input = [...document.querySelectorAll('#properties-panel .prop-input')].find((i) => i.dataset.key === 'emission');
     input.value = 'not-a-number';
@@ -1036,6 +1041,8 @@ async function main() {
   await wait(300);
   const propError = await evaluate(`[...document.querySelectorAll('#properties-panel .prop-error')].map((e) => e.textContent).join(' ')`);
   results.push(report("invalid value reported in properties editor", propError.includes("invalid"), propError));
+
+  }
 
   const propsName = "task12-properties";
   await evaluate(`document.getElementById('file-name').value = '${propsName}'`);
@@ -2213,6 +2220,7 @@ async function main() {
     groundHotkey.placementStarted && groundHotkey.placementCancelled && groundHotkey.ignoredWhileTyping,
     JSON.stringify(groundHotkey)));
 
+  if (testUiErrors) {
   const openLoop = await evaluate(`(async () => {
     const e = window.__electrow.editor;
     await e.newCircuit();
@@ -2237,6 +2245,8 @@ async function main() {
     openLoop.runDisabled === true,
     JSON.stringify(openLoop)
   ));
+
+  }
 
   const relayUi = await evaluate(`(async () => {
     const e = window.__electrow.editor;
@@ -2291,8 +2301,8 @@ async function main() {
   const polarizedUi = await evaluate(`(async () => {
     const e = window.__electrow.editor;
     const c = e.document.elements.find((item) => item.kind === "capacitor");
-    e.selected = c;
-    e.view.selected = c;
+    e.selected = c.id;
+    e.view.selected = c.id;
     e.openProperties();
     const terminals = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((item) => item.textContent);
     const fields = [...document.querySelectorAll("#properties-panel .prop-input")];
@@ -2311,7 +2321,7 @@ async function main() {
   })()`);
   results.push(report(
     "polarized capacitor places, exposes pins and editable max reverse voltage",
-    polarizedUi.placed && polarizedUi.terminals.includes("a") && polarizedUi.terminals.includes("b") &&
+    polarizedUi.placed && polarizedUi.terminals.some((pin) => pin.startsWith("a:")) && polarizedUi.terminals.some((pin) => pin.startsWith("b:")) &&
       polarizedUi.keys.includes("polarized") && polarizedUi.keys.includes("max_reverse_voltage_v") &&
       polarizedUi.editedLimit === 2.5 && polarizedUi.synced,
     JSON.stringify(polarizedUi)
@@ -2334,7 +2344,59 @@ async function main() {
 
   await evaluate("window.__electrow.editor.newCircuit()");
   await wait(300);
+  await placeOnCanvas("Inductor");
+  const inductorEdit = await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    const item = e.document.elements.find((candidate) => candidate.kind === "inductor");
+    e.selected = item.id; e.view.selected = item.id; e.openProperties();
+    const pins = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((node) => node.textContent);
+    for (const [key, value] of [["initial_current_a", "0.5"], ["integration_mode", "1"], ["saturation_current_a", "0.8"]]) {
+      const field = [...document.querySelectorAll("#properties-panel .prop-input")].find((input) => input.dataset.key === key);
+      field.value = value;
+      field.dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+    await e.sync();
+    return { pins, params: e.document.find(item.id).params };
+  })()`);
+  await evaluate("document.getElementById('file-name').value = 'task18-inductor'");
+  await click("btn-save-file");
+  await wait(500);
+  await evaluate("window.__electrow.editor.newCircuit()");
+  await wait(300);
+  await evaluate("document.getElementById('file-name').value = 'task18-inductor'");
+  await click("btn-load-file");
+  await wait(600);
+  const reopenedInductor = (await exportElements()).find((item) => item.kind === "inductor");
+  results.push(report(
+    "inductor named pins and edited initial current, integration and saturation survive save/reopen",
+    inductorEdit.pins.some((pin) => pin.startsWith("a:")) && inductorEdit.pins.some((pin) => pin.startsWith("b:")) &&
+      reopenedInductor?.params?.initial_current_a === 0.5 && reopenedInductor?.params?.integration_mode === 1 &&
+      reopenedInductor?.params?.saturation_current_a === 0.8,
+    JSON.stringify({ inductorEdit, reopened: reopenedInductor?.params })
+  ));
+  await evaluate("window.__electrow.editor.newCircuit()");
+  await wait(300);
   await placeOnCanvas("Potentiometer");
+  const potCircuitReady = await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    const d = e.document;
+    const pot = d.elements.find((item) => item.kind === "potentiometer");
+    const [a, b, wiper] = pot.nodes;
+    d.add("ground", 500, 300, 500, 300, "pot-ground", null, [b]);
+    d.add("voltage_source", 500, 100, 500, 300, "pot-supply", { voltage_v: 10 }, [a, b]);
+    d.add("resistor", 600, 100, 600, 300, "pot-load", { resistance_ohm: 1e9 }, [wiper, b]);
+    const synced = await e.sync();
+    const reply = await window.__electrow.transport.send("snapshot", {});
+    return { synced: synced.ok, closedLoop: reply.result?.closed_loop,
+      diagnostics: reply.result?.diagnostics, elements: d.elements.map((item) => ({ id: item.id, nodes: item.nodes, params: item.params })) };
+
+  })()`);
+  results.push(report("potentiometer divider syncs before live drag", potCircuitReady.synced && potCircuitReady.closedLoop, JSON.stringify(potCircuitReady)));
+  await click("btn-run");
+  await wait(400);
+  const potBeforeDrag = await evaluate(`(async () => (await window.__electrow.transport.send("snapshot", {}, { silent: true })).result)()`);
+  console.log("LIVE_POT_BEFORE " + JSON.stringify(potBeforeDrag));
   const potDragPoints = await evaluate(`(() => {
     const e = window.__electrow.editor;
     const pot = e.document.elements.find((item) => item.kind === "potentiometer");
@@ -2355,9 +2417,64 @@ async function main() {
     String(potWiper)
   ));
 
+  await wait(400);
+  const livePotReading = await evaluate(`(async () => {
+    const pot = window.__electrow.editor.document.find('${potDragPoints.id}');
+    const response = await window.__electrow.transport.send("snapshot", {}, { silent: true });
+    const snapshot = response.result;
+    return {
+      running: snapshot?.running,
+      voltage: snapshot?.nodes?.find((node) => node.id === pot.nodes[2])?.voltage_v,
+      time: snapshot?.time_s,
+    };
+  })()`);
+  results.push(report(
+    "live wiper drag updates running engine divider voltage to 8 V",
+    livePotReading.running === true && Math.abs(livePotReading.voltage - 8) < 0.02,
+    JSON.stringify(livePotReading)
+  ));
+  await click("btn-pause");
+  await wait(300);
+
+  const potName = "task18-live-wiper";
+  await evaluate(`document.getElementById('file-name').value = '${potName}'`);
+  await click("btn-save-file");
+  await wait(500);
+  await evaluate("window.__electrow.editor.newCircuit()");
+  await wait(300);
+  await evaluate(`document.getElementById('file-name').value = '${potName}'`);
+  await click("btn-load-file");
+  await wait(600);
+  const reopenedPot = (await exportElements()).find((item) => item.kind === "potentiometer");
+  results.push(report(
+    "dragged potentiometer wiper survives save/reopen",
+    Math.abs(reopenedPot?.params?.wiper_ratio - potWiper) < 1e-12,
+    JSON.stringify(reopenedPot?.params)
+  ));
+
   await evaluate("window.__electrow.editor.newCircuit()");
   await wait(300);
   await placeOnCanvas("Momentary push-button");
+  await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    const d = e.document;
+    const button = d.elements.find((item) => item.kind === "switch");
+    const [a, b] = button.nodes;
+    d.add("ground", 500, 300, 500, 300, "button-ground", null, [b]);
+    d.add("voltage_source", 500, 100, 500, 300, "button-source", { voltage_v: 5 }, ["button-drive", b]);
+    d.add("resistor", 600, 100, 600, 300, "button-series", { resistance_ohm: 1000 }, ["button-drive", a]);
+    d.add("resistor", 700, 100, 700, 300, "button-shunt", { resistance_ohm: 1e6 }, [a, b]);
+    await e.sync();
+    await window.__electrow.transport.send("snapshot", {});
+  })()`);
+  await click("btn-run");
+  await wait(400);
+  const readButton = () => evaluate(`(async () => {
+    const response = await window.__electrow.transport.send("snapshot", {}, { silent: true });
+    return { running: response.result?.running,
+      current: response.result?.measurements?.find((item) => item.id === "i:button-series")?.value };
+  })()`);
+  const buttonBefore = await readButton();
   const momentaryPoint = await evaluate(`(() => {
     const e = window.__electrow.editor;
     const item = e.document.elements.find((candidate) => candidate.kind === "switch");
@@ -2368,6 +2485,7 @@ async function main() {
   await mousePress(momentaryPoint.x, momentaryPoint.y);
   await wait(300);
   const momentaryPressed = await evaluate(`window.__electrow.editor.document.find('${momentaryPoint.id}')?.params?.closed`);
+  const buttonPressed = await readButton();
   await mouseRelease(momentaryPoint.x, momentaryPoint.y);
   await wait(350);
   const momentaryReleased = await evaluate(`window.__electrow.editor.document.find('${momentaryPoint.id}')?.params?.closed`);
@@ -2377,11 +2495,22 @@ async function main() {
     `${momentaryPressed} -> ${momentaryReleased}`
   ));
 
+  const buttonReleased = await readButton();
+  results.push(report(
+    "momentary press and release changes engine current while running",
+    buttonBefore.running && buttonPressed.running && buttonReleased.running &&
+      Math.abs(buttonBefore.current) < 0.00001 && buttonPressed.current > 0.0049 &&
+      Math.abs(buttonReleased.current) < 0.00001,
+    JSON.stringify({ buttonBefore, buttonPressed, buttonReleased })
+  ));
+  await click("btn-pause");
+  await wait(300);
+
   await placeOnCanvas("DPDT switch (provisional)", 0, 100);
   const dpdtUi = await evaluate(`(() => {
     const e = window.__electrow.editor;
     const item = e.document.elements.find((candidate) => candidate.kind === "switch_dpdt");
-    e.selected = item; e.view.selected = item.id; e.openProperties();
+    e.selected = item.id; e.view.selected = item.id; e.openProperties();
     return { pins: [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((node) => node.textContent),
       params: [...document.querySelectorAll("#properties-panel .prop-input")].map((input) => input.dataset.key) };
   })()`);
@@ -2392,6 +2521,102 @@ async function main() {
     JSON.stringify(dpdtUi)
   ));
 
+  const dpdtSaved = await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    const item = e.document.elements.find((candidate) => candidate.kind === "switch_dpdt");
+    e.document.setParam(item.id, "position", 1);
+    e.document.setParam(item.id, "make_before_break", 1);
+    e.document.setParam(item.id, "overlap_time_s", 0.002);
+    const synced = await e.sync();
+    return synced.ok;
+  })()`);
+  await evaluate("document.getElementById('file-name').value = 'task18-dpdt'");
+  await click("btn-save-file");
+  await wait(500);
+  await evaluate("window.__electrow.editor.newCircuit()");
+  await wait(300);
+  await evaluate("document.getElementById('file-name').value = 'task18-dpdt'");
+  await click("btn-load-file");
+  await wait(600);
+  const reopenedDpdt = (await exportElements()).find((item) => item.kind === "switch_dpdt");
+  results.push(report(
+    "DPDT position and overlap configuration survive save/reopen",
+    dpdtSaved && reopenedDpdt?.params?.position === 1 && reopenedDpdt?.params?.make_before_break === 1 && reopenedDpdt?.params?.overlap_time_s === 0.002,
+    JSON.stringify(reopenedDpdt?.params)
+  ));
+
+  await evaluate("window.__electrow.editor.newCircuit()");
+  await wait(300);
+  await placeOnCanvas("SPDT switch");
+  const spdtSetup = await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    const d = e.document;
+    const item = d.elements.find((candidate) => candidate.kind === "switch_spdt");
+    const [common, a, b] = item.nodes;
+    d.add("ground", 500, 300, 500, 300, "spdt-ground", null, ["spdt-gnd"]);
+    d.add("voltage_source", 500, 100, 500, 300, "spdt-supply", { voltage_v: 5 }, [common, "spdt-gnd"]);
+    d.add("resistor", 600, 100, 600, 300, "spdt-a", { resistance_ohm: 1000 }, [a, "spdt-gnd"]);
+    d.add("resistor", 700, 100, 700, 300, "spdt-b", { resistance_ohm: 1000 }, [b, "spdt-gnd"]);
+    await e.sync();
+    await window.__electrow.transport.send("snapshot", {});
+    e.selected = item.id; e.view.selected = item.id; e.openProperties();
+    return { id: item.id, a, b,
+      pins: [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((node) => node.textContent) };
+  })()`);
+  await click("btn-run");
+  await wait(400);
+  const readSpdt = () => evaluate(`(async () => {
+    const reply = await window.__electrow.transport.send("snapshot", {}, { silent: true });
+    const snapshot = reply.result;
+    const e = window.__electrow.editor;
+    return { running: snapshot?.running, selected: e.selected,
+      position: e.document.find('${spdtSetup.id}')?.params?.position,
+      buttonHidden: document.getElementById('btn-toggle-switch').hidden,
+      status: document.getElementById('editor-status')?.textContent,
+      a: snapshot?.nodes?.find((node) => node.id === '${spdtSetup.a}')?.voltage_v,
+      b: snapshot?.nodes?.find((node) => node.id === '${spdtSetup.b}')?.voltage_v };
+  })()`);
+  const spdtBefore = await readSpdt();
+  await evaluate("document.getElementById('btn-toggle-switch').click()");
+  await wait(500);
+  const spdtAfter = await readSpdt();
+  results.push(report(
+    "SPDT palette switch changes throw through properties while running",
+    spdtSetup.pins.length === 3 && spdtBefore.running && spdtAfter.running &&
+      spdtBefore.a > 4.9 && Math.abs(spdtBefore.b) < 0.01 &&
+      spdtAfter.b > 4.9 && Math.abs(spdtAfter.a) < 0.01,
+    JSON.stringify({ spdtBefore, spdtAfter, pins: spdtSetup.pins })
+  ));
+  await click("btn-pause");
+  await wait(300);
+  await evaluate("window.__electrow.editor.newCircuit()");
+  await wait(300);
+  await placeOnCanvas("Delayed SPDT relay (provisional)");
+  const delayedRelaySaved = await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    const item = e.document.elements.find((candidate) => candidate.kind === "relay_spdt");
+    e.document.setParam(item.id, "pickup_delay_s", 0.02);
+    e.document.setParam(item.id, "dropout_delay_s", 0.03);
+    const synced = await e.sync();
+    return synced.ok;
+  })()`);
+  await evaluate("document.getElementById('file-name').value = 'task18-delayed-relay'");
+  await click("btn-save-file");
+  await wait(500);
+  await evaluate("window.__electrow.editor.newCircuit()");
+  await wait(300);
+  await evaluate("document.getElementById('file-name').value = 'task18-delayed-relay'");
+  await click("btn-load-file");
+  await wait(600);
+  const reopenedDelayedRelay = (await exportElements()).find((item) => item.kind === "relay_spdt");
+  results.push(report(
+    "delayed relay pickup and dropout delays survive save/reopen",
+    delayedRelaySaved && reopenedDelayedRelay?.params?.pickup_delay_s === 0.02 &&
+      reopenedDelayedRelay?.params?.dropout_delay_s === 0.03 && reopenedDelayedRelay?.params?.current_filter_s === 0.001,
+    JSON.stringify(reopenedDelayedRelay?.params)
+  ));
+
+  if (testUiErrors) {
   const polarizedRating = await evaluate(`(async () => {
     const e = window.__electrow.editor;
     await e.newCircuit();
@@ -2415,6 +2640,84 @@ async function main() {
     polarizedRating.synced && polarizedRating.stepOk && polarizedRating.capExists && polarizedRating.rated,
     JSON.stringify(polarizedRating)
   ));
+
+  }
+
+  for (const [label, kind, key, value, pinCount] of [
+    ["Coupled inductors", "transformer", "coupling_coefficient", 0.85, 4],
+    ["Transformer", "transformer", "turns_ratio", 3, 4],
+    ["Tapped transformer", "tapped_transformer", "turns_ratio", 3, 5],
+    ["Custom transformer", "custom_transformer", "inductance_h", 0.25, 4],
+    ["Transmission line", "transmission_line", "delay_s", 0.002, 4],
+  ]) {
+    await evaluate("window.__electrow.editor.newCircuit()");
+    await wait(300);
+    await placeOnCanvas(label);
+    const edited = await evaluate(`(async () => {
+      const e = window.__electrow.editor;
+      const item = e.document.elements.find((candidate) => candidate.kind === '${kind}');
+      e.selected = item.id; e.view.selected = item.id; e.openProperties();
+      const pins = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((node) => node.textContent);
+      const field = [...document.querySelectorAll("#properties-panel .prop-input")].find((input) => input.dataset.key === '${key}');
+      field.value = '${value}';
+      field.dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return { synced: (await e.sync()).ok, pins };
+    })()`);
+    await evaluate("document.getElementById('file-name').value = 'task18-magnetics-workflow'");
+    await click("btn-save-file");
+    await wait(500);
+    await evaluate("window.__electrow.editor.newCircuit()");
+    await wait(300);
+    await evaluate("document.getElementById('file-name').value = 'task18-magnetics-workflow'");
+    await click("btn-load-file");
+    await wait(600);
+    const reopened = (await exportElements()).find((item) => item.kind === kind);
+    results.push(report(
+      `${label} places with named pins and edited ${key} survives save/reopen`,
+      edited.synced && edited.pins.length === pinCount && reopened?.params?.[key] === value &&
+        (kind !== "custom_transformer" || (edited.pins.some((pin) => pin.startsWith("primary1_a:")) && edited.pins.some((pin) => pin.startsWith("secondary1_a:")))),
+      JSON.stringify({ edited, params: reopened?.params })
+    ));
+  }
+
+  for (const [format, filename] of [
+    ["text", "18-potentiometer-divider-text.txt"],
+    ["xml", "18-potentiometer-divider-xml.xml"],
+  ]) {
+    await evaluate("window.__electrow.editor.newCircuit()");
+    await wait(300);
+    const dump = fs.readFileSync(path.join(__dirname, "fixtures", filename), "utf8");
+    await evaluate(`document.getElementById('dump-input').value = ${JSON.stringify(dump)}; document.getElementById('dump-format').value = '${format}'`);
+    await click("btn-load-dump");
+    const reportVisible = await evaluate("!document.getElementById('import-report').hidden");
+    if (reportVisible) await click("btn-import-confirm");
+    await dismissDiscardBanner();
+    await wait(500);
+    await evaluate("document.getElementById('file-name').value = 'task18-imported-pot'");
+    await click("btn-save-file");
+    await wait(500);
+    await evaluate("window.__electrow.editor.newCircuit()");
+    await wait(300);
+    await evaluate("document.getElementById('file-name').value = 'task18-imported-pot'");
+    await click("btn-load-file");
+    await wait(600);
+    const importedPot = await evaluate(`(async () => {
+      const e = window.__electrow.editor;
+      const pot = e.document.elements.find((item) => item.kind === "potentiometer");
+      const step = await window.__electrow.transport.send("step", { dt_s: 0.000005, steps: 2 });
+      const reply = await window.__electrow.transport.send("snapshot", {}, { silent: true });
+      return { params: pot?.params, nodes: pot?.nodes,
+        voltage: reply.result?.nodes?.find((node) => node.id === pot?.nodes[2])?.voltage_v,
+        stepped: step.ok };
+    })()`);
+    results.push(report(
+      `${format} potentiometer import preserves offset wiper and divider voltage after save/reopen`,
+      importedPot.stepped && importedPot.nodes?.length === 3 && importedPot.params?.wiper_pin_offset === 32 &&
+        Math.abs(importedPot.voltage - 7.97) < 0.0001,
+      JSON.stringify(importedPot)
+    ));
+  }
 
   const semiconductorEditor = await evaluate(`(async () => {
     const e = window.__electrow.editor;
@@ -2519,12 +2822,17 @@ async function main() {
     window.showOpenFilePicker = async () => [handle];
     document.querySelector('#menu-file [data-menu-action="open"]').click();
     await new Promise((resolve) => setTimeout(resolve, 450));
+    if (!document.getElementById("discard-warning").hidden) {
+      document.getElementById("btn-discard-confirm").click();
+      await new Promise((resolve) => setTimeout(resolve, 450));
+    }
     const opened = await window.__electrow.transport.send("export_circuit", {}, { silent: true });
     const initialCount = opened.result?.elements?.length || 0;
     const e = window.__electrow.editor;
     e.document.add("resistor", 600, 100, 700, 100);
     await e.sync();
     e.onDirty(true);
+    document.activeElement?.blur();
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true, bubbles: true }));
     await new Promise((resolve) => setTimeout(resolve, 450));
     const saveWroteJson = Boolean(written) && JSON.parse(written).format === "electrow-circuit";
@@ -2557,7 +2865,9 @@ async function main() {
     window.showSaveFilePicker = undefined;
     HTMLAnchorElement.prototype.click = function() { downloadName = this.download; };
     document.querySelector('#menu-file [data-menu-action="save-as"]').click();
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    for (let attempt = 0; attempt < 100 && !downloadName; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
     window.showSaveFilePicker = originalSave;
     HTMLAnchorElement.prototype.click = originalAnchorClick;
     return downloadName;
@@ -2569,6 +2879,7 @@ async function main() {
     localSaveFallback
   ));
 
+  if (testUiErrors) {
   const repro = await evaluate(`(async () => {
     const e = window.__electrow.editor;
     const d = window.__electrow.documentModel;
@@ -2592,6 +2903,8 @@ async function main() {
     return { src: src.id, initial, steps };
   })()`);
   console.log('REPRO_POST_DRAG ' + JSON.stringify(repro));
+
+  }
 
   results.push(report("no page exceptions", pageErrors.length === 0, pageErrors.slice(0, 2).join("; ").slice(0, 300)));
 
