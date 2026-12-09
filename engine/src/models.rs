@@ -396,6 +396,19 @@ static SCR_PARAMS: &[ParamSpec] = &[
     },
 ];
 
+static DIAC_PARAMS: &[ParamSpec] = &[
+    ParamSpec { key: "breakover_voltage_v", default: 30.0, positive: true, binary: false,
+        description: "Magnitude of the bidirectional breakover voltage (V)", label: "Breakover voltage", unit: "V" },
+    ParamSpec { key: "holding_current_a", default: 5e-3, positive: true, binary: false,
+        description: "Current below which the conducting state resets (A)", label: "Holding current", unit: "A" },
+    ParamSpec { key: "on_voltage_v", default: 1.0, positive: true, binary: false,
+        description: "Piecewise-linear on-state voltage drop magnitude (V)", label: "On voltage", unit: "V" },
+    ParamSpec { key: "on_resistance_ohm", default: 10.0, positive: true, binary: false,
+        description: "Finite on-state differential resistance (ohms)", label: "On resistance", unit: "ohm" },
+    ParamSpec { key: "off_conductance_s", default: 1e-9, positive: true, binary: false,
+        description: "Finite off-state leakage conductance (siemens)", label: "Off conductance", unit: "S" },
+];
+
 static MOSFET_PARAMS: &[ParamSpec] = &[
     ParamSpec {
         key: "pnp",
@@ -1922,6 +1935,14 @@ pub static MODELS: &[ModelSpec] = &[
         params: DARLINGTON_PARAMS,
     },
     ModelSpec {
+        kind: "diac",
+        label: "DIAC",
+        terminals: &["a1", "a2"],
+        nonlinear: true,
+        description: "Bidirectional breakover switch with hysteresis and holding-current dropout",
+        params: DIAC_PARAMS,
+    },
+    ModelSpec {
         kind: "scr",
         label: "SCR",
         terminals: &["anode", "cathode", "gate"],
@@ -2095,6 +2116,7 @@ mod tests {
             "diode",
             "led",
             "zener",
+            "diac",
             "switch",
             "bjt",
             "jfet",
@@ -2376,6 +2398,10 @@ pub fn check_model_param_value(kind: &str, spec: &ParamSpec, value: f64) -> Opti
             Some("must be in [1e-6, 1e9] ohms")
         }
         ("scr", "off_conductance_s") if value > 1e3 => Some("must be at most 1e3 S"),
+        ("diac", "breakover_voltage_v" | "on_voltage_v") if value > 1e3 => Some("must be at most 1e3 V"),
+        ("diac", "holding_current_a") if value > 1e6 => Some("must be at most 1e6 A"),
+        ("diac", "on_resistance_ohm") if !(1e-6..=1e9).contains(&value) => Some("must be in [1e-6, 1e9] ohms"),
+        ("diac", "off_conductance_s") if value > 1e3 => Some("must be at most 1e3 S"),
         _ => None,
     }
 }

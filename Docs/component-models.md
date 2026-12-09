@@ -21,6 +21,7 @@ Conventions: positive current flows from terminal 0 to terminal 1 (or across the
 | `led` | anode, cathode | Shockley model with a current-driven display in the schematic |
 | `zener` | anode, cathode | Diode with reverse breakdown approximated by a translated exponential |
 | `tunnel_diode` | anode, cathode | Fixed tunnel-diode I-V curve with a negative differential-resistance region |
+| `diac` | a1, a2 | Bidirectional breakover switch with hysteresis and holding-current dropout |
 | `switch` | a, b | Ideal switch: closed = small resistance, open = no connection |
 | `bjt` | base, collector, emitter | Simplified two-junction Ebers–Moll BJT |
 | `jfet` | gate, source, drain | Depletion JFET, polarity selected by `p_channel` |
@@ -114,6 +115,12 @@ I = Ip * exp(-Vpp/Vt) * (exp(V/Vt) - 1)
 ```
 
 The analytic derivative is stamped into the nonlinear solve. Exponents are clamped to `[-100, 50]`, conductance and current are bounded, and per-iteration voltage limiting is shared with the diode family. This fixed compact model has no user-editable device parameters, temperature behavior or junction capacitance. Falstad type `175` and XML `<TunnelDiode>` records round-trip without saved transient state.
+
+### `diac` (simplified bidirectional trigger diode)
+
+The two terminals are `a1` and `a2`. The unlatched device blocks in either direction with `off_conductance_s` leakage until `|Va1 - Va2|` reaches `breakover_voltage_v`. It then latches in that polarity and uses the finite branch `I = sign(V) * (|V| - on_voltage_v) / on_resistance_ohm`. The latch resets when conducting current falls below `holding_current_a`. Each DIAC may change state once per accepted step; state is staged with the nonlinear solve, and reset/load clears it. DC operating-point analysis does not trigger the latch.
+
+This threshold model captures symmetric breakover, switching into the conducting region and holding-current dropout. It omits breakover spread, dynamic resistance changes, capacitance, temperature, turn-on delay and device-specific behavior. Positive and negative breakover operating regions are covered by `19-diac-positive-breakover.json` and `19-diac-negative-breakover.json`.
 
 ### `bjt` (simplified two-junction Ebers–Moll)
 `pnp` sets polarity `pn = +1` for NPN and `-1` for PNP. The two forward-oriented junction voltages are `vbe = pn * (Vb - Ve)` and `vbc = pn * (Vb - Vc)`. Both use `I(v) = is_a * (exp(clamp(v / Vt, -100, 50)) - 1)`, with `Vt = emission * 0.025865`; their differential conductances are the corresponding limited exponential derivative. `Ibe` and `Ibc` denote those transformed-polarity junction currents. The shared `is_a` is a backward-compatible approximation for both junction saturation currents.

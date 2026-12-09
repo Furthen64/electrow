@@ -214,6 +214,8 @@ pub struct ElementState {
     pub coil_i: Vec<f64>,
     pub coil_v: Vec<f64>,
     pub scr_latched: bool,
+    pub diac_latched: bool,
+    pub diac_polarity: f64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1055,6 +1057,8 @@ impl Circuit {
                                 coil_i: Vec::new(),
                                 coil_v: Vec::new(),
                                 scr_latched: false,
+                                diac_latched: false,
+                                diac_polarity: 0.0,
                             },
                         );
                     }
@@ -1079,6 +1083,8 @@ impl Circuit {
                                 coil_i: Vec::new(),
                                 coil_v: Vec::new(),
                                 scr_latched: false,
+                                diac_latched: false,
+                                diac_polarity: 0.0,
                             },
                         );
                     }
@@ -1114,6 +1120,8 @@ impl Circuit {
                                 coil_i: Vec::new(),
                                 coil_v: Vec::new(),
                                 scr_latched: false,
+                                diac_latched: false,
+                                diac_polarity: 0.0,
                             },
                         );
                     }
@@ -2781,6 +2789,21 @@ impl Circuit {
                     matrix.stamp_current(a, b, ieq);
                     meta.insert(element.id.clone(), ElementMeta::Passive { g, ieq });
                 }
+                "diac" => {
+                    let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
+                    let on_voltage = element.params.get("on_voltage_v").copied().unwrap_or(1.0);
+                    let on_resistance = element.params.get("on_resistance_ohm").copied().unwrap_or(10.0);
+                    let off_conductance = element.params.get("off_conductance_s").copied().unwrap_or(1e-9);
+                    let voltage = (previous.v - previous.v2).clamp(-1e6, 1e6);
+                    if previous.diac_latched && previous.diac_polarity * voltage > on_voltage {
+                        let conductance = 1.0 / on_resistance;
+                        matrix.stamp_conductance(a, b, conductance);
+                        matrix.stamp_current(a, b, -conductance * previous.diac_polarity * on_voltage);
+                    } else {
+                        matrix.stamp_conductance(a, b, off_conductance);
+                    }
+                    meta.insert(element.id.clone(), ElementMeta::None);
+                }
                 "scr" => {
                     let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
                     let on_voltage = element.params.get("on_voltage_v").copied().unwrap_or(1.0);
@@ -3201,6 +3224,18 @@ impl Circuit {
                         entry.v2 = cathode_voltage;
                         entry.v3 = gate_voltage;
                     }
+                    "diac" => {
+                        let voltage = (entry.v - entry.v2).clamp(-1e6, 1e6);
+                        let on_voltage = element.params.get("on_voltage_v").copied().unwrap_or(1.0);
+                        let on_resistance = element.params.get("on_resistance_ohm").copied().unwrap_or(10.0);
+                        let off_conductance = element.params.get("off_conductance_s").copied().unwrap_or(1e-9);
+                        let on = entry.diac_latched && entry.diac_polarity * voltage > on_voltage;
+                        entry.i = if on {
+                            entry.diac_polarity * (entry.diac_polarity * voltage - on_voltage) / on_resistance
+                        } else { off_conductance * voltage };
+                        entry.v = voltages.get(a).copied().unwrap_or(0.0);
+                        entry.v2 = voltages.get(b).copied().unwrap_or(0.0);
+                    }
                     "bjt" | "darlington" => {
                         let pnp = element.params.get("pnp").copied().unwrap_or(0.0);
                         let beta = element.params.get("beta").copied().unwrap_or(100.0);
@@ -3574,6 +3609,44 @@ impl Circuit {
                     }
                 }
             }
+            "diac" => {
+                let a = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
+                let b = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
+                let va = voltages.get(a).copied().unwrap_or(0.0).clamp(-1e6, 1e6);
+                let vb = voltages.get(b).copied().unwrap_or(0.0).clamp(-1e6, 1e6);
+                let previous = working.elements.entry(id.clone()).or_default();
+                let was_on_branch = previous.diac_latched
+                    && previous.diac_polarity * (previous.v - previous.v2) > element.params.get("on_voltage_v").copied().unwrap_or(1.0);
+                let raw_change = (va - previous.v).abs().max((vb - previous.v2).abs());
+                previous.v = va;
+                previous.v2 = vb;
+                change = raw_change;
+                if !dc {
+                    let voltage = (va - vb).clamp(-1e6, 1e6);
+                    let polarity = if voltage >= 0.0 { 1.0 } else { -1.0 };
+                    let on_voltage = element.params.get("on_voltage_v").copied().unwrap_or(1.0);
+                    let on_resistance = element.params.get("on_resistance_ohm").copied().unwrap_or(10.0);
+                    let holding_current = element.params.get("holding_current_a").copied().unwrap_or(5e-3);
+                    let off_conductance = element.params.get("off_conductance_s").copied().unwrap_or(1e-9);
+                    let current = if previous.diac_latched && previous.diac_polarity * voltage > on_voltage {
+                        (previous.diac_polarity * voltage - on_voltage) / on_resistance
+                    } else { off_conductance * voltage.abs() };
+                    let transition = if previous.diac_latched {
+                        !scr_transitions.contains_key(&id) && current < holding_current
+                    } else {
+                        !scr_transitions.contains_key(&id)
+                            && voltage.abs() >= element.params.get("breakover_voltage_v").copied().unwrap_or(30.0)
+                    };
+                    if transition {
+                        previous.diac_latched = !previous.diac_latched;
+                        if previous.diac_latched { previous.diac_polarity = polarity; }
+                        scr_transitions.insert(id.clone(), ScrStepState::Settled);
+                        change = change.max(self.settings.convergence_tolerance_v * 2.0);
+                    } else if previous.diac_latched && was_on_branch {
+                        scr_transitions.entry(id).or_insert(ScrStepState::Settled);
+                    }
+                }
+            }
             "vactrol" => {
                 let anode = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
                 let cathode = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
@@ -3745,6 +3818,7 @@ impl Circuit {
                         | "led"
                         | "zener"
                         | "tunnel_diode"
+                        | "diac"
                         | "scr"
                         | "bjt"
                         | "darlington"
@@ -3824,6 +3898,7 @@ impl Circuit {
                         | "led"
                         | "zener"
                         | "tunnel_diode"
+                        | "diac"
                         | "scr"
                         | "bjt"
                         | "darlington"
@@ -6280,6 +6355,47 @@ mod tests {
             "linear-region ID={n_current}"
         );
         assert!((n_current - p_current).abs() < 1e-9);
+    }
+
+    fn diac_test_circuit(supply_voltage: f64) -> Circuit {
+        let mut circuit = Circuit::new();
+        circuit.apply_operations(vec![
+            op_add("ground", "ground", &["gnd"]),
+            op_add("supply", "voltage_source", &["supply", "gnd"]),
+            op_add("feed", "resistor", &["supply", "a1"]),
+            op_add("diac", "diac", &["a1", "gnd"]),
+        ]).unwrap();
+        param(&mut circuit, "supply", VOLT, supply_voltage);
+        param(&mut circuit, "feed", OHM, 1000.0);
+        param(&mut circuit, "diac", "breakover_voltage_v", 30.0);
+        param(&mut circuit, "diac", "on_voltage_v", 1.0);
+        param(&mut circuit, "diac", "on_resistance_ohm", 10.0);
+        param(&mut circuit, "diac", "holding_current_a", 5e-3);
+        circuit
+    }
+
+    #[test]
+    fn diac_blocks_below_breakover_and_fires_symmetrically() {
+        let mut blocked = diac_test_circuit(20.0);
+        let blocked_outcome = blocked.step(5e-6, 100);
+        assert!(!blocked_outcome.failed, "{:?}", blocked_outcome.diagnostics);
+        assert!(!blocked.state.elements.get("diac").is_some_and(|s| s.diac_latched));
+        assert!(voltage(&blocked, "a1") > 19.9);
+
+        for polarity in [1.0, -1.0] {
+            let mut fired = diac_test_circuit(40.0 * polarity);
+            let outcome = fired.step(5e-6, 100);
+            assert!(!outcome.failed, "DIAC polarity {polarity}: {:?}", outcome.diagnostics);
+            let state = fired.state.elements.get("diac").unwrap();
+            assert!(state.diac_latched, "state {state:?}");
+            assert_eq!(state.diac_polarity, polarity);
+            assert!(fired.measurement("diac", "current").unwrap().abs() > 0.02);
+            assert!(voltage(&fired, "a1").abs() < 3.0);
+            param(&mut fired, "supply", VOLT, 0.5 * polarity);
+            let dropout = fired.step(5e-6, 1);
+            assert!(!dropout.failed, "dropout: {:?}", dropout.diagnostics);
+            assert!(!fired.state.elements.get("diac").is_some_and(|s| s.diac_latched));
+        }
     }
 
     fn scr_test_circuit(gate_voltage: f64, supply_voltage: f64) -> Circuit {

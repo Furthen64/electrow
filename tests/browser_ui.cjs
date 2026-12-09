@@ -246,7 +246,7 @@ async function main() {
     JSON.stringify(scopeWorkspace)));
 
   const paletteLabels = await evaluate("[...document.querySelectorAll('#palette button')].map(b => b.textContent.trim())");
-  const expectedPalette = ["NPN", "PNP", "NMOS", "PMOS", "Vactrol", "SCR", "Tunnel diode", "Resistor", "Sweep source", "Diode", "LED", "Zener", "Switch", "Potentiometer", "Momentary push-button", "DPDT switch (provisional)", "Ground"];
+  const expectedPalette = ["NPN", "PNP", "NMOS", "PMOS", "Vactrol", "SCR", "DIAC", "Tunnel diode", "Resistor", "Sweep source", "Diode", "LED", "Zener", "Switch", "Potentiometer", "Momentary push-button", "DPDT switch (provisional)", "Ground"];
   const palette = paletteLabels.length;
   results.push(report("palette renders NPN/PNP/NMOS/PMOS/Vactrol/SCR and existing components",
     expectedPalette.every((label) => paletteLabels.includes(label)), paletteLabels.join("|")));
@@ -3026,6 +3026,22 @@ async function main() {
       scrEditor.fields.includes("holding_current_a") &&
       scrEditor.editedHolding === 0.008,
     JSON.stringify(scrEditor)
+  ));
+
+  await placeOnCanvas("DIAC", 120, 120);
+  const diacEditor = await evaluate(`(() => {
+    const e = window.__electrow.editor;
+    const device = e.document.elements.find((element) => element.kind === "diac");
+    const terminals = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((item) => item.textContent);
+    const fields = [...document.querySelectorAll("#properties-panel .prop-input")].map((field) => field.dataset.key);
+    return { exists: Boolean(device), terminals, fields };
+  })()`);
+  results.push(report(
+    "DIAC palette placement exposes two terminals and editable breakover/dropout settings",
+    diacEditor.exists && diacEditor.terminals.some((name) => name.startsWith("a1")) &&
+      diacEditor.terminals.some((name) => name.startsWith("a2")) &&
+      diacEditor.fields.includes("breakover_voltage_v") && diacEditor.fields.includes("holding_current_a"),
+    JSON.stringify(diacEditor)
   ));
 
   const localFileRoundTrip = await evaluate(`(async () => {

@@ -21,6 +21,7 @@ const COLORS = {
   led: "#ff6b6b",
   zener: "#ffcf70",
   tunnel_diode: "#ffb07a",
+  diac: "#ffb07a",
   switch: "#d6dee9",
   relay_coil: "#b9a7ff",
   relay_contact: "#b9a7ff",
@@ -382,6 +383,24 @@ const symbols = {
     line(ctx, x1, y1, cx - 10 * Math.cos(a), cy - 10 * Math.sin(a), 2, COLORS.tunnel_diode);
     line(ctx, cx + 10 * Math.cos(a), cy + 10 * Math.sin(a), x2, y2, 2, COLORS.tunnel_diode);
     label(ctx, "TUNNEL", cx, cy - 22, COLORS.tunnel_diode);
+  },
+  diac(ctx, element) {
+    const [x1, y1, x2, y2] = endpoints(element);
+    const cx = (x1 + x2) / 2;
+    const cy = (y1 + y2) / 2;
+    const a = angle(element);
+    const c = COLORS.diac;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(a);
+    line(ctx, -10, -13, -10, 13, 2.5, c);
+    line(ctx, 10, -13, 10, 13, 2.5, c);
+    line(ctx, -10, -8, 0, -14, 2, c);
+    line(ctx, 10, 8, 0, 14, 2, c);
+    ctx.restore();
+    line(ctx, x1, y1, cx - 10 * Math.cos(a), cy - 10 * Math.sin(a), 2, c);
+    line(ctx, cx + 10 * Math.cos(a), cy + 10 * Math.sin(a), x2, y2, 2, c);
+    label(ctx, "DIAC", cx, cy - 22, c);
   },
   led(ctx, element, style = {}) {
     const [x1, y1, x2, y2] = endpoints(element);

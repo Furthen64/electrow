@@ -1,0 +1,22 @@
+{
+  "id": "diac-negative-breakover",
+  "version": 1,
+  "source": "analytic",
+  "description": "A -40 V source drives a DIAC above its 30 V reverse breakover magnitude; it latches into its low-voltage negative-conduction region.",
+  "circuit": {
+    "format": "electrow-circuit",
+    "version": 1,
+    "circuit_id": "fixture-diac-negative",
+    "elements": [
+      {"id": "gnd", "kind": "ground", "nodes": ["gnd"]},
+      {"id": "v1", "kind": "voltage_source", "nodes": ["supply", "gnd"], "params": {"voltage_v": -40}},
+      {"id": "r1", "kind": "resistor", "nodes": ["supply", "a1"], "params": {"resistance_ohm": 1000}},
+      {"id": "d1", "kind": "diac", "nodes": ["a1", "gnd"]}
+    ]
+  },
+  "settings": {"dt_s": 5e-6, "steps": 1},
+  "checks": [
+    {"type": "node", "id": "a1", "expected": -1.386138613861386, "atol": 0.02},
+    {"type": "current", "id": "d1", "expected": -0.0386138613861386, "atol": 0.001}
+  ]
+}

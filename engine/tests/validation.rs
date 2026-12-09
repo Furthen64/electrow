@@ -270,6 +270,13 @@ fn led_forward_fixture() {
 }
 
 #[test]
+fn diac_breakover_fixtures() {
+    for name in ["19-diac-positive-breakover.json", "19-diac-negative-breakover.json"] {
+        run_fixture(name);
+    }
+}
+
+#[test]
 fn falstad_import_fixtures() {
     for name in ["08-falstad-divider.json", "09-unsupported-import.json"] {
         let fixture = fixture(name);
