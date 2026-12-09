@@ -557,7 +557,7 @@ export class Scope {
         }
       }
     }
-    for (const group of groups.values()) {
+    for (const [unit, group] of groups) {
       if (!Number.isFinite(group.min)) {
         group.min = -1;
         group.max = 1;
@@ -572,6 +572,12 @@ export class Scope {
         const pad = Math.max(1e-6, Math.abs(group.max) * 0.1);
         group.min -= pad;
         group.max += pad;
+      }
+      if (unit === "V") {
+        // Always keep 0 V in view: at the bottom for positive-only signals,
+        // moving up within the plot when the waveform goes negative.
+        group.min = Math.min(group.min, 0);
+        group.max = Math.max(group.max, 0);
       }
     }
     const x = (time) => left + ((time - start) / Math.max(1e-12, plotEnd - start)) * (right - left);
@@ -597,13 +603,34 @@ export class Scope {
     }
     ctx.stroke();
 
+    if (groups.has("V")) {
+      const zeroY = y(0, "V");
+      ctx.strokeStyle = readVar("--label", "#c7d3e2");
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(left, zeroY);
+      ctx.lineTo(right, zeroY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
     ctx.fillStyle = readVar("--muted", "#7f8fa4");
-    ctx.font = "10px ui-monospace, monospace";
+    const timeLabelFont = "10px ui-monospace, monospace";
+    const voltageLabelFont = "12px system-ui, -apple-system, 'Segoe UI', sans-serif";
+    ctx.font = timeLabelFont;
     for (const [unit, group] of groups) {
       const axis = unit === "A" ? right + 4 : unit === "W" ? right - 34 : left - 5;
       ctx.textAlign = unit === "A" ? "left" : "right";
+      ctx.font = voltageLabelFont;
       ctx.fillText(`${group.max.toPrecision(3)} ${unit}`, axis, top + 8);
       ctx.fillText(`${group.min.toPrecision(3)} ${unit}`, axis, bottom - 2);
+      const zeroY = y(0, unit);
+      // Skip when the line hugs an edge: the end label already shows 0.00 V.
+      if (unit === "V" && zeroY - top > 16 && bottom - zeroY > 16) {
+        ctx.fillText("0.00 V", axis, zeroY - 4);
+      }
+      ctx.font = timeLabelFont;
     }
     const timeLabelY = bottom + 15;
     const timeLabelWidth = Math.max(1, (right - left) / 3 - 4);
