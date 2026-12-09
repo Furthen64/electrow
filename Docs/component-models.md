@@ -117,6 +117,8 @@ These currents sum to zero. With both junctions reverse-biased the collector-bas
 
 Limitations: no Early effect, junction capacitance, avalanche, noise, series resistance or temperature model; forward and reverse gains are assumed equal, and both junctions share the same `is_a` and `emission`. This is not a vendor or SPICE model.
 
+Falstad type `32` and XML `<tm>` custom BJT definitions map `IS` to `is_a` and `NF` to `emission`. These fields are editable and round-trip through native documents and both reference exporters. The simplified Electrow model cannot reproduce model flags, leakage currents, reverse emission/gain, Early effect or other transistor-card parameters; the importer reports those omissions.
+
 ### `jfet` (depletion-mode Shockley model)
 
 Terminal order is gate, source, drain. `p_channel = 0` selects N-channel and `1` selects P-channel. For calculation, voltages are polarity-normalized (`pn = +1` for N, `-1` for P), and source/drain are exchanged if necessary so the normalized drain-source voltage is non-negative. The normalized gate-source voltage is limited to `[-pinch_off_v, 0]`; forward gate drive does not model a gate junction.
@@ -159,6 +161,8 @@ Nonlinear iteration clamps source/drain voltage changes to ±0.5 V per step; con
 Body diodes use a Shockley model with `Is = 1.7143528192808883e-7 A` and emission coefficient 2.0. The explicit body terminal is post 3 and controls both diode connections; the three-terminal form ties it as described above.
 
 Limits: no body effect, `rds` model, avalanche/gilbert/trap effects, or gate capacitances.
+
+XML `<mm>` model definitions map `vt`, `be`, simulated body-diode behavior and an explicit bulk terminal to these element properties. Nonzero channel-length modulation and gate capacitances, digital/display options and unsupported model flags are reported. Export preserves the supported values as legacy per-element XML parameters; the model name and unsupported card fields are not retained. Custom MOSFET model cards in Falstad text remain unsupported because CircuitJS does not emit a corresponding text model record.
 
 ### `vactrol` (Task 10)
 

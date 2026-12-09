@@ -140,6 +140,33 @@ fn custom_diode_model_line(
     Ok(Some((name, record)))
 }
 
+fn custom_bjt_model_line(element: &CircuitElement) -> Result<Option<(String, String)>, SkipOrEmit> {
+    if element.kind != "bjt" {
+        return Ok(None);
+    }
+    let defaults = default_params("bjt");
+    let is_a = param(element, "is_a").or_else(|| defaults.get("is_a").copied())
+        .ok_or_else(|| SkipOrEmit::Skip("missing BJT saturation current".to_string()))?;
+    let emission = param(element, "emission").or_else(|| defaults.get("emission").copied())
+        .ok_or_else(|| SkipOrEmit::Skip("missing BJT emission coefficient".to_string()))?;
+    let spec = models::model_spec("bjt").unwrap();
+    for key in ["is_a", "emission"] {
+        let value = if key == "is_a" { is_a } else { emission };
+        let parameter = spec.params.iter().find(|parameter| parameter.key == key).unwrap();
+        if models::check_model_param_value("bjt", parameter, value).is_some() {
+            return Err(SkipOrEmit::Skip(format!("invalid BJT {key} model parameter")));
+        }
+    }
+    let default_is = defaults["is_a"];
+    let default_emission = defaults["emission"];
+    if is_close(is_a, default_is) && is_close(emission, default_emission) {
+        return Ok(None);
+    }
+    let name = escape_custom_description(&format!("electrow-{}", element.id));
+    let line = format!("32 {name} 0 {} 0 0 1.5 0 0 2 {} 1 0 0 1", fmt_number(is_a), fmt_number(emission));
+    Ok(Some((name, line)))
+}
+
 fn diode_export_line(element: &CircuitElement, geometry: &Geometry) -> Result<String, SkipOrEmit> {
     let token = match element.kind.as_str() {
         "diode" => "d",
@@ -723,8 +750,10 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
                 return Err(SkipOrEmit::Skip("BJT beta must be positive".to_string()));
             }
             let pnp_token = if pnp != 0.0 { "-1" } else { "1" };
+            let model = custom_bjt_model_line(element)?;
+            let model_suffix = model.as_ref().map(|(name, _)| format!(" {name}")).unwrap_or_default();
             Ok(format!(
-                "t {} {} {} {} 0 {pnp_token} {}",
+                "t {} {} {} {} 0 {pnp_token} 0 0 {}{model_suffix}",
                 geometry.x1,
                 geometry.y1,
                 geometry.x2,
@@ -814,6 +843,9 @@ pub fn export_falstad_text(document: &CircuitDocument) -> FalstadExport {
         match emit_element_line(element) {
             Ok(line) => {
                 if let Ok(Some((_, model_line))) = custom_diode_model_line(element) {
+                    lines.push(model_line);
+                }
+                if let Ok(Some((_, model_line))) = custom_bjt_model_line(element) {
                     lines.push(model_line);
                 }
                 lines.push(line);

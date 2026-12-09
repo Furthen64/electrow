@@ -1,7 +1,7 @@
 //! Per-kind parameter mapping: raw tokens → Electrow component parameters.
 
 use crate::circuit_doc::{CircuitElement, Geometry};
-use crate::import_common::ImportedDiodeModel;
+use crate::import_common::{ImportedBjtModel, ImportedDiodeModel};
 use crate::falstad::parser::RawElement;
 use crate::falstad::UnsupportedRecord;
 use std::collections::HashMap;
@@ -324,6 +324,7 @@ pub(crate) fn parse_element(
     warnings: &mut Vec<String>,
     grid_size: i64,
     diode_models: &HashMap<String, ImportedDiodeModel>,
+    bjt_models: &HashMap<String, ImportedBjtModel>,
 ) -> Result<CircuitElement, UnsupportedRecord> {
     let mut kind = match map_kind(raw) {
         Some(kind) => kind,
@@ -732,7 +733,7 @@ pub(crate) fn parse_element(
                 if let Ok(value) = token.parse::<f64>() {
                     numeric.push(value);
                 } else {
-                    model_name = Some(token.replace("%20", " "));
+                model_name = Some(crate::import_common::unescape_reference_name(token).replace("%20", " "));
                 }
             }
             let beta = if numeric.len() >= 3 {
@@ -747,10 +748,16 @@ pub(crate) fn parse_element(
             params.insert("beta".to_string(), beta);
             if let Some(name) = model_name {
                 if name != "default" {
-                    return Err(make_unsupported(
-                        raw,
-                        format!("custom BJT model {name:?} is not supported"),
-                    ));
+                    let Some(model) = bjt_models.get(&name) else {
+                        return Err(make_unsupported(raw, format!("custom BJT model {name:?} has no supported definition")));
+                    };
+                    model.apply_to(&mut params);
+                    if model.flags != 0 {
+                        warnings.push(format!("line {}: BJT model flags are not imported", raw.line));
+                    }
+                    if model.unsupported_fields || model.emission_reverse != model.emission_forward || model.beta_reverse != 1.0 {
+                        warnings.push(format!("line {}: BJT model reverse gain, leakage, Early effect and other unsupported model-card fields are not simulated", raw.line));
+                    }
                 }
             }
             if numeric.len() >= 2 {

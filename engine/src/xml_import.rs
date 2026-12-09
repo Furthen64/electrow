@@ -15,7 +15,7 @@
 use crate::circuit_doc::{
     CircuitDocument, CircuitElement, CircuitOptions, DocDiagnostic, Geometry, UnsupportedRecord,
 };
-use crate::import_common::{assign_nodes, ImportedDiodeModel, PendingRecord};
+use crate::import_common::{assign_nodes, ImportedBjtModel, ImportedDiodeModel, ImportedMosfetModel, PendingRecord};
 use std::collections::HashMap;
 
 const MAX_XML_BYTES: usize = 4 * 1024 * 1024;
@@ -475,6 +475,8 @@ fn process_element(
     max_time_step_s: f64,
     grid_size: i64,
     diode_models: &std::collections::HashMap<String, ImportedDiodeModel>,
+    bjt_models: &std::collections::HashMap<String, ImportedBjtModel>,
+    mosfet_models: &std::collections::HashMap<String, ImportedMosfetModel>,
 ) -> ElementOutcome {
     if !node.children.is_empty() {
         return ElementOutcome {
@@ -1076,11 +1078,16 @@ fn process_element(
                 params.insert("beta".to_string(), beta);
                 if let Some(name) = node.attr("mo") {
                     if name != "default" {
-                        return unsupported(
-                            index,
-                            tag,
-                            format!("custom BJT model {name:?} is not supported"),
-                        );
+                        let Some(model) = bjt_models.get(name) else {
+                            return unsupported(index, tag, format!("custom BJT model {name:?} has no supported definition"));
+                        };
+                        model.apply_to(&mut params);
+                        if model.flags != 0 {
+                            warnings.push(format!("element {index}: BJT model flags are not imported"));
+                        }
+                        if model.unsupported_fields || model.emission_reverse != model.emission_forward || model.beta_reverse != 1.0 {
+                            warnings.push(format!("element {index}: BJT model reverse gain, leakage, Early effect and other unsupported model-card fields are not simulated"));
+                        }
                     }
                 }
                 if node.attr("vbe").is_some() || node.attr("vbc").is_some() {
@@ -1136,11 +1143,17 @@ fn process_element(
                         kind = "mosfet_body";
                     }
                     Some(name) => {
-                        return unsupported(
-                            index,
-                            tag,
-                            format!("custom MOSFET model {name:?} is not supported"),
-                        );
+                        let Some(model) = mosfet_models.get(name) else {
+                            return unsupported(index, tag, format!("custom MOSFET model {name:?} has no supported definition"));
+                        };
+                        model.apply_to(&mut params);
+                        if model.body_terminal { kind = "mosfet_body"; }
+                        if model.flags != 0 {
+                            warnings.push(format!("element {index}: custom MOSFET model flags are not imported"));
+                        }
+                        if model.unsupported_fields {
+                            warnings.push(format!("element {index}: MOSFET channel-length modulation, gate capacitances and display options are not simulated"));
+                        }
                     }
                     None => {
                         // Legacy inline vt/be (pre-model circuit files).
@@ -1225,6 +1238,8 @@ pub fn parse_xml_import(text: &str) -> Result<XmlImport, DocDiagnostic> {
     let mut unsupported = Vec::new();
 
     let mut diode_models = std::collections::HashMap::<String, ImportedDiodeModel>::new();
+    let mut bjt_models = std::collections::HashMap::<String, ImportedBjtModel>::new();
+    let mut mosfet_models = std::collections::HashMap::<String, ImportedMosfetModel>::new();
     for (index, child) in root.children.iter().enumerate().filter(|(_, child)| child.tag == "dm") {
         let parse_number = |attribute: &str, default: Option<f64>| -> Result<f64, String> {
             match child.attr(attribute) {
@@ -1270,8 +1285,91 @@ pub fn parse_xml_import(text: &str) -> Result<XmlImport, DocDiagnostic> {
         }
     }
 
+    for (index, child) in root.children.iter().enumerate().filter(|(_, child)| child.tag == "tm") {
+        let attr_number = |attribute: &str, default: f64| -> Result<f64, String> {
+            match child.attr(attribute) {
+                Some(value) => value.parse::<f64>().map_err(|_| format!("invalid {attribute} attribute {value:?}")),
+                None => Ok(default),
+            }
+        };
+        let parsed = (|| -> Result<ImportedBjtModel, String> {
+            let name = child.attr("nm").ok_or_else(|| "missing nm attribute".to_string())?.to_string();
+            let flags = child.attr("f").unwrap_or("0").parse::<u32>().map_err(|_| "invalid f attribute".to_string())?;
+            let unsupported_fields = ["ikf", "ise", "ne", "ikr", "isc", "nc", "vaf", "var"]
+                .iter().any(|key| child.attr_f64(key).unwrap_or(0.0) != 0.0);
+            let model = ImportedBjtModel {
+                name,
+                flags,
+                saturation_current_a: attr_number("is", 1e-13)?,
+                emission_forward: attr_number("nf", 1.0)?,
+                emission_reverse: attr_number("nr", 1.0)?,
+                beta_reverse: attr_number("br", 1.0)?,
+                unsupported_fields,
+            };
+            if !child.children.is_empty() { return Err("nested content in custom BJT model".to_string()); }
+            model.validate()?;
+            Ok(model)
+        })();
+        match parsed {
+            Ok(model) if bjt_models.contains_key(&model.name) => unsupported.push(UnsupportedRecord {
+                line: index + 1, type_token: "tm".to_string(), reason: "duplicate custom BJT model name".to_string(),
+            }),
+            Ok(model) => { bjt_models.insert(model.name.clone(), model); }
+            Err(reason) => unsupported.push(UnsupportedRecord { line: index + 1, type_token: "tm".to_string(), reason }),
+        }
+    }
+
+    for (index, child) in root.children.iter().enumerate().filter(|(_, child)| child.tag == "mm") {
+        let attr_number = |attribute: &str, default: f64| -> Result<f64, String> {
+            match child.attr(attribute) {
+                Some(value) => value.parse::<f64>().map_err(|_| format!("invalid {attribute} attribute {value:?}")),
+                None => Ok(default),
+            }
+        };
+        let attr_bool = |attribute: &str, default: bool| -> Result<bool, String> {
+            match child.attr(attribute) {
+                Some("0") => Ok(false), Some("1") => Ok(true),
+                Some(value) => Err(format!("invalid {attribute} boolean attribute {value:?}")),
+                None => Ok(default),
+            }
+        };
+        let parsed = (|| -> Result<ImportedMosfetModel, String> {
+            let name = child.attr("nm").ok_or_else(|| "missing nm attribute".to_string())?.to_string();
+            let flags = child.attr("f").unwrap_or("0").parse::<u32>().map_err(|_| "invalid f attribute".to_string())?;
+            let lambda = attr_number("la", 0.0)?;
+            let cap_gs = attr_number("cgs", 0.0)?;
+            let cap_gd = attr_number("cgd", 0.0)?;
+            if [lambda, cap_gs, cap_gd].iter().any(|value| !value.is_finite()) {
+                return Err("MOSFET model lambda and capacitances must be finite".to_string());
+            }
+            let known_attributes = ["nm", "f", "vt", "be", "la", "cgs", "cgd", "sb", "dsy", "bd", "bt", "sbd"];
+            let model = ImportedMosfetModel {
+                name,
+                flags,
+                threshold_v: attr_number("vt", 1.5)?,
+                beta_a_per_v2: attr_number("be", 0.02)?,
+                show_bulk: attr_bool("sb", true)?,
+                body_diode: attr_bool("bd", true)?,
+                body_terminal: attr_bool("bt", false)?,
+                unsupported_fields: lambda != 0.0 || cap_gs != 0.0 || cap_gd != 0.0
+                    || attr_bool("dsy", false)? || attr_bool("sbd", false)?
+                    || child.attrs.iter().any(|(key, _)| !known_attributes.contains(&key.as_str())),
+            };
+            if !child.children.is_empty() { return Err("nested content in custom MOSFET model".to_string()); }
+            model.validate()?;
+            Ok(model)
+        })();
+        match parsed {
+            Ok(model) if mosfet_models.contains_key(&model.name) => unsupported.push(UnsupportedRecord {
+                line: index + 1, type_token: "mm".to_string(), reason: "duplicate custom MOSFET model name".to_string(),
+            }),
+            Ok(model) => { mosfet_models.insert(model.name.clone(), model); }
+            Err(reason) => unsupported.push(UnsupportedRecord { line: index + 1, type_token: "mm".to_string(), reason }),
+        }
+    }
+
     for (index, child) in root.children.iter().enumerate() {
-        if child.tag == "dm" {
+        if child.tag == "dm" || child.tag == "tm" || child.tag == "mm" {
             continue;
         }
         let outcome = process_element(
@@ -1281,6 +1379,8 @@ pub fn parse_xml_import(text: &str) -> Result<XmlImport, DocDiagnostic> {
             options.max_time_step_s,
             if options.flags & 2 != 0 { 8 } else { 16 },
             &diode_models,
+            &bjt_models,
+            &mosfet_models,
         );
         warnings.extend(outcome.warnings);
         if let Some(record) = outcome.unsupported {

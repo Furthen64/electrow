@@ -25,6 +25,81 @@ pub(crate) struct ImportedDiodeModel {
     pub forward_current_a: f64,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct ImportedBjtModel {
+    pub name: String,
+    pub flags: u32,
+    pub saturation_current_a: f64,
+    pub emission_forward: f64,
+    pub emission_reverse: f64,
+    pub beta_reverse: f64,
+    pub unsupported_fields: bool,
+}
+
+impl ImportedBjtModel {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if self.name.is_empty() || self.name.len() > 128 {
+            return Err("model name must contain 1 to 128 bytes".to_string());
+        }
+        if !self.saturation_current_a.is_finite() || !(1e-30..=1e6).contains(&self.saturation_current_a) {
+            return Err("BJT saturation current must be in [1e-30, 1e6] A".to_string());
+        }
+        for (label, value) in [("forward emission", self.emission_forward), ("reverse emission", self.emission_reverse)] {
+            if !value.is_finite() || !(1e-3..=100.0).contains(&value) {
+                return Err(format!("BJT {label} coefficient must be in [1e-3, 100]"));
+            }
+        }
+        if !self.beta_reverse.is_finite() || !(1e-3..=1e6).contains(&self.beta_reverse) {
+            return Err("BJT reverse beta must be in [1e-3, 1e6]".to_string());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn apply_to(&self, params: &mut std::collections::HashMap<String, f64>) {
+        params.insert("is_a".to_string(), self.saturation_current_a);
+        params.insert("emission".to_string(), self.emission_forward);
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ImportedMosfetModel {
+    pub name: String,
+    pub flags: u32,
+    pub threshold_v: f64,
+    pub beta_a_per_v2: f64,
+    pub show_bulk: bool,
+    pub body_diode: bool,
+    pub body_terminal: bool,
+    pub unsupported_fields: bool,
+}
+
+impl ImportedMosfetModel {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if self.name.is_empty() || self.name.len() > 128 {
+            return Err("model name must contain 1 to 128 bytes".to_string());
+        }
+        if self.flags & 1 != 0 {
+            return Err("JFET model cards cannot be applied to a MOSFET element".to_string());
+        }
+        if !self.threshold_v.is_finite() || self.threshold_v.abs() > 1e6 {
+            return Err("MOSFET threshold must be finite and within ±1e6 V".to_string());
+        }
+        if !self.beta_a_per_v2.is_finite() || !(1e-12..=1e6).contains(&self.beta_a_per_v2) {
+            return Err("MOSFET beta must be in [1e-12, 1e6] A/V²".to_string());
+        }
+        if self.body_terminal && (!self.show_bulk || !self.body_diode) {
+            return Err("MOSFET body terminal requires visible bulk and body-diode model behavior".to_string());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn apply_to(&self, params: &mut std::collections::HashMap<String, f64>) {
+        params.insert("vt".to_string(), self.threshold_v);
+        params.insert("beta".to_string(), self.beta_a_per_v2);
+        params.insert("body_diode".to_string(), if self.show_bulk && self.body_diode { 1.0 } else { 0.0 });
+    }
+}
+
 impl ImportedDiodeModel {
     pub(crate) fn validate(&self) -> Result<(), String> {
         if self.name.is_empty() || self.name.len() > 128 {

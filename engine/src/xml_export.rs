@@ -126,6 +126,26 @@ fn matching_preset<'a>(kind: &str, element: &'a CircuitElement) -> Option<&'stat
     })
 }
 
+fn custom_bjt_model(element: &CircuitElement) -> Result<Option<(String, String)>, String> {
+    if element.kind != "bjt" { return Ok(None); }
+    let defaults = models::model_spec("bjt").unwrap().default_params();
+    let is_a = param(element, "is_a", defaults["is_a"])?;
+    let emission = param(element, "emission", defaults["emission"])?;
+    let model_spec = models::model_spec("bjt").unwrap();
+    for (key, value) in [("is_a", is_a), ("emission", emission)] {
+        let spec = model_spec.params.iter().find(|parameter| parameter.key == key).unwrap();
+        if models::check_model_param_value("bjt", spec, value).is_some() {
+            return Err(format!("invalid BJT {key} model parameter"));
+        }
+    }
+    if close(is_a, defaults["is_a"]) && close(emission, defaults["emission"]) { return Ok(None); }
+    let name = format!("electrow-{}", element.id);
+    let definition = format!(
+        "  <tm nm=\"{}\" f=\"0\" is=\"{}\" ikf=\"0\" ise=\"0\" ne=\"1.5\" ikr=\"0\" isc=\"0\" nc=\"2\" nf=\"{}\" nr=\"1\" vaf=\"0\" var=\"0\" br=\"1\"/>\n",
+        escape(&name), number(is_a), number(emission));
+    Ok(Some((name, definition)))
+}
+
 fn encode_element(element: &CircuitElement, geometry: &Geometry) -> Result<String, String> {
     let p = |name, default| param(element, name, default);
     let numeric = |tag: &str, entries: &[(&str, f64)]| {
@@ -469,16 +489,15 @@ fn encode_element(element: &CircuitElement, geometry: &Geometry) -> Result<Strin
             numeric("tl", &[("de", delay), ("im", impedance), ("wi", width)])
         }
         "bjt" => {
-            require_default_parameters(element, &["is_a", "emission"])?;
             let pnp = p("pnp", 0.0)?;
             let pnp = binary(pnp, "BJT polarity")?;
-            numeric(
-                "t",
-                &[
-                    ("pn", if pnp { -1.0 } else { 1.0 }),
-                    ("be", positive(p("beta", 100.0)?, "BJT beta")?),
-                ],
-            )
+            let model = custom_bjt_model(element)?;
+            let mut attributes = vec![
+                ("pn", if pnp { "-1".to_string() } else { "1".to_string() }),
+                ("be", number(positive(p("beta", 100.0)?, "BJT beta")?)),
+            ];
+            if let Some((name, _)) = model { attributes.push(("mo", name)); }
+            Ok(attrs("t", geometry, &attributes))
         }
         "mosfet" | "mosfet_body" => {
             require_default_parameters(element, &["max_vds_v", "max_id_a"])?;
@@ -599,6 +618,9 @@ pub fn export_xml(document: &CircuitDocument) -> XmlExport {
         }
         match encode_element(element, geometry) {
             Ok(line) => {
+                if let Ok(Some((_, model))) = custom_bjt_model(element) {
+                    text.push_str(&model);
+                }
                 if matches!(
                     element.kind.as_str(),
                     "tapped_transformer" | "custom_transformer"
@@ -805,16 +827,15 @@ mod tests {
             elements: vec![custom, unsupported, lossy_bjt, lossy_line],
             ..CircuitDocument::default()
         });
-        assert_eq!(output.skipped.len(), 4);
+        assert_eq!(output.skipped.len(), 3);
         assert!(output
             .skipped
             .iter()
             .any(|entry| entry.id == "custom"
                 && entry.reason.contains("invalid winding description")));
         assert!(output.skipped.iter().any(|entry| entry.id == "unknown"));
-        assert!(output.skipped.iter().any(|entry| {
-            entry.id == "bjt" && entry.reason.contains("is_a is not represented")
-        }));
+        assert!(!output.skipped.iter().any(|entry| entry.id == "bjt"));
+        assert!(output.text.contains("<tm nm=\"electrow-bjt\""));
         assert!(output
             .skipped
             .iter()

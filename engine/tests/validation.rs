@@ -437,6 +437,77 @@ fn custom_diode_models_import_and_round_trip_as_editable_parameters() {
 }
 
 #[test]
+fn custom_bjt_model_imports_supported_parameters_and_reports_reduced_physics() {
+    let text = include_str!("../../tests/fixtures/19-custom-bjt-text.txt");
+    let xml = r#"<circuit f="0" ts="0.000005" vr="10">
+      <tm nm="custom BJT" f="0" is="2e-14" ikf="0" ise="0" ne="1.5" ikr="0" isc="0" nc="2" nf="1.2" nr="1.4" vaf="0" var="0" br="1"/>
+      <t x="100 100 200 100" f="0" pn="1" be="180" mo="custom BJT"/>
+    </circuit>"#;
+    let imported_text = falstad::parse_falstad_text(text).unwrap();
+    let imported_xml = electrow_engine::xml_import::parse_xml_import(xml).unwrap();
+    for (format, mut document, unsupported, warnings) in [
+        ("text", imported_text.document, imported_text.unsupported, imported_text.warnings),
+        ("xml", imported_xml.document, imported_xml.unsupported, imported_xml.warnings),
+    ] {
+        assert!(unsupported.is_empty(), "{format}: {unsupported:?}");
+        assert!(warnings.iter().any(|warning| warning.contains("reverse gain")), "{format}: {warnings:?}");
+        let bjt = document.elements.iter().find(|element| element.kind == "bjt").unwrap();
+        assert_eq!(bjt.params["is_a"], 2e-14, "{format}");
+        assert_eq!(bjt.params["emission"], 1.2, "{format}");
+        assert_eq!(bjt.params["beta"], 180.0, "{format}");
+
+        document.elements.iter_mut().find(|element| element.kind == "bjt").unwrap()
+            .params.insert("emission".to_string(), 1.25);
+        document.circuit_id = format!("custom-bjt-{format}");
+        let native = circuit_doc::document_to_json(&document).to_json();
+        let reopened = circuit_doc::parse_document(&native).unwrap();
+        let export_text = falstad::export_falstad_text(&reopened);
+        assert!(export_text.skipped.is_empty(), "{format}: {:?}", export_text.skipped);
+        let text_round_trip = falstad::parse_falstad_text(&export_text.text).unwrap();
+        assert!(text_round_trip.unsupported.is_empty(), "{}", text_round_trip.unsupported.len());
+        let text_bjt = text_round_trip.document.elements.iter().find(|element| element.kind == "bjt").unwrap();
+        assert_eq!(text_bjt.params["is_a"], 2e-14);
+        assert_eq!(text_bjt.params["emission"], 1.25);
+
+        let export_xml = electrow_engine::xml_export::export_xml(&reopened);
+        assert!(export_xml.skipped.is_empty(), "{format}: {:?}", export_xml.skipped);
+        let xml_round_trip = electrow_engine::xml_import::parse_xml_import(&export_xml.text).unwrap();
+        assert!(xml_round_trip.unsupported.is_empty(), "{}", xml_round_trip.unsupported.len());
+        let xml_bjt = xml_round_trip.document.elements.iter().find(|element| element.kind == "bjt").unwrap();
+        assert_eq!(xml_bjt.params["is_a"], 2e-14);
+        assert_eq!(xml_bjt.params["emission"], 1.25);
+    }
+}
+
+#[test]
+fn custom_mosfet_xml_model_maps_editable_channel_and_body_parameters() {
+    let xml = include_str!("../../tests/fixtures/19-custom-mosfet-xml.xml");
+    let imported = electrow_engine::xml_import::parse_xml_import(xml).unwrap();
+    assert!(imported.unsupported.is_empty(), "{:?}", imported.unsupported);
+    assert!(imported.warnings.iter().any(|warning| warning.contains("channel-length modulation")));
+    let mut document = imported.document;
+    let mosfet = document.elements.iter_mut().find(|element| element.kind == "mosfet_body").unwrap();
+    assert_eq!(mosfet.params["vt"], 2.4);
+    assert_eq!(mosfet.params["beta"], 0.08);
+    assert_eq!(mosfet.params["body_diode"], 1.0);
+    assert_eq!(mosfet.nodes.len(), 4);
+    mosfet.params.insert("vt".to_string(), 2.7);
+
+    document.circuit_id = "custom-mosfet-model".to_string();
+    let native = circuit_doc::document_to_json(&document).to_json();
+    let reopened = circuit_doc::parse_document(&native).unwrap();
+    assert_eq!(reopened.elements[0].params["vt"], 2.7);
+    let exported = electrow_engine::xml_export::export_xml(&reopened);
+    assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+    let round_trip = electrow_engine::xml_import::parse_xml_import(&exported.text).unwrap();
+    assert!(round_trip.unsupported.is_empty(), "{:?}", round_trip.unsupported);
+    let reopened_mosfet = round_trip.document.elements.iter().find(|element| element.kind == "mosfet_body").unwrap();
+    assert_eq!(reopened_mosfet.params["vt"], 2.7);
+    assert_eq!(reopened_mosfet.params["beta"], 0.08);
+    assert_eq!(reopened_mosfet.params["body_diode"], 1.0);
+}
+
+#[test]
 fn named_diode_imports_match_equivalent_electrow_circuit() {
     let cases = [
         (

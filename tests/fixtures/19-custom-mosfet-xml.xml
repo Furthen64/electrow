@@ -1,0 +1,4 @@
+<circuit f="0" ts="0.000005" vr="10" mts="5e-11">
+  <mm nm="custom power" f="0" vt="2.4" be="0.08" la="0.05" cgs="1e-9" cgd="2e-10" sb="1" dsy="0" bd="1" bt="1" sbd="1"/>
+  <f x="100 100 200 100" f="0" mo="custom power"/>
+</circuit>

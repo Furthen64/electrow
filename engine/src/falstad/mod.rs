@@ -20,7 +20,7 @@ mod export;
 mod parser;
 
 pub use crate::circuit_doc::UnsupportedRecord;
-use crate::import_common::{assign_nodes, ImportedDiodeModel, PendingRecord};
+use crate::import_common::{assign_nodes, ImportedBjtModel, ImportedDiodeModel, PendingRecord};
 pub use export::{export_falstad_text, FalstadExport, SkippedElement};
 use parser::{split_tokens, RawElement, MAX_ELEMENTS, MAX_LINE_LEN, MAX_TEXT_BYTES};
 
@@ -57,6 +57,7 @@ pub fn parse_falstad_text(text: &str) -> Result<FalstadImport, DocDiagnostic> {
     let mut saw_options = false;
     let mut raw_elements: Vec<RawElement> = Vec::new();
     let mut diode_models = std::collections::HashMap::<String, ImportedDiodeModel>::new();
+    let mut bjt_models = std::collections::HashMap::<String, ImportedBjtModel>::new();
     let mut unsupported: Vec<UnsupportedRecord> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
 
@@ -128,6 +129,41 @@ pub fn parse_falstad_text(text: &str) -> Result<FalstadImport, DocDiagnostic> {
             }
             continue;
         }
+        // CircuitJS type 32 carries the transistor-model card. Its supported
+        // fields are mapped onto Electrow's editable IS/NF parameters; the
+        // importer reports model-card effects the simplified solver omits.
+        if tokens.first().is_some_and(|token| token == "32") {
+            let parsed = (|| -> Result<ImportedBjtModel, String> {
+                if tokens.len() != 15 {
+                    return Err("expected 32 name flags Is IKF ISE NE IKR ISC NC NF NR VAF VAR BR".to_string());
+                }
+                let name = crate::import_common::unescape_reference_name(&tokens[1]).replace("%20", " ");
+                let number = |index: usize, label: &str| tokens[index].parse::<f64>()
+                    .map_err(|_| format!("invalid {label} token {:?}", tokens[index]));
+                let flags = tokens[2].parse::<u32>().map_err(|_| "invalid flags token".to_string())?;
+                let unsupported_fields = tokens[4..10].iter().chain(tokens[12..14].iter())
+                    .any(|token| token.parse::<f64>().map(|value| value != 0.0).unwrap_or(true));
+                let model = ImportedBjtModel {
+                    name,
+                    flags,
+                    saturation_current_a: number(3, "saturation-current")?,
+                    emission_forward: number(10, "forward-emission")?,
+                    emission_reverse: number(11, "reverse-emission")?,
+                    beta_reverse: number(14, "reverse-beta")?,
+                    unsupported_fields,
+                };
+                model.validate()?;
+                Ok(model)
+            })();
+            match parsed {
+                Ok(model) if bjt_models.contains_key(&model.name) => unsupported.push(UnsupportedRecord {
+                    line: line_no, type_token: "32".to_string(), reason: "duplicate custom BJT model name".to_string(),
+                }),
+                Ok(model) => { bjt_models.insert(model.name.clone(), model); }
+                Err(reason) => unsupported.push(UnsupportedRecord { line: line_no, type_token: "32".to_string(), reason }),
+            }
+            continue;
+        }
         match parser::parse_element_line(line_no, line) {
             Ok(Some(raw)) => raw_elements.push(raw),
             Ok(None) => {}
@@ -163,6 +199,7 @@ pub fn parse_falstad_text(text: &str) -> Result<FalstadImport, DocDiagnostic> {
             &mut warnings,
             if options.flags & 2 != 0 { 8 } else { 16 },
             &diode_models,
+            &bjt_models,
         ) {
             Ok(element) => pending.push(PendingRecord {
                 line: raw.line,
@@ -215,6 +252,18 @@ w 112 368 240 368 0
         assert_eq!(import.document.options.max_time_step_s, 5.0e-6);
         assert_eq!(import.document.options.voltage_range, 10.0);
         assert_eq!(import.document.options.flags, 1);
+    }
+
+    #[test]
+    fn custom_bjt_model_definition_maps_supported_parameters() {
+        let text = "$ 1 5e-6 10 63 10 50\n32 custom\\sBJT 0 2e-14 0 0 1.5 0 0 2 1.2 1.4 0 0 1\nt 100 100 200 100 0 1 0 0 180 custom\\sBJT\n";
+        let import = parse_falstad_text(text).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        let bjt = import.document.elements.iter().find(|element| element.kind == "bjt").unwrap();
+        assert_eq!(bjt.params.get("is_a"), Some(&2e-14));
+        assert_eq!(bjt.params.get("emission"), Some(&1.2));
+        assert_eq!(bjt.params.get("beta"), Some(&180.0));
+        assert!(import.warnings.iter().any(|warning| warning.contains("reverse gain")));
     }
 
     #[test]
