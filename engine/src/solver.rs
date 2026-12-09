@@ -1320,6 +1320,23 @@ impl Circuit {
 
     pub fn measurement(&self, element_id: &str, quantity: &str) -> Option<f64> {
         let element = self.elements.iter().find(|e| e.id == element_id)?;
+        if element.kind == "triode" {
+            let state = self.state.elements.get(element_id);
+            return match quantity {
+                "current" | "plate_current" => Some(state.map(|entry| entry.i).unwrap_or(0.0)),
+                "voltage" | "plate_voltage" => {
+                    let plate = self.state.node_voltages.get(&element.nodes[1]).copied().unwrap_or(0.0);
+                    let cathode = self.state.node_voltages.get(&element.nodes[2]).copied().unwrap_or(0.0);
+                    Some(plate - cathode)
+                }
+                "grid_voltage" => {
+                    let grid = self.state.node_voltages.get(&element.nodes[0]).copied().unwrap_or(0.0);
+                    let cathode = self.state.node_voltages.get(&element.nodes[2]).copied().unwrap_or(0.0);
+                    Some(grid - cathode)
+                }
+                _ => None,
+            };
+        }
         if element.kind == "transformer" {
             let state = self.state.elements.get(element_id);
             return match quantity {
@@ -2242,6 +2259,18 @@ impl Circuit {
         }
     }
 
+    fn triode_current(vpk: f64, vgk: f64, amplification_factor: f64, perveance: f64) -> (f64, f64, f64) {
+        let effective_voltage = vpk + amplification_factor * vgk;
+        if effective_voltage <= 0.0 {
+            return (0.0, 0.0, 0.0);
+        }
+        if effective_voltage >= 1e4 {
+            return (perveance * 1e6, 0.0, 0.0);
+        }
+        let slope = 1.5 * perveance * effective_voltage.sqrt();
+        (perveance * effective_voltage.powf(1.5), slope, slope * amplification_factor)
+    }
+
     fn vactrol_led_current(voltage: f64) -> (f64, f64) {
         const IS: f64 = 3.203535273232067e-9;
         const EMISSION: f64 = 4.077;
@@ -2908,6 +2937,24 @@ impl Circuit {
                     matrix.stamp_conductance(b, idxs[2], 1.0 / interbase_resistance);
                     meta.insert(element.id.clone(), ElementMeta::None);
                 }
+                "triode" => {
+                    let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
+                    let mu = element.params.get("amplification_factor").copied().unwrap_or(20.0);
+                    let perveance = element.params.get("perveance_a_per_v_3_2").copied().unwrap_or(2e-5);
+                    if !(1e-3..=1e3).contains(&mu) || !(1e-12..=1.0).contains(&perveance) {
+                        return Err(Diagnostic::InvalidValue { element_id: element.id.clone(), parameter: "amplification_factor/perveance_a_per_v_3_2".to_string() });
+                    }
+                    let grid = idxs[0];
+                    let plate = idxs[1];
+                    let cathode = idxs[2];
+                    let vpk = (previous.v2 - previous.v3).clamp(-1e6, 1e6);
+                    let vgk = (previous.v - previous.v3).clamp(-1e6, 1e6);
+                    let (current, gp, gg) = Self::triode_current(vpk, vgk, mu, perveance);
+                    matrix.stamp_vccs(plate, cathode, plate, cathode, gp);
+                    matrix.stamp_vccs(plate, cathode, grid, cathode, gg);
+                    matrix.stamp_current(plate, cathode, current - gp * vpk - gg * vgk);
+                    meta.insert(element.id.clone(), ElementMeta::None);
+                }
                 "scr" => {
                     let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
                     let on_voltage = element.params.get("on_voltage_v").copied().unwrap_or(1.0);
@@ -3375,6 +3422,20 @@ impl Circuit {
                         entry.v = voltages.get(a).copied().unwrap_or(0.0);
                         entry.v2 = voltages.get(b).copied().unwrap_or(0.0);
                         entry.v3 = b2;
+                    }
+                    "triode" => {
+                        let grid_idx = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
+                        let plate_idx = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
+                        let cathode_idx = self.node_index.get(&element.nodes[2]).copied().unwrap_or(0);
+                        let grid = voltages.get(grid_idx).copied().unwrap_or(0.0);
+                        let plate = voltages.get(plate_idx).copied().unwrap_or(0.0);
+                        let cathode = voltages.get(cathode_idx).copied().unwrap_or(0.0);
+                        let mu = element.params.get("amplification_factor").copied().unwrap_or(20.0);
+                        let perveance = element.params.get("perveance_a_per_v_3_2").copied().unwrap_or(2e-5);
+                        entry.i = Self::triode_current(plate - cathode, grid - cathode, mu, perveance).0;
+                        entry.v = grid;
+                        entry.v2 = plate;
+                        entry.v3 = cathode;
                     }
                     "bjt" | "darlington" => {
                         let pnp = element.params.get("pnp").copied().unwrap_or(0.0);
@@ -3882,6 +3943,19 @@ impl Circuit {
                     }
                 }
             }
+            "triode" => {
+                let grid_idx = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
+                let plate_idx = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
+                let cathode_idx = self.node_index.get(&element.nodes[2]).copied().unwrap_or(0);
+                let grid = voltages.get(grid_idx).copied().unwrap_or(0.0);
+                let plate = voltages.get(plate_idx).copied().unwrap_or(0.0);
+                let cathode = voltages.get(cathode_idx).copied().unwrap_or(0.0);
+                let previous = working.elements.entry(id).or_default();
+                change = (grid - previous.v).abs().max((plate - previous.v2).abs()).max((cathode - previous.v3).abs());
+                previous.v = grid;
+                previous.v2 = plate;
+                previous.v3 = cathode;
+            }
             "vactrol" => {
                 let anode = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
                 let cathode = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
@@ -4057,6 +4131,7 @@ impl Circuit {
                         | "triac"
                         | "varactor"
                         | "unijunction"
+                        | "triode"
                         | "scr"
                         | "bjt"
                         | "darlington"
@@ -4140,6 +4215,7 @@ impl Circuit {
                         | "triac"
                         | "varactor"
                         | "unijunction"
+                        | "triode"
                         | "scr"
                         | "bjt"
                         | "darlington"
@@ -6612,6 +6688,44 @@ mod tests {
             "linear-region ID={n_current}"
         );
         assert!((n_current - p_current).abs() < 1e-9);
+    }
+
+    fn triode_test_circuit(grid_voltage: f64) -> Circuit {
+        let mut circuit = Circuit::new();
+        circuit.apply_operations(vec![
+            op_add("ground", "ground", &["gnd"]),
+            op_add("supply", "voltage_source", &["supply", "gnd"]),
+            op_add("feed", "resistor", &["supply", "plate"]),
+            op_add("grid_drive", "voltage_source", &["grid", "gnd"]),
+            op_add("tube", "triode", &["grid", "plate", "gnd"]),
+        ]).unwrap();
+        param(&mut circuit, "supply", VOLT, 100.0);
+        param(&mut circuit, "feed", OHM, 10000.0);
+        param(&mut circuit, "grid_drive", VOLT, grid_voltage);
+        param(&mut circuit, "tube", "amplification_factor", 20.0);
+        param(&mut circuit, "tube", "perveance_a_per_v_3_2", 2e-5);
+        circuit
+    }
+
+    #[test]
+    fn triode_cuts_off_and_grid_voltage_controls_plate_current() {
+        let (off_current, off_gp, off_gg) = Circuit::triode_current(100.0, -6.0, 20.0, 2e-5);
+        assert_eq!((off_current, off_gp, off_gg), (0.0, 0.0, 0.0));
+
+        let mut cutoff = triode_test_circuit(-6.0);
+        assert!(!cutoff.step(5e-6, 1).failed);
+        assert!(cutoff.measurement("tube", "current").unwrap().abs() < 1e-12);
+        assert!(voltage(&cutoff, "plate") > 99.99);
+
+        let mut conducting = triode_test_circuit(-2.0);
+        assert!(!conducting.step(5e-6, 100).failed);
+        let active_current = conducting.measurement("tube", "current").unwrap();
+        assert!(active_current > 2e-3, "{active_current}");
+        assert!(voltage(&conducting, "plate") < 80.0);
+        param(&mut conducting, "grid_drive", VOLT, -2.5);
+        assert!(!conducting.step(5e-6, 1).failed);
+        let less_grid_current = conducting.measurement("tube", "current").unwrap();
+        assert!(less_grid_current > 0.0 && less_grid_current < active_current);
     }
 
     fn unijunction_test_circuit(emitter_supply: f64) -> Circuit {

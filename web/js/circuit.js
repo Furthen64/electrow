@@ -47,6 +47,7 @@ export const TERMINALS = {
   scr: 3,
   triac: 3,
   unijunction: 3,
+  triode: 3,
   mosfet: 3,
   mosfet_body: 4,
   vactrol: 4,
@@ -221,10 +222,10 @@ export function terminalPoints(element) {
   ) {
     return [{ x, y }];
   }
-  if (kind === "bjt" || kind === "jfet" || kind === "darlington" || kind === "mosfet" || kind === "unijunction") {
+  if (kind === "bjt" || kind === "jfet" || kind === "darlington" || kind === "mosfet" || kind === "unijunction" || kind === "triode") {
     return [{ x, y }, { x: x2, y: y2 }, { x: x2, y: y2 + GRID * 2 }];
   }
-  if (kind === "scr" || kind === "triac" || kind === "unijunction") return [{ x, y }, { x: x2, y: y2 }, { x: x2, y: y2 + GRID * 2 }];
+  if (kind === "scr" || kind === "triac" || kind === "unijunction" || kind === "triode") return [{ x, y }, { x: x2, y: y2 }, { x: x2, y: y2 + GRID * 2 }];
   if (kind === "mosfet_body") {
     return [
       { x, y },
@@ -380,6 +381,7 @@ export const DEFAULT_PARAMS = {
     on_resistance_ohm: 100,
     off_conductance_s: 1e-9,
   },
+  triode: { amplification_factor: 20, perveance_a_per_v_3_2: 2e-5 },
   mosfet: { pnp: 0, vt: 1.5, beta: 0.02, body_diode: 0, max_vds_v: 0, max_id_a: 0 },
   mosfet_body: { pnp: 0, vt: 1.5, beta: 0.02, body_diode: 1, max_vds_v: 0, max_id_a: 0 },
   transformer: {
@@ -556,7 +558,7 @@ export function movePostGeometry(element, postIndex, nx, ny) {
     element.y = ny;
     return;
   }
-  if (kind === "bjt" || kind === "jfet" || kind === "darlington" || kind === "mosfet" || kind === "scr" || kind === "triac" || kind === "unijunction") {
+  if (kind === "bjt" || kind === "jfet" || kind === "darlington" || kind === "mosfet" || kind === "scr" || kind === "triac" || kind === "unijunction" || kind === "triode") {
     if (postIndex === 0) { element.x = nx; element.y = ny; }
     else if (postIndex === 1) { element.x2 = nx; element.y2 = ny; }
     else { element.x2 = nx; element.y2 = ny - GRID * 2; }

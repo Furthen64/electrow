@@ -454,6 +454,13 @@ static UNIJUNCTION_PARAMS: &[ParamSpec] = &[
         description: "Finite off-state leakage conductance (siemens)", label: "Off conductance", unit: "S" },
 ];
 
+static TRIODE_PARAMS: &[ParamSpec] = &[
+    ParamSpec { key: "amplification_factor", default: 20.0, positive: true, binary: false,
+        description: "Grid-to-plate amplification factor μ", label: "Amplification factor", unit: "1" },
+    ParamSpec { key: "perveance_a_per_v_3_2", default: 2e-5, positive: true, binary: false,
+        description: "Child-Langmuir current coefficient in A/V^(3/2)", label: "Perveance", unit: "A/V^1.5" },
+];
+
 static MOSFET_PARAMS: &[ParamSpec] = &[
     ParamSpec {
         key: "pnp",
@@ -1988,6 +1995,14 @@ pub static MODELS: &[ModelSpec] = &[
         params: DIAC_PARAMS,
     },
     ModelSpec {
+        kind: "triode",
+        label: "Triode",
+        terminals: &["grid", "plate", "cathode"],
+        nonlinear: true,
+        description: "Simplified Child-Langmuir triode with grid-controlled plate current and cutoff",
+        params: TRIODE_PARAMS,
+    },
+    ModelSpec {
         kind: "unijunction",
         label: "Unijunction transistor",
         terminals: &["emitter", "b1", "b2"],
@@ -2189,6 +2204,7 @@ mod tests {
             "triac",
             "varactor",
             "unijunction",
+            "triode",
             "switch",
             "bjt",
             "jfet",
@@ -2490,6 +2506,8 @@ pub fn check_model_param_value(kind: &str, spec: &ParamSpec, value: f64) -> Opti
         ("unijunction", "peak_voltage_offset_v" | "valley_voltage_v") if value > 1e3 => Some("must be at most 1e3 V"),
         ("unijunction", "valley_current_a") if value > 1e6 => Some("must be at most 1e6 A"),
         ("unijunction", "off_conductance_s") if value > 1e3 => Some("must be at most 1e3 S"),
+        ("triode", "amplification_factor") if value > 1e3 => Some("must be at most 1e3"),
+        ("triode", "perveance_a_per_v_3_2") if value > 1.0 => Some("must be at most 1 A/V^(3/2)"),
         _ => None,
     }
 }

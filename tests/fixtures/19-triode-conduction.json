@@ -1,0 +1,23 @@
+{
+  "id": "triode-conduction",
+  "version": 1,
+  "source": "analytic",
+  "description": "A -2 V grid bias produces controlled plate current through the simplified triode's Child-Langmuir region.",
+  "circuit": {
+    "format": "electrow-circuit",
+    "version": 1,
+    "circuit_id": "fixture-triode-conduction",
+    "elements": [
+      {"id": "gnd", "kind": "ground", "nodes": ["gnd"]},
+      {"id": "supply", "kind": "voltage_source", "nodes": ["supply", "gnd"], "params": {"voltage_v": 100}},
+      {"id": "feed", "kind": "resistor", "nodes": ["supply", "plate"], "params": {"resistance_ohm": 10000}},
+      {"id": "grid_drive", "kind": "voltage_source", "nodes": ["grid", "gnd"], "params": {"voltage_v": -2}},
+      {"id": "tube", "kind": "triode", "nodes": ["grid", "plate", "gnd"]}
+    ]
+  },
+  "settings": {"dt_s": 5e-6, "steps": 1},
+  "checks": [
+    {"type": "range", "id": "plate", "min": 60, "max": 80},
+    {"type": "range", "id": "tube", "min": 0.002, "max": 0.0045}
+  ]
+}

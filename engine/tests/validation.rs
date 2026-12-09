@@ -298,6 +298,13 @@ fn unijunction_operating_region_fixtures() {
 }
 
 #[test]
+fn triode_operating_region_fixtures() {
+    for name in ["19-triode-cutoff.json", "19-triode-conduction.json"] {
+        run_fixture(name);
+    }
+}
+
+#[test]
 fn falstad_import_fixtures() {
     for name in ["08-falstad-divider.json", "09-unsupported-import.json"] {
         let fixture = fixture(name);

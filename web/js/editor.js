@@ -10,6 +10,7 @@ export const PALETTE = [
   { label: "TRIAC", group: "Semiconductors", kind: "triac", defaults: {} },
   { label: "Varactor", group: "Semiconductors", kind: "varactor", defaults: {} },
   { label: "Unijunction transistor", group: "Semiconductors", kind: "unijunction", defaults: {} },
+  { label: "Triode", group: "Semiconductors", kind: "triode", defaults: {} },
   { label: "NPN Darlington", group: "Semiconductors", kind: "darlington", defaults: { pnp: 0 } },
   { label: "PNP Darlington", group: "Semiconductors", kind: "darlington", defaults: { pnp: 1 } },
   { label: "NMOS", group: "Common", kind: "mosfet", defaults: { pnp: 0 } },

@@ -25,6 +25,7 @@ const COLORS = {
   diac: "#ffb07a",
   triac: "#ffb07a",
   unijunction: "#8fd0b7",
+  triode: "#8fd0b7",
   switch: "#d6dee9",
   relay_coil: "#b9a7ff",
   relay_contact: "#b9a7ff",
@@ -566,6 +567,26 @@ const symbols = {
     ctx.fillStyle = c;
     ctx.fill();
     label(ctx, "UJT", bx, b1y - 20, c);
+  },
+  triode(ctx, element) {
+    const [gx, gy, px, py] = endpoints(element);
+    const cathode = terminalPoints(element)[2];
+    const cx = (gx + px) / 2;
+    const cy = (py + cathode.y) / 2;
+    const c = COLORS.triode;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 15, 0, Math.PI * 2);
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = c;
+    ctx.stroke();
+    line(ctx, px, py, cx + 9, cy - 8, 2, c);
+    line(ctx, cathode.x, cathode.y, cx + 9, cy + 8, 2, c);
+    line(ctx, gx, gy, cx - 15, cy, 2, c);
+    line(ctx, cx - 8, cy - 7, cx + 8, cy - 7, 2.5, c);
+    line(ctx, cx - 8, cy + 7, cx + 8, cy + 7, 2.5, c);
+    line(ctx, cx - 5, cy - 2, cx + 5, cy - 2, 1.5, c);
+    line(ctx, cx - 5, cy + 1, cx + 5, cy + 1, 1.5, c);
+    label(ctx, "TRIODE", cx, cy - 23, c);
   },
   switch(ctx, element) {
     const [x1, y1, x2, y2] = endpoints(element);

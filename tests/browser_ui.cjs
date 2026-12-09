@@ -246,7 +246,7 @@ async function main() {
     JSON.stringify(scopeWorkspace)));
 
   const paletteLabels = await evaluate("[...document.querySelectorAll('#palette button')].map(b => b.textContent.trim())");
-  const expectedPalette = ["NPN", "PNP", "NMOS", "PMOS", "Vactrol", "SCR", "DIAC", "TRIAC", "Varactor", "Unijunction transistor", "Tunnel diode", "Resistor", "Sweep source", "Diode", "LED", "Zener", "Switch", "Potentiometer", "Momentary push-button", "DPDT switch (provisional)", "Ground"];
+  const expectedPalette = ["NPN", "PNP", "NMOS", "PMOS", "Vactrol", "SCR", "DIAC", "TRIAC", "Varactor", "Unijunction transistor", "Triode", "Tunnel diode", "Resistor", "Sweep source", "Diode", "LED", "Zener", "Switch", "Potentiometer", "Momentary push-button", "DPDT switch (provisional)", "Ground"];
   const palette = paletteLabels.length;
   results.push(report("palette renders NPN/PNP/NMOS/PMOS/Vactrol/SCR and existing components",
     expectedPalette.every((label) => paletteLabels.includes(label)), paletteLabels.join("|")));
@@ -3092,6 +3092,23 @@ async function main() {
       unijunctionEditor.terminals.some((name) => name.startsWith("b2")) &&
       unijunctionEditor.fields.includes("intrinsic_standoff_ratio") && unijunctionEditor.fields.includes("valley_current_a"),
     JSON.stringify(unijunctionEditor)
+  ));
+
+  await placeOnCanvas("Triode", 120, 120);
+  const triodeEditor = await evaluate(`(() => {
+    const e = window.__electrow.editor;
+    const device = e.document.elements.find((element) => element.kind === "triode");
+    const terminals = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((item) => item.textContent);
+    const fields = [...document.querySelectorAll("#properties-panel .prop-input")].map((field) => field.dataset.key);
+    return { exists: Boolean(device), terminals, fields };
+  })()`);
+  results.push(report(
+    "Triode palette placement exposes grid/plate/cathode pins and editable gain properties",
+    triodeEditor.exists && triodeEditor.terminals.some((name) => name.startsWith("grid")) &&
+      triodeEditor.terminals.some((name) => name.startsWith("plate")) &&
+      triodeEditor.terminals.some((name) => name.startsWith("cathode")) &&
+      triodeEditor.fields.includes("amplification_factor") && triodeEditor.fields.includes("perveance_a_per_v_3_2"),
+    JSON.stringify(triodeEditor)
   ));
 
   const localFileRoundTrip = await evaluate(`(async () => {

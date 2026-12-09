@@ -25,6 +25,7 @@ Conventions: positive current flows from terminal 0 to terminal 1 (or across the
 | `triac` | mt1, mt2, gate | Bidirectional gate-triggered latching switch with holding-current dropout |
 | `varactor` | anode, cathode | Voltage-dependent junction capacitor; capacitance falls with reverse bias |
 | `unijunction` | emitter, b1, b2 | Peak-triggered emitter switch with an interbase resistor and valley-current dropout |
+| `triode` | grid, plate, cathode | Grid-controlled Child-Langmuir plate current with cutoff |
 | `switch` | a, b | Ideal switch: closed = small resistance, open = no connection |
 | `bjt` | base, collector, emitter | Simplified two-junction Ebers–Moll BJT |
 | `jfet` | gate, source, drain | Depletion JFET, polarity selected by `p_channel` |
@@ -140,6 +141,12 @@ For reverse voltage `V = Vanode - Vcathode <= 0`, the depletion capacitance is `
 ### `unijunction` (simplified peak-triggered device)
 
 Terminal order is emitter, base 1 and base 2. A fixed interbase resistor connects B2 to B1. The emitter branch remains at its finite off conductance until `Ve - Vb1 >= intrinsic_standoff_ratio * (Vb2 - Vb1) + peak_voltage_offset_v` and the prospective branch current can exceed `valley_current_a`. It then latches into a finite valley branch, `Ie = (Ve - Vb1 - valley_voltage_v) / on_resistance_ohm`, and unlatches below the valley current. State changes are accepted-step-only and reset/load clears the latch. This simplified unijunction model omits device spread, dynamic negative-resistance curves, temperature, capacitance and frequency behavior. `19-unijunction-blocking.json` and `19-unijunction-valley.json` establish the blocking and valley regions.
+
+### `triode` (simplified vacuum tube)
+
+With `Vpk = Vplate - Vcathode` and `Vgk = Vgrid - Vcathode`, the plate current is `Ip = K * max(Vpk + μ * Vgk, 0)^(3/2)`, where `amplification_factor` is `μ` and `perveance_a_per_v_3_2` is `K`. The analytic partial conductances with respect to plate and grid voltage are stamped as a controlled current source. Negative effective voltage is cutoff. Grid current is not modeled, so the grid is ideal and may be driven positive without drawing current. The operating-region fixtures `19-triode-cutoff.json` and `19-triode-conduction.json` establish cutoff and grid-controlled conduction.
+
+This Child-Langmuir approximation omits grid current, screen grids, contact potential, nonlinear Koren curves, capacitance, temperature, noise and device-specific ratings; it is suitable for qualitative bias and operating-region studies only.
 
 ### `bjt` (simplified two-junction Ebers–Moll)
 `pnp` sets polarity `pn = +1` for NPN and `-1` for PNP. The two forward-oriented junction voltages are `vbe = pn * (Vb - Ve)` and `vbc = pn * (Vb - Vc)`. Both use `I(v) = is_a * (exp(clamp(v / Vt, -100, 50)) - 1)`, with `Vt = emission * 0.025865`; their differential conductances are the corresponding limited exponential derivative. `Ibe` and `Ibc` denote those transformed-polarity junction currents. The shared `is_a` is a backward-compatible approximation for both junction saturation currents.
