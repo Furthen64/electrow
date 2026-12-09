@@ -1,0 +1,6 @@
+<circuit f="0" ts="0.000005" vr="10" mts="5e-11">
+  <dm nm="custom fast" f="1" is="1e-12" rs="5" n="1.5" bv="6.2" fi="0.01"/>
+  <d x="0 0 32 0" f="0" mo="custom fast"/>
+  <LED x="0 32 32 32" f="0" mo="custom fast" cr="0" cg="1" cb="0" mbc="0.02"/>
+  <Zener x="0 64 32 64" f="0" mo="custom fast"/>
+</circuit>

@@ -15,6 +15,78 @@ pub(crate) struct PendingRecord {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct ImportedDiodeModel {
+    pub name: String,
+    pub flags: u32,
+    pub saturation_current_a: f64,
+    pub series_resistance_ohm: f64,
+    pub emission: f64,
+    pub breakdown_v: f64,
+    pub forward_current_a: f64,
+}
+
+impl ImportedDiodeModel {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if self.name.is_empty() || self.name.len() > 128 {
+            return Err("model name must contain 1 to 128 bytes".to_string());
+        }
+        if !self.saturation_current_a.is_finite()
+            || !(1e-30..=1e6).contains(&self.saturation_current_a)
+        {
+            return Err("saturation current must be in [1e-30, 1e6] A".to_string());
+        }
+        if !self.series_resistance_ohm.is_finite()
+            || !(0.0..=1e9).contains(&self.series_resistance_ohm)
+        {
+            return Err("series resistance must be in [0, 1e9] ohms".to_string());
+        }
+        if !self.emission.is_finite() || !(1e-3..=100.0).contains(&self.emission) {
+            return Err("emission coefficient must be in [1e-3, 100]".to_string());
+        }
+        if !self.breakdown_v.is_finite() || !(0.0..=1e6).contains(&self.breakdown_v) {
+            return Err("breakdown voltage must be in [0, 1e6] V".to_string());
+        }
+        if !self.forward_current_a.is_finite()
+            || !(0.0..=1e6).contains(&self.forward_current_a)
+        {
+            return Err("forward-current hint must be in [0, 1e6] A".to_string());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn apply_to(&self, params: &mut std::collections::HashMap<String, f64>) {
+        params.insert("is_a".to_string(), self.saturation_current_a);
+        params.insert("series_resistance_ohm".to_string(), self.series_resistance_ohm);
+        params.insert("emission".to_string(), self.emission);
+        params.insert("breakdown_v".to_string(), self.breakdown_v);
+    }
+}
+
+pub(crate) fn unescape_reference_name(value: &str) -> String {
+    let mut result = String::with_capacity(value.len());
+    let mut characters = value.chars();
+    while let Some(character) = characters.next() {
+        if character != '\\' {
+            result.push(character);
+            continue;
+        }
+        match characters.next() {
+            Some('p') => result.push('+'),
+            Some('s') => result.push(' '),
+            Some('n') => result.push('\n'),
+            Some('r') => result.push('\r'),
+            Some('q') => result.push('='),
+            Some('h') => result.push('#'),
+            Some('a') => result.push('&'),
+            Some('\\') => result.push('\\'),
+            Some(other) => result.push(other),
+            None => result.push('\\'),
+        }
+    }
+    result
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct GeometryFailure {
     pub line: usize,
     pub type_token: String,
@@ -98,6 +170,43 @@ fn mosfet_posts(x1: i64, y1: i64, x2: i64, y2: i64, flags: u32) -> Vec<(i64, i64
     // interpPoint2(point1, point2, src[0], drn[0], 1, -hs2)
     let [source, drain] = interp_point2((x1, y1), (x2, y2), 1.0, -(hs2) as f64);
     vec![(x1, y1), source, drain]
+}
+
+/// SCRElm has endpoint anode/cathode posts and one snapped gate post on a
+/// perpendicular lead from the cathode side. Mirrors its setPoints geometry.
+fn scr_posts(geometry: &Geometry, grid: i64) -> Vec<(i64, i64)> {
+    let (x1, y1) = (geometry.x1, geometry.y1);
+    let (mut x2, mut y2) = (geometry.x2, geometry.y2);
+    let dx = x2 - x1;
+    let dy = y2 - y1;
+    let mut length = ((dx as f64).powi(2) + (dy as f64).powi(2)).sqrt();
+    let mut dir;
+    if dx.abs() > dy.abs() {
+        dir = -sign(dx) * sign(dy);
+        y2 = y1;
+        if geometry.flags & 1 != 0 { length = dx.abs() as f64; }
+    } else {
+        dir = sign(dy) * sign(dx);
+        x2 = x1;
+        if geometry.flags & 1 != 0 { length = dy.abs() as f64; }
+    }
+    if dir == 0 { dir = 1; }
+    if length <= 16.0 || grid <= 0 { return Vec::new(); }
+    let lead2 = interp_point((x1, y1), (x2, y2), (length + 16.0) / (2.0 * length));
+    let lead_len = (length - 16.0) / 2.0;
+    let gate_len = grid as f64 + lead_len.rem_euclid(grid as f64);
+    if lead_len < gate_len || lead_len <= 0.0 { return Vec::new(); }
+    let f = gate_len / lead_len;
+    let px = (x2 - lead2.0) as f64;
+    let py = (y2 - lead2.1) as f64;
+    let perp_x = py;
+    let perp_y = -px;
+    let norm = (perp_x * perp_x + perp_y * perp_y).sqrt();
+    if norm <= 0.0 { return Vec::new(); }
+    let gx = (lead2.0 as f64 * (1.0 - f) + x2 as f64 * f + (2 * grid * dir) as f64 * perp_x / norm + 0.48).floor() as i64;
+    let gy = (lead2.1 as f64 * (1.0 - f) + y2 as f64 * f + (2 * grid * dir) as f64 * perp_y / norm + 0.48).floor() as i64;
+    let snap = |value: i64| ((value as f64 / grid as f64).round() as i64) * grid;
+    vec![(x1, y1), (x2, y2), (snap(gx), snap(gy))]
 }
 
 fn mosfet_body_posts(x1: i64, y1: i64, x2: i64, y2: i64, flags: u32) -> Vec<(i64, i64)> {
@@ -279,7 +388,7 @@ fn post_points(element: &CircuitElement) -> Result<Vec<(i64, i64)>, String> {
             }
             Ok(posts)
         }
-        "mosfet" | "mosfet_body" => {
+        "mosfet" | "mosfet_body" | "jfet" => {
             let posts = if element.kind == "mosfet_body" {
                 mosfet_body_posts(
                     geometry.x1,
@@ -299,6 +408,13 @@ fn post_points(element: &CircuitElement) -> Result<Vec<(i64, i64)>, String> {
             };
             if posts.is_empty() {
                 return Err("zero-length MOSFET".to_string());
+            }
+            Ok(posts)
+        }
+        "scr" => {
+            let posts = scr_posts(geometry, 16);
+            if posts.is_empty() {
+                return Err("zero-length or too-short SCR geometry".to_string());
             }
             Ok(posts)
         }

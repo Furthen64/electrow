@@ -334,7 +334,7 @@ export const DEFAULT_PARAMS = {
   capacitor: { capacitance_f: 1e-6, polarized: 0, max_reverse_voltage_v: 1 },
   inductor: { inductance_h: 1e-3 },
   diode: { is_a: 1e-12, emission: 1 },
-  led: { is_a: 93.2e-12, emission: 3.73 },
+  led: { is_a: 93.2e-12, emission: 3.73, color_r: 1, color_g: 0, color_b: 0, max_brightness_current_a: 0.01 },
   zener: { is_a: 1.7143528192808883e-7, emission: 2, breakdown_v: 5.6 },
   switch: { closed: 1, resistance_ohm: 1e-3 },
   switch_spdt: { position: 0, resistance_ohm: 1e-3 },

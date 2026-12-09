@@ -118,6 +118,7 @@ pub(crate) fn parse_element_line(
         && type_token != "174"
         && type_token != "209"
         && type_token != "406"
+        && type_token != "177"
         && token_is_header_type(&type_token)
     {
         // Numeric type id: either a scope (403) or other unsupported ids.

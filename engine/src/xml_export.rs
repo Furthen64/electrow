@@ -100,20 +100,27 @@ fn close(a: f64, b: f64) -> bool {
 }
 
 fn matching_preset<'a>(kind: &str, element: &'a CircuitElement) -> Option<&'static str> {
+    let defaults = models::model_spec(kind)?.default_params();
+    let display_keys = ["color_r", "color_g", "color_b", "max_brightness_current_a"];
     models::presets_for(kind).iter().find_map(|preset| {
         let matching_params = preset
             .params
             .iter()
             .filter(|(key, _)| !(kind == "zener" && *key == "breakdown_v"))
             .collect::<Vec<_>>();
-        let expected_len = matching_params.len()
-            + usize::from(kind == "zener" && element.params.contains_key("breakdown_v"));
-        (element.params.len() == expected_len
+        let accepted_key = |key: &str| {
+            matching_params.iter().any(|(preset_key, _)| **preset_key == *key)
+                || (kind == "led" && display_keys.contains(&key))
+                || (kind == "zener" && key == "breakdown_v")
+        };
+        (element.params.keys().all(|key| accepted_key(key))
             && matching_params.iter().all(|(key, value)| {
                 element
                     .params
                     .get(*key)
-                    .is_some_and(|stored| close(*stored, *value))
+                    .copied()
+                    .or_else(|| defaults.get(*key).copied())
+                    .is_some_and(|stored| close(stored, *value))
             }))
         .then_some(preset.name)
     })
@@ -261,17 +268,35 @@ fn encode_element(element: &CircuitElement, geometry: &Geometry) -> Result<Strin
             ]))
         }
         "diode" | "led" | "zener" => {
-            let model = matching_preset(&element.kind, element).ok_or_else(|| {
-                format!(
-                    "{} parameters do not match an XML-importable preset",
-                    element.kind
-                )
-            })?;
-            let xml_model = if model.starts_with("default") {
-                "default"
+            let model = matching_preset(&element.kind, element);
+            let defaults = models::model_spec(&element.kind).unwrap().default_params();
+            let mut custom_definition = String::new();
+            let xml_model = if let Some(model) = model {
+                if model.starts_with("default") { "default".to_string() } else { model.to_string() }
             } else {
-                model
+                if element.params.keys().any(|key| !defaults.contains_key(key)) {
+                    return Err(format!("{} has unknown model parameters", element.kind));
+                }
+                let mut model_values = Vec::new();
+                for spec in models::model_spec(&element.kind).unwrap().params {
+                    let value = p(spec.key, *defaults.get(spec.key).unwrap())?;
+                    if let Some(reason) = models::check_model_param_value(&element.kind, spec, value) {
+                        return Err(format!("{}: {reason}", spec.key));
+                    }
+                    model_values.push((spec.key, value));
+                }
+                let name = format!("electrow-{}", element.id);
+                custom_definition = format!(
+                    "  <dm nm=\"{}\" f=\"0\" is=\"{}\" rs=\"{}\" n=\"{}\" bv=\"{}\"/>\n",
+                    escape(&name),
+                    number(model_values.iter().find(|(key, _)| *key == "is_a").unwrap().1),
+                    number(model_values.iter().find(|(key, _)| *key == "series_resistance_ohm").unwrap().1),
+                    number(model_values.iter().find(|(key, _)| *key == "emission").unwrap().1),
+                    number(model_values.iter().find(|(key, _)| *key == "breakdown_v").unwrap().1),
+                );
+                name
             };
+            let xml_model = if xml_model.starts_with("default") { "default" } else { &xml_model };
             let mut values = vec![("mo", xml_model.to_string())];
             if element.kind == "zener" {
                 if let Some(value) = element.params.get("breakdown_v") {
@@ -281,7 +306,22 @@ fn encode_element(element: &CircuitElement, geometry: &Geometry) -> Result<Strin
                     values.push(("zvoltage", number(positive(*value, "breakdown voltage")?)));
                 }
             }
-            Ok(attrs(
+            if element.kind == "led" {
+                let defaults = models::model_spec("led").unwrap().default_params();
+                for (key, attribute) in [("color_r", "cr"), ("color_g", "cg"), ("color_b", "cb")] {
+                    let value = p(key, *defaults.get(key).unwrap())?;
+                    if !(0.0..=1.0).contains(&value) {
+                        return Err(format!("{key} must be in [0, 1]"));
+                    }
+                    values.push((attribute, number(value)));
+                }
+                let max_current = positive(
+                    p("max_brightness_current_a", *defaults.get("max_brightness_current_a").unwrap())?,
+                    "maximum-brightness current",
+                )?;
+                values.push(("mbc", number(max_current)));
+            }
+            let element_xml = attrs(
                 match element.kind.as_str() {
                     "led" => "LED",
                     "zener" => "Zener",
@@ -292,7 +332,8 @@ fn encode_element(element: &CircuitElement, geometry: &Geometry) -> Result<Strin
                     .iter()
                     .map(|(k, v)| (*k, v.clone()))
                     .collect::<Vec<_>>(),
-            ))
+            );
+            Ok(format!("{custom_definition}{element_xml}"))
         }
         "switch" => {
             let closed = p("closed", 0.0)?;

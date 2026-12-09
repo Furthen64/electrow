@@ -364,13 +364,16 @@ const symbols = {
     const cx = (x1 + x2) / 2;
     const cy = (y1 + y2) / 2;
     const a = angle(element);
-    const ratio = Math.abs(style.current || 0) / 0.01;
+    const channel = (key, fallback) => Math.round(255 * Math.max(0, Math.min(1, Number(element.params?.[key] ?? fallback))));
+    const color = `rgb(${channel("color_r", 1)}, ${channel("color_g", 0)}, ${channel("color_b", 0)})`;
+    const maxBrightnessCurrent = Number(element.params?.max_brightness_current_a ?? 0.01);
+    const ratio = Math.abs(style.current || 0) / (maxBrightnessCurrent > 0 ? maxBrightnessCurrent : 0.01);
     const brightness = ratio > 0 ? Math.max(0, Math.min(1, 1 + 0.2 * Math.log(ratio))) : 0;
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate(a);
     if (brightness > 0) {
-      ctx.shadowColor = COLORS.led;
+      ctx.shadowColor = color;
       ctx.shadowBlur = 8 + brightness * 20;
     }
     ctx.beginPath();
@@ -379,18 +382,18 @@ const symbols = {
     ctx.lineTo(-10, 10);
     ctx.closePath();
     ctx.lineWidth = 2;
-    ctx.strokeStyle = COLORS.led;
+    ctx.strokeStyle = color;
     ctx.stroke();
-    line(ctx, 8, -12, 8, 12, 3, COLORS.led);
-    line(ctx, 12, -9, 24, -19, 1.6, COLORS.led);
-    line(ctx, 16, -19, 24, -19, 1.6, COLORS.led);
-    line(ctx, 24, -19, 24, -11, 1.6, COLORS.led);
-    line(ctx, 12, 9, 24, 19, 1.6, COLORS.led);
-    line(ctx, 16, 19, 24, 19, 1.6, COLORS.led);
-    line(ctx, 24, 19, 24, 11, 1.6, COLORS.led);
+    line(ctx, 8, -12, 8, 12, 3, color);
+    line(ctx, 12, -9, 24, -19, 1.6, color);
+    line(ctx, 16, -19, 24, -19, 1.6, color);
+    line(ctx, 24, -19, 24, -11, 1.6, color);
+    line(ctx, 12, 9, 24, 19, 1.6, color);
+    line(ctx, 16, 19, 24, 19, 1.6, color);
+    line(ctx, 24, 19, 24, 11, 1.6, color);
     if (brightness > 0) {
       ctx.globalAlpha = 0.25 + brightness * 0.6;
-      ctx.fillStyle = COLORS.led;
+      ctx.fillStyle = color;
       ctx.beginPath();
       ctx.moveTo(-10, -10);
       ctx.lineTo(8, 0);
@@ -399,9 +402,9 @@ const symbols = {
       ctx.fill();
     }
     ctx.restore();
-    line(ctx, x1, y1, cx - 10 * Math.cos(a), cy - 10 * Math.sin(a), 2, COLORS.led);
-    line(ctx, cx + 10 * Math.cos(a), cy + 10 * Math.sin(a), x2, y2, 2, COLORS.led);
-    label(ctx, "LED", cx, cy - 26, COLORS.led);
+    line(ctx, x1, y1, cx - 10 * Math.cos(a), cy - 10 * Math.sin(a), 2, color);
+    line(ctx, cx + 10 * Math.cos(a), cy + 10 * Math.sin(a), x2, y2, 2, color);
+    label(ctx, "LED", cx, cy - 26, color);
   },
   zener(ctx, element) {
     const [x1, y1, x2, y2] = endpoints(element);

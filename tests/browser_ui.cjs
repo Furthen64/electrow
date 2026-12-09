@@ -447,6 +447,31 @@ async function main() {
   results.push(report("model presets reach the properties panel",
     diodeFamily.presets.includes("default-led"), JSON.stringify(diodeFamily.presets)));
 
+  const ledAppearance = await evaluate(`(async () => {
+    const { drawSymbol } = await import('/js/symbols.js');
+    const strokes = [];
+    const fills = [];
+    const state = { strokeStyle: '', fillStyle: '', globalAlpha: 1, shadowColor: '', shadowBlur: 0 };
+    const context = new Proxy(state, {
+      get(target, key) {
+        if (key in target) return target[key];
+        if (key === 'stroke') return () => strokes.push(target.strokeStyle);
+        if (key === 'fill') return () => fills.push({ color: target.fillStyle, alpha: target.globalAlpha });
+        return () => {};
+      },
+      set(target, key, value) { target[key] = value; return true; },
+    });
+    drawSymbol(context, { kind: 'led', x: 0, y: 0, x2: 64, y2: 0,
+      params: { color_r: 0, color_g: 1, color_b: 0, max_brightness_current_a: 0.02 } },
+      { current: 0.0001347589 });
+    return { greenStroke: strokes.includes('rgb(0, 255, 0)'), fillCount: fills.length };
+  })()`);
+  results.push(report(
+    "LED display uses imported RGB color and maximum-brightness current",
+    ledAppearance.greenStroke && ledAppearance.fillCount === 0,
+    JSON.stringify(ledAppearance)
+  ));
+
   const zenerPlacement = await evaluate(`(async () => {
     const e = window.__electrow.editor;
     await e.newCircuit();
@@ -457,6 +482,28 @@ async function main() {
   })()`);
   results.push(report("Zener places with a breakdown voltage through the palette path",
     Boolean(zenerPlacement.id) && zenerPlacement.breakdown === 5.6, JSON.stringify(zenerPlacement)));
+
+  const diodeModelProperties = await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    await e.newCircuit();
+    e.view.callbacks.onPlace("diode", 200, 100, 200, 200, {}, null);
+    await e.sync();
+    const diode = e.document.elements.find((item) => item.kind === "diode");
+    e.selected = diode.id; e.view.selected = diode.id; e.openProperties();
+    const fields = [...document.querySelectorAll("#properties-panel .prop-input")];
+    const keys = fields.map((field) => field.dataset.key);
+    const resistance = fields.find((field) => field.dataset.key === "series_resistance_ohm");
+    resistance.value = "4.5";
+    resistance.dispatchEvent(new Event("change"));
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    return { keys, seriesResistance: e.document.elements.find((item) => item.id === diode.id).params.series_resistance_ohm };
+  })()`);
+  results.push(report(
+    "diode custom model values are editable in Properties",
+    ["is_a", "emission", "breakdown_v", "series_resistance_ohm"].every((key) => diodeModelProperties.keys.includes(key))
+      && diodeModelProperties.seriesResistance === 4.5,
+    JSON.stringify(diodeModelProperties)
+  ));
 
   await evaluate(`(() => {
     document.querySelector('[aria-controls="menu-circuits"]').click();

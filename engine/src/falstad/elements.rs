@@ -1,6 +1,7 @@
 //! Per-kind parameter mapping: raw tokens → Electrow component parameters.
 
 use crate::circuit_doc::{CircuitElement, Geometry};
+use crate::import_common::ImportedDiodeModel;
 use crate::falstad::parser::RawElement;
 use crate::falstad::UnsupportedRecord;
 use std::collections::HashMap;
@@ -25,12 +26,14 @@ pub(crate) fn map_kind(raw: &RawElement) -> Option<&'static str> {
         "162" => Some("led"),
         "z" => Some("zener"),
         "t" => Some("bjt"),
+        "j" => Some("jfet"),
         "f" => Some("mosfet"),
         "s" => Some("switch"),
         "T" => Some("transformer"),
         "169" => Some("tapped_transformer"),
         "171" => Some("transmission_line"),
         "406" => Some("custom_transformer"),
+        "177" => Some("scr"),
         _ => None,
     }
 }
@@ -105,6 +108,7 @@ fn parse_diode_like(
     kind: &str,
     params: &mut HashMap<String, f64>,
     warnings: &mut Vec<String>,
+    diode_models: &HashMap<String, ImportedDiodeModel>,
 ) -> Result<(), UnsupportedRecord> {
     let model_flag = (raw.flags & 2) != 0;
     let forward_drop_flag = (raw.flags & 1) != 0;
@@ -115,8 +119,28 @@ fn parse_diode_like(
             .first()
             .cloned()
             .unwrap_or_else(|| "default".to_string());
-        let name = name.replace("%20", " ");
-        if !apply_diode_preset(kind, &name, params) {
+        let name = crate::import_common::unescape_reference_name(&name).replace("%20", " ");
+        if let Some(model) = diode_models.get(&name) {
+            if kind == "zener" && model.breakdown_v <= 0.0 {
+                return Err(make_unsupported(
+                    raw,
+                    format!("custom Zener model {name:?} must have a positive breakdown voltage"),
+                ));
+            }
+            model.apply_to(params);
+            if model.flags != 0 {
+                warnings.push(format!(
+                    "line {}: custom diode model UI flags are not imported",
+                    raw.line
+                ));
+            }
+            if model.forward_current_a != 0.0 {
+                warnings.push(format!(
+                    "line {}: custom diode model forward-current hint is editor-only and is not imported",
+                    raw.line
+                ));
+            }
+        } else if !apply_diode_preset(kind, &name, params) {
             return Err(make_unsupported(
                 raw,
                 format!("diode model {name:?} is not supported"),
@@ -140,10 +164,41 @@ fn parse_diode_like(
         apply_forward_drop(raw, forward_drop, emission, params, warnings);
     }
     if kind == "led" {
-        warnings.push(format!(
-            "line {}: LED color and maximum-brightness current are not imported",
-            raw.line
-        ));
+        let remaining = raw.tokens.len().saturating_sub(index);
+        if (1..3).contains(&remaining) {
+            return Err(make_unsupported(raw, "incomplete LED color record"));
+        }
+        if remaining >= 3 {
+            let names = ["color_r", "color_g", "color_b"];
+            for (offset, name) in names.into_iter().enumerate() {
+                let value = parse_f64_token(raw, &raw.tokens, index + offset, name)?;
+                if !(0.0..=1.0).contains(&value) {
+                    return Err(make_unsupported(raw, format!("LED {name} must be in [0, 1]")));
+                }
+                params.insert(name.to_string(), value);
+            }
+            if remaining >= 4 {
+                let max_current = parse_f64_token(
+                    raw,
+                    &raw.tokens,
+                    index + 3,
+                    "maximum-brightness current",
+                )?;
+                if !max_current.is_finite() || max_current <= 0.0 {
+                    return Err(make_unsupported(
+                        raw,
+                        "LED maximum-brightness current must be positive",
+                    ));
+                }
+                params.insert("max_brightness_current_a".to_string(), max_current);
+            }
+            if remaining > 4 {
+                warnings.push(format!(
+                    "line {}: LED trailing tokens are not imported",
+                    raw.line
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -268,6 +323,7 @@ pub(crate) fn parse_element(
     raw: &RawElement,
     warnings: &mut Vec<String>,
     grid_size: i64,
+    diode_models: &HashMap<String, ImportedDiodeModel>,
 ) -> Result<CircuitElement, UnsupportedRecord> {
     let mut kind = match map_kind(raw) {
         Some(kind) => kind,
@@ -626,7 +682,30 @@ pub(crate) fn parse_element(
                 raw.line
             ));
         }
-        "diode" | "led" | "zener" => parse_diode_like(raw, kind, &mut params, warnings)?,
+        "diode" | "led" | "zener" => {
+            parse_diode_like(raw, kind, &mut params, warnings, diode_models)?
+        }
+        "jfet" => {
+            // JfetElm uses the MOSFET legacy vt/beta fields, but its threshold
+            // is negative and it has no bulk or body diode. In the saturated
+            // region IDSS = beta * |VTO|^2 / 2.
+            let threshold = parse_f64_token(raw, &raw.tokens, 0, "JFET threshold")?;
+            let beta = parse_f64_token(raw, &raw.tokens, 1, "JFET beta")?;
+            let pinch_off = threshold.abs();
+            if pinch_off <= 0.0 || beta <= 0.0 || !pinch_off.is_finite() || !beta.is_finite() {
+                return Err(make_unsupported(raw, "invalid JFET threshold or beta"));
+            }
+            let idss = 0.5 * beta * pinch_off * pinch_off;
+            if !idss.is_finite() || idss <= 0.0 || idss > 1e6 || pinch_off > 1e6 {
+                return Err(make_unsupported(raw, "JFET parameters are outside model limits"));
+            }
+            params.insert("pinch_off_v".to_string(), pinch_off);
+            params.insert("idss_a".to_string(), idss);
+            params.insert(
+                "p_channel".to_string(),
+                if raw.flags & 1 != 0 { 1.0 } else { 0.0 },
+            );
+        }
         "bjt" => {
             // Canonical dump: [pnp, lastvbe, lastvbc, beta, modelName?]
             // Legacy/short dumps: [pnp, beta] or [pnp].
@@ -947,6 +1026,31 @@ pub(crate) fn parse_element(
             params.insert("delay_s".to_string(), delay);
             params.insert("characteristic_impedance_ohm".to_string(), impedance);
             params.insert("width".to_string(), width);
+        }
+        "scr" => {
+            // SCRElm.dump(): last Vak, last Vag, triggerI, holdingI, gresistance.
+            if raw.tokens.len() < 5 {
+                return Err(make_unsupported(raw, "SCR record is missing saved voltages or thresholds"));
+            }
+            let saved_vak = parse_f64_token(raw, &raw.tokens, 0, "saved anode-cathode voltage")?;
+            let saved_vag = parse_f64_token(raw, &raw.tokens, 1, "saved anode-gate voltage")?;
+            let trigger = parse_f64_token(raw, &raw.tokens, 2, "gate trigger current")?;
+            let holding = parse_f64_token(raw, &raw.tokens, 3, "holding current")?;
+            let gate_resistance = parse_f64_token(raw, &raw.tokens, 4, "gate resistance")?;
+            if !trigger.is_finite() || trigger <= 0.0 || !holding.is_finite() || holding <= 0.0
+                || !gate_resistance.is_finite() || gate_resistance <= 0.0
+            {
+                return Err(make_unsupported(raw, "SCR trigger current, holding current and gate resistance must be positive"));
+            }
+            params.insert("gate_trigger_current_a".to_string(), trigger);
+            params.insert("holding_current_a".to_string(), holding);
+            params.insert("gate_resistance_ohm".to_string(), gate_resistance);
+            if saved_vak != 0.0 || saved_vag != 0.0 {
+                warnings.push(format!("line {}: SCR saved transient voltages are not imported", raw.line));
+            }
+            if raw.tokens.len() > 5 {
+                warnings.push(format!("line {}: SCR trailing tokens are not imported", raw.line));
+            }
         }
         "switch" => {
             let position_token = raw

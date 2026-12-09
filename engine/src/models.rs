@@ -1327,6 +1327,24 @@ static DIODE_PARAMS: &[ParamSpec] = &[
         label: "Emission coefficient",
         unit: "1",
     },
+    ParamSpec {
+        key: "breakdown_v",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Reverse breakdown voltage (0 disables breakdown)",
+        label: "Breakdown voltage",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "series_resistance_ohm",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Internal series resistance (ohms)",
+        label: "Series resistance",
+        unit: "ohm",
+    },
 ];
 
 static LED_PARAMS: &[ParamSpec] = &[
@@ -1347,6 +1365,60 @@ static LED_PARAMS: &[ParamSpec] = &[
         description: "Emission coefficient (dimensionless)",
         label: "Emission coefficient",
         unit: "1",
+    },
+    ParamSpec {
+        key: "breakdown_v",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Reverse breakdown voltage (0 disables breakdown)",
+        label: "Breakdown voltage",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "series_resistance_ohm",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Internal series resistance (ohms)",
+        label: "Series resistance",
+        unit: "ohm",
+    },
+    ParamSpec {
+        key: "color_r",
+        default: 1.0,
+        positive: false,
+        binary: false,
+        description: "Red display component in [0, 1]",
+        label: "Display red",
+        unit: "1",
+    },
+    ParamSpec {
+        key: "color_g",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Green display component in [0, 1]",
+        label: "Display green",
+        unit: "1",
+    },
+    ParamSpec {
+        key: "color_b",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Blue display component in [0, 1]",
+        label: "Display blue",
+        unit: "1",
+    },
+    ParamSpec {
+        key: "max_brightness_current_a",
+        default: 0.01,
+        positive: true,
+        binary: false,
+        description: "Current at which the LED display reaches maximum brightness",
+        label: "Maximum brightness current",
+        unit: "A",
     },
 ];
 
@@ -1378,6 +1450,15 @@ static ZENER_PARAMS: &[ParamSpec] = &[
         label: "Breakdown voltage",
         unit: "V",
     },
+    ParamSpec {
+        key: "series_resistance_ohm",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Internal series resistance (ohms)",
+        label: "Series resistance",
+        unit: "ohm",
+    },
 ];
 
 #[derive(Clone, Copy)]
@@ -1389,34 +1470,46 @@ pub struct PresetSpec {
 pub static DIODE_PRESETS: &[PresetSpec] = &[
     PresetSpec {
         name: "default",
-        params: &[("is_a", 1.7143528192808883e-7), ("emission", 2.0)],
+        params: &[("is_a", 1.7143528192808883e-7), ("emission", 2.0), ("breakdown_v", 0.0), ("series_resistance_ohm", 0.0)],
     },
     PresetSpec {
         name: "spice-default",
-        params: &[("is_a", 1e-14), ("emission", 1.0)],
+        params: &[("is_a", 1e-14), ("emission", 1.0), ("breakdown_v", 0.0), ("series_resistance_ohm", 0.0)],
     },
     PresetSpec {
         name: "1N5711",
-        params: &[("is_a", 315e-9), ("emission", 2.03)],
+        params: &[("is_a", 315e-9), ("emission", 2.03), ("breakdown_v", 70.0), ("series_resistance_ohm", 2.8)],
+    },
+    PresetSpec {
+        name: "1N5712",
+        params: &[("is_a", 680e-12), ("emission", 1.003), ("breakdown_v", 20.0), ("series_resistance_ohm", 12.0)],
+    },
+    PresetSpec {
+        name: "BAT85",
+        params: &[("is_a", 2.076e-7), ("emission", 1.023), ("breakdown_v", 33.0), ("series_resistance_ohm", 2.326)],
     },
     PresetSpec {
         name: "1N4004",
-        params: &[("is_a", 18.8e-9), ("emission", 2.0)],
+        params: &[("is_a", 18.8e-9), ("emission", 2.0), ("breakdown_v", 400.0), ("series_resistance_ohm", 28.6e-3)],
+    },
+    PresetSpec {
+        name: "1N4148",
+        params: &[("is_a", 4.352e-9), ("emission", 1.906), ("breakdown_v", 75.0), ("series_resistance_ohm", 0.6458)],
     },
 ];
 
 pub static LED_PRESETS: &[PresetSpec] = &[
     PresetSpec {
         name: "default-led",
-        params: &[("is_a", 93.2e-12), ("emission", 3.73)],
+        params: &[("is_a", 93.2e-12), ("emission", 3.73), ("breakdown_v", 0.0), ("series_resistance_ohm", 0.0)],
     },
     PresetSpec {
         name: "old-default-led",
-        params: &[("is_a", 2.2349907006671927e-18), ("emission", 2.0)],
+        params: &[("is_a", 2.2349907006671927e-18), ("emission", 2.0), ("breakdown_v", 0.0), ("series_resistance_ohm", 0.0)],
     },
     PresetSpec {
         name: "default-optocoupler-led",
-        params: &[("is_a", 1.714e-7), ("emission", 4.077)],
+        params: &[("is_a", 1.714e-7), ("emission", 4.077), ("breakdown_v", 0.0), ("series_resistance_ohm", 0.0)],
     },
 ];
 
@@ -1425,6 +1518,7 @@ pub static ZENER_PRESETS: &[PresetSpec] = &[PresetSpec {
     params: &[
         ("is_a", 1.7143528192808883e-7),
         ("emission", 2.0),
+        ("series_resistance_ohm", 0.0),
         ("breakdown_v", 5.6),
     ],
 }];
@@ -2093,6 +2187,25 @@ mod tests {
     }
 
     #[test]
+    fn led_display_parameters_are_bounded_and_have_reference_defaults() {
+        let led = model_spec("led").unwrap();
+        assert_eq!(led.default_params()["color_r"], 1.0);
+        assert_eq!(led.default_params()["color_g"], 0.0);
+        assert_eq!(led.default_params()["color_b"], 0.0);
+        assert_eq!(led.default_params()["max_brightness_current_a"], 0.01);
+        for key in ["color_r", "color_g", "color_b"] {
+            let spec = led.param(key).unwrap();
+            assert!(check_model_param_value("led", spec, 0.0).is_none());
+            assert!(check_model_param_value("led", spec, 1.0).is_none());
+            assert!(check_model_param_value("led", spec, -0.01).is_some());
+            assert!(check_model_param_value("led", spec, 1.01).is_some());
+        }
+        let brightness = led.param("max_brightness_current_a").unwrap();
+        assert!(check_model_param_value("led", brightness, 0.01).is_none());
+        assert!(check_model_param_value("led", brightness, 0.0).is_some());
+    }
+
+    #[test]
     fn custom_transformer_description_maps_taps_and_polarity() {
         let parsed = parse_custom_transformer_description("1+1:-2,0.5").unwrap();
         assert_eq!(parsed.node_count, 7);
@@ -2218,6 +2331,17 @@ pub fn check_model_param_value(kind: &str, spec: &ParamSpec, value: f64) -> Opti
         return Some(reason);
     }
     match (kind, spec.key) {
+        ("diode" | "led" | "zener", "is_a") if value > 1e6 => Some("must be at most 1e6 A"),
+        ("diode" | "led" | "zener", "emission") if !(1e-3..=100.0).contains(&value) => {
+            Some("must be in [1e-3, 100]")
+        }
+        ("diode" | "led", "breakdown_v") if value > 1e6 => Some("must be at most 1e6 V"),
+        ("diode" | "led" | "zener", "series_resistance_ohm") if value > 1e9 => {
+            Some("must be at most 1e9 ohms")
+        }
+        ("led", "color_r" | "color_g" | "color_b") if !(0.0..=1.0).contains(&value) => {
+            Some("must be in [0, 1]")
+        }
         ("switch_dpdt", "overlap_time_s") if value < 0.0 => Some("must be nonnegative"),
         ("potentiometer", "wiper_pin_offset") if value.abs() > 1e6 => Some("magnitude must be at most 1e6"),
         ("relay_coil" | "relay_spdt", "pickup_delay_s" | "dropout_delay_s" | "current_filter_s") if value < 0.0 => {

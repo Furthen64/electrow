@@ -57,15 +57,19 @@ fn default_params(kind: &str) -> HashMap<String, f64> {
 
 /// Preset path: the stored parameters match a named preset exactly.
 fn match_preset(kind: &str, params: &HashMap<String, f64>) -> Option<&'static str> {
+    let defaults = default_params(kind);
     for preset in models::presets_for(kind) {
-        if preset.params.len() != params.len() {
+        let display_keys = ["color_r", "color_g", "color_b", "max_brightness_current_a"];
+        let accepted = |key: &str| {
+            preset.params.iter().any(|(preset_key, _)| *preset_key == key)
+                || (kind == "led" && display_keys.contains(&key))
+        };
+        if params.keys().any(|key| !accepted(key)) {
             continue;
         }
         let matches = preset.params.iter().all(|(key, value)| {
-            params
-                .get(*key as &str)
-                .map(|stored| is_close(*stored, *value))
-                .unwrap_or(false)
+            params.get(*key).copied().or_else(|| defaults.get(*key).copied())
+                .is_some_and(|stored| is_close(stored, *value))
         });
         if matches {
             return Some(preset.name);
@@ -99,6 +103,43 @@ fn geometry_line_checks(geometry: &Geometry) -> Result<(), SkipOrEmit> {
     Ok(())
 }
 
+fn custom_diode_model_line(
+    element: &CircuitElement,
+) -> Result<Option<(String, String)>, SkipOrEmit> {
+    if !matches!(element.kind.as_str(), "diode" | "led" | "zener")
+        || match_preset(&element.kind, &element.params).is_some()
+    {
+        return Ok(None);
+    }
+    let defaults = default_params(&element.kind);
+    let display_keys = ["color_r", "color_g", "color_b", "max_brightness_current_a"];
+    if element.params.keys().any(|key| {
+        !defaults.contains_key(key)
+            && !(element.kind == "led" && display_keys.contains(&key.as_str()))
+    }) {
+        return Err(SkipOrEmit::Skip("unknown diode model parameters cannot be exported".to_string()));
+    }
+    let mut values = HashMap::new();
+    for spec in models::model_spec(&element.kind).unwrap().params {
+        let value = param(element, spec.key)
+            .or_else(|| defaults.get(spec.key).copied())
+            .ok_or_else(|| SkipOrEmit::Skip(format!("missing {} model parameter", spec.key)))?;
+        if models::check_model_param_value(&element.kind, spec, value).is_some() {
+            return Err(SkipOrEmit::Skip(format!("invalid {} model parameter", spec.key)));
+        }
+        values.insert(spec.key, value);
+    }
+    let name = escape_custom_description(&format!("electrow-{}", element.id));
+    let record = format!(
+        "34 {name} 0 {} {} {} {} 0",
+        fmt_number(values["is_a"]),
+        fmt_number(values["series_resistance_ohm"]),
+        fmt_number(values["emission"]),
+        fmt_number(values["breakdown_v"]),
+    );
+    Ok(Some((name, record)))
+}
+
 fn diode_export_line(element: &CircuitElement, geometry: &Geometry) -> Result<String, SkipOrEmit> {
     let token = match element.kind.as_str() {
         "diode" => "d",
@@ -108,37 +149,52 @@ fn diode_export_line(element: &CircuitElement, geometry: &Geometry) -> Result<St
     };
     let (x1, y1, x2, y2) = (geometry.x1, geometry.y1, geometry.x2, geometry.y2);
     if let Some(name) = match_preset(&element.kind, &element.params) {
-        return Ok(format!("{token} {x1} {y1} {x2} {y2} 2 {name}"));
-    }
-    if element.kind == "zener" && element.params.keys().all(|key| key == "breakdown_v") {
-        // A non-model zener record stores only the breakdown voltage;
-        // re-exporting that alone is exact.
-        let voltage = param(element, "breakdown_v").unwrap_or(0.0);
-        if voltage <= 0.0 {
-            return Err(SkipOrEmit::Skip(
-                "zener breakdown voltage must be positive".to_string(),
+        if element.kind == "led" {
+            let defaults = default_params("led");
+            let color = ["color_r", "color_g", "color_b"].map(|key| {
+                param(element, key).or_else(|| defaults.get(key).copied()).unwrap_or(0.0)
+            });
+            let max_current = param(element, "max_brightness_current_a")
+                .or_else(|| defaults.get("max_brightness_current_a").copied())
+                .unwrap_or(0.01);
+            if color.iter().any(|value| !(0.0..=1.0).contains(value))
+                || !max_current.is_finite()
+                || max_current <= 0.0
+            {
+                return Err(SkipOrEmit::Skip("invalid LED display settings".to_string()));
+            }
+            return Ok(format!(
+                "{token} {x1} {y1} {x2} {y2} 2 {name} {} {} {} {}",
+                fmt_number(color[0]),
+                fmt_number(color[1]),
+                fmt_number(color[2]),
+                fmt_number(max_current)
             ));
         }
-        return Ok(format!("z {x1} {y1} {x2} {y2} 0 {}", fmt_number(voltage)));
+        return Ok(format!("{token} {x1} {y1} {x2} {y2} 2 {name}"));
     }
-    if element.kind != "zener" {
-        // Diodes/LEDs: exact model defaults can be represented as an empty
-        // record (the reference importer fills the same defaults).
-        let defaults = default_params(&element.kind);
-        let matches = element.params.len() == defaults.len()
-            && element.params.iter().all(|(key, stored)| {
-                defaults
-                    .get(key)
-                    .map(|d| is_close(*stored, *d))
-                    .unwrap_or(false)
-            });
-        if matches {
-            return Ok(format!("{token} {x1} {y1} {x2} {y2} 0"));
+    let (name, _) = custom_diode_model_line(element)?
+        .ok_or_else(|| SkipOrEmit::Skip("diode model parameters are not exportable".to_string()))?;
+    if element.kind == "led" {
+        let defaults = default_params("led");
+        let color = ["color_r", "color_g", "color_b"].map(|key| {
+            param(element, key).or_else(|| defaults.get(key).copied()).unwrap_or(0.0)
+        });
+        let max_current = param(element, "max_brightness_current_a")
+            .or_else(|| defaults.get("max_brightness_current_a").copied())
+            .unwrap_or(0.01);
+        if color.iter().any(|value| !(0.0..=1.0).contains(value))
+            || !max_current.is_finite()
+            || max_current <= 0.0
+        {
+            return Err(SkipOrEmit::Skip("invalid LED display settings".to_string()));
         }
+        return Ok(format!(
+            "{token} {x1} {y1} {x2} {y2} 2 {name} {} {} {} {}",
+            fmt_number(color[0]), fmt_number(color[1]), fmt_number(color[2]), fmt_number(max_current)
+        ));
     }
-    Err(SkipOrEmit::Skip(
-        "diode/LED/zener parameters are not in the exported subset".to_string(),
-    ))
+    Ok(format!("{token} {x1} {y1} {x2} {y2} 2 {name}"))
 }
 
 fn ac_voltage_source_line(
@@ -235,6 +291,33 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
     geometry_line_checks(geometry)?;
 
     match element.kind.as_str() {
+        "scr" => {
+            let unsupported_params = [
+                ("gate_forward_voltage_v", 0.6),
+                ("on_voltage_v", 1.0),
+                ("on_resistance_ohm", 1.0),
+                ("off_conductance_s", 1e-9),
+            ];
+            if unsupported_params.iter().any(|(key, default)| {
+                param(element, key).is_some_and(|value| (value - default).abs() > 1e-12 * default.abs().max(1.0))
+            }) {
+                return Err(SkipOrEmit::Skip("custom SCR branch parameters cannot be represented in Falstad text".to_string()));
+            }
+            let trigger = param(element, "gate_trigger_current_a").unwrap_or(1e-3);
+            let holding = param(element, "holding_current_a").unwrap_or(5e-3);
+            let gate_resistance = param(element, "gate_resistance_ohm").unwrap_or(100.0);
+            if !trigger.is_finite() || trigger <= 0.0 || !holding.is_finite() || holding <= 0.0
+                || !gate_resistance.is_finite() || gate_resistance <= 0.0
+            {
+                return Err(SkipOrEmit::Skip("SCR threshold and gate resistance parameters must be positive".to_string()));
+            }
+            Ok(format!(
+                "177 {} {} {} {} {} 0 0 {} {} {}",
+                geometry.x1, geometry.y1, geometry.x2, geometry.y2,
+                geometry.flags | 1,
+                fmt_number(trigger), fmt_number(holding), fmt_number(gate_resistance)
+            ))
+        }
         "wire" => Ok(format!(
             "w {} {} {} {} 0",
             geometry.x1, geometry.y1, geometry.x2, geometry.y2
@@ -729,7 +812,12 @@ pub fn export_falstad_text(document: &CircuitDocument) -> FalstadExport {
 
     for element in &document.elements {
         match emit_element_line(element) {
-            Ok(line) => lines.push(line),
+            Ok(line) => {
+                if let Ok(Some((_, model_line))) = custom_diode_model_line(element) {
+                    lines.push(model_line);
+                }
+                lines.push(line);
+            }
             Err(SkipOrEmit::Skip(reason)) => skipped.push(SkippedElement {
                 id: element.id.clone(),
                 reason,
@@ -1417,7 +1505,7 @@ mod tests {
     }
 
     #[test]
-    fn diode_else_skipped_when_not_exact_default_or_preset() {
+    fn custom_diode_parameters_are_emitted_as_model_records() {
         let doc = document(vec![el(
             "diode",
             "d1",
@@ -1428,11 +1516,14 @@ mod tests {
             props(&[("is_a", 1e-10), ("emission", 1.0)]),
         )]);
         let export = export_text(&doc);
-        assert_eq!(export.skipped.len(), 1);
-        assert_eq!(export.skipped[0].id, "d1");
-        assert!(export.skipped[0]
-            .reason
-            .contains("not in the exported subset"));
+        assert!(export.skipped.is_empty());
+        assert!(export.text.contains("34 electrow-d1 0 1e-10"));
+        let import = crate::falstad::parse_falstad_text(&export.text).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        let diode = import.document.elements.iter().find(|element| element.kind == "diode").unwrap();
+        assert_eq!(diode.params["is_a"], 1e-10);
+        assert_eq!(diode.params["emission"], 1.0);
+        assert_eq!(diode.params["series_resistance_ohm"], 0.0);
     }
 
     #[test]

@@ -44,11 +44,18 @@ Conventions: positive current flows from terminal 0 to terminal 1 (or across the
 | `inductor` | `inductance_h` | 1e-3 | positive |
 | `diode` | `is_a` | 1e-12 | positive |
 | `diode` | `emission` | 1.0 | positive |
+| `diode` | `breakdown_v` | 0.0 | non-negative; 0 disables reverse breakdown |
+| `diode` | `series_resistance_ohm` | 0.0 | non-negative |
 | `led` | `is_a` | 93.2e-12 | positive |
 | `led` | `emission` | 3.73 | positive |
+| `led` | `breakdown_v` | 0.0 | non-negative; 0 disables reverse breakdown |
+| `led` | `series_resistance_ohm` | 0.0 | non-negative |
+| `led` | `color_r`, `color_g`, `color_b` | 1.0, 0.0, 0.0 | each in [0, 1] |
+| `led` | `max_brightness_current_a` | 0.01 | positive |
 | `zener` | `is_a` | 1.7143528192808883e-7 | positive |
 | `zener` | `emission` | 2.0 | positive |
 | `zener` | `breakdown_v` | 5.6 | positive |
+| `zener` | `series_resistance_ohm` | 0.0 | non-negative |
 | `switch` | `closed` | 1.0 | binary (0 or 1) |
 | `switch` | `resistance_ohm` | 1e-3 | positive (used when closed) |
 | `bjt` | `beta` | 100.0 | positive (used to derive forward and reverse transport factors) |
@@ -91,6 +98,10 @@ Closed: stamps `G = 1 / resistance_ohm` (default 1e-3 ohm). Open: no stamp (no c
 ### `capacitor`
 Uses a trapezoidal companion model. `series_resistance_ohm` adds a series ESR while `voltage` continues to report the external terminal voltage; `initial_voltage_v` configures the initial dielectric voltage. Zero ESR preserves the ideal-capacitor model. `polarized = 1` marks terminal `a` as the positive plate and draws a `+` marker; when the reverse voltage exceeds `max_reverse_voltage_v`, the solver records a non-stopping `rating_exceeded` diagnostic (the reference stops the simulation, which Electrow does not). Polarity and its rating are configured document parameters, so they survive reset and save/reopen. Importers retain configured initial voltage, ESR, polarity and reverse-voltage rating, but do not import a saved transient voltage.
 
+### `diode`, `led` and `zener`
+
+Diodes, LEDs and Zeners use an implicit Shockley branch with optional non-negative `series_resistance_ohm` and `breakdown_v`. The solver solves for junction voltage and stamps the differential conductance transformed through the series resistance. Zero resistance and zero breakdown preserve the ideal Shockley branch. Named diode presets include CircuitJS saturation current, emission coefficient, series resistance and breakdown voltage for 1N5711, 1N5712, BAT85, 1N4004 and 1N4148; these remain approximate compact models, not vendor SPICE models.
+
 ### `bjt` (simplified two-junction Ebers–Moll)
 `pnp` sets polarity `pn = +1` for NPN and `-1` for PNP. The two forward-oriented junction voltages are `vbe = pn * (Vb - Ve)` and `vbc = pn * (Vb - Vc)`. Both use `I(v) = is_a * (exp(clamp(v / Vt, -100, 50)) - 1)`, with `Vt = emission * 0.025865`; their differential conductances are the corresponding limited exponential derivative. `Ibe` and `Ibc` denote those transformed-polarity junction currents. The shared `is_a` is a backward-compatible approximation for both junction saturation currents.
 
@@ -132,7 +143,7 @@ The terminal order is anode, cathode, gate. The default unlatched model blocks f
 
 The on-state is a finite piecewise-linear branch: for `Vak > on_voltage_v`, anode current is `(Vak - on_voltage_v) / on_resistance_ohm`; otherwise the off-state leakage applies. Once triggered, the solver retains the latch until that anode current is below `holding_current_a`. Each SCR may change latch state at most once per accepted time step, preventing Newton iterations from repeatedly toggling it. The latch is staged with the solver's working state and committed only after the step converges; rejected attempts cannot alter it. DC operating-point solves do not trigger or reset it. Reset/load starts unlatched, so repeating the same input sequence is deterministic.
 
-The solver clamps SCR terminal differences to ±1e6 V and limits each SCR voltage update using the diode-step limiter. Positive resistance bounds prevent unbounded on/gate conductance, and the finite off conductance bounds the blocking state. This is a numerical threshold model, not an SCR vendor model: it omits turn-on delay, reverse-breakdown behavior, temperature, commutation physics, dynamic resistance changes and holding-current behavior during an individual timestep. No repository import fixture confirms an SCR dump token or parameter layout, so SCR import remains unsupported and must surface the standard `unsupported_record` diagnostic rather than substituting another model.
+The solver clamps SCR terminal differences to ±1e6 V and limits each SCR voltage update using the diode-step limiter. Positive resistance bounds prevent unbounded on/gate conductance, and the finite off conductance bounds the blocking state. This is a numerical threshold model, not an SCR vendor model: it omits turn-on delay, reverse-breakdown behavior, temperature, commutation physics, dynamic resistance changes and holding-current behavior during an individual timestep. Falstad type `177` imports and exports the supported trigger-current, holding-current and gate-resistance fields; saved voltages are warned and ignored. Darlington type `400` remains unsupported because its composite dump contains nested element records.
 
 ### `mosfet` and `mosfet_body` (simplified)
 Falstad-style square-law model. Terminal order is gate, source, drain, followed by body for `mosfet_body`. For the three-terminal kind, body is tied internally to source for NMOS and drain for PMOS. Body diodes are disabled by default on `mosfet` to preserve existing documents; `mosfet_body` defaults to enabled. `body_diode` can explicitly enable or disable them on either kind.
@@ -162,6 +173,7 @@ Regression tests live in `engine/src/solver.rs` and `engine/src/models.rs`.
 - `switch_conducts_only_when_closed`: open switch blocks current (0 V across resistor); closed switch conducts with `R = 1e-3`.
 - `switch_toggle_rejects_invalid_binary_value`: `closed = 0.5` rejected.
 - `bjt_cutoff_has_only_reverse_junction_leakage`: grounded base/emitter and reverse-biased collector-base junction produce only pA-scale leakage.
+- `diode_series_resistance_reduces_current_and_counts_in_terminal_voltage`: verifies the series-resistance branch lowers current and contributes to the external diode voltage.
 - `bjt_converges_and_scales_with_beta`: NPN in forward-active operation; measured collector/base current gain is approximately the configured beta.
 - `bjt_saturation_clamps_collector_to_base_emitter_region`: overdriven NPN collector is clamped below the base, and collector current agrees with the collector load.
 - `bjt_pnp_is_the_polarity_mirror_of_npn`: mirrored NPN/PNP bias points and polarity-normalized collector currents agree.
@@ -181,7 +193,7 @@ Regression tests live in `engine/src/solver.rs` and `engine/src/models.rs`.
 - `unsupported_kind_is_rejected_at_add_time`: unknown kinds are rejected by `apply_operations`.
 - `models::tests::registry_covers_supported_kinds`: the registry lists every supported kind.
 
-JFET, Darlington and SCR placement, named terminal labels and properties controls are provided through the registry-backed browser editor. No repository import fixture confirms their Falstad dump identifiers/parameter layouts yet, so import deliberately remains unsupported: unknown textual element tokens produce `unsupported_record` with an `unknown dump type` reason, while unrecognized numeric element IDs produce `unsupported_record` with a `numeric type id ... is not supported` reason. Do not silently map these records to `bjt`, `mosfet` or another device model.
+JFET, Darlington and SCR placement, named terminal labels and properties controls are provided through the registry-backed browser editor. Legacy JFET text (`j`) and XML (`<j>`) records map their `vt`/`beta` pair to pinch-off magnitude and `IDSS = beta * |vt|² / 2`; channel polarity comes from flag bit 0. Hand-authored fixtures exercise this mapping in both formats, based on the record layout in the checked-out CircuitJS `tests/jfet1.txt`. Named/custom JFET model definitions remain unsupported. Custom diode records (`34` and `<dm>`) map saturation current, series resistance, emission coefficient and breakdown voltage to editable native parameters; Falstad `f` and `fi` are UI metadata and produce warnings when nonzero. LED color and maximum-brightness current also round-trip through reference formats. Falstad SCR type `177` imports and exports trigger current, holding current and gate resistance from the checked-out `SCRElm.dump()` layout; saved voltages produce an explicit warning because transient state is not persisted. The exporter skips SCRs whose branch parameters cannot be represented in that format. Darlington type `400` remains unsupported because the reference `CompositeElm.dump()` embeds nested element records that the importer does not yet decode. Unsupported records are reported as `unsupported_record`; they are not substituted with `bjt`, `mosfet` or another model.
 
 ## Open questions / deferred
 

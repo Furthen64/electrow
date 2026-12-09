@@ -15,7 +15,7 @@
 use crate::circuit_doc::{
     CircuitDocument, CircuitElement, CircuitOptions, DocDiagnostic, Geometry, UnsupportedRecord,
 };
-use crate::import_common::{assign_nodes, PendingRecord};
+use crate::import_common::{assign_nodes, ImportedDiodeModel, PendingRecord};
 use std::collections::HashMap;
 
 const MAX_XML_BYTES: usize = 4 * 1024 * 1024;
@@ -474,6 +474,7 @@ fn process_element(
     node: &XmlNode,
     max_time_step_s: f64,
     grid_size: i64,
+    diode_models: &std::collections::HashMap<String, ImportedDiodeModel>,
 ) -> ElementOutcome {
     if !node.children.is_empty() {
         return ElementOutcome {
@@ -984,18 +985,27 @@ fn process_element(
                     },
                     Some(name) => name,
                 };
-                let preset = match crate::models::preset_by_name(kind, name) {
-                    Some(preset) => preset,
-                    None => {
-                        return unsupported(
-                            index,
-                            tag,
-                            format!("diode model {name:?} is not supported"),
-                        )
+                if let Some(model) = diode_models.get(name) {
+                    if kind == "zener" && model.breakdown_v <= 0.0 {
+                        return unsupported(index, tag, format!("custom Zener model {name:?} must have a positive breakdown voltage"));
                     }
-                };
-                for (key, value) in preset.params {
-                    params.insert(key.to_string(), *value);
+                    model.apply_to(&mut params);
+                    if model.flags != 0 {
+                        warnings.push(format!(
+                            "element {index}: custom diode model UI flags are not imported"
+                        ));
+                    }
+                    if model.forward_current_a != 0.0 {
+                        warnings.push(format!(
+                            "element {index}: custom diode model forward-current hint is editor-only and is not imported"
+                        ));
+                    }
+                } else if let Some(preset) = crate::models::preset_by_name(kind, name) {
+                    for (key, value) in preset.params {
+                        params.insert(key.to_string(), *value);
+                    }
+                } else {
+                    return unsupported(index, tag, format!("diode model {name:?} is not supported"));
                 }
                 if kind == "zener" {
                     if let Some(voltage) = node.attr_f64("zvoltage") {
@@ -1006,7 +1016,22 @@ fn process_element(
                     }
                 }
                 if kind == "led" {
-                    warnings.push(format!("element {index}: LED color and maximum-brightness current are not imported"));
+                    for (attribute, key, default) in [
+                        ("cr", "color_r", 1.0),
+                        ("cg", "color_g", 0.0),
+                        ("cb", "color_b", 0.0),
+                    ] {
+                        let value = number_attr(attribute, default)?;
+                        if !(0.0..=1.0).contains(&value) {
+                            return unsupported(index, tag, format!("LED {attribute} must be in [0, 1]"));
+                        }
+                        params.insert(key.to_string(), value);
+                    }
+                    let max_current = number_attr("mbc", 0.01)?;
+                    if max_current <= 0.0 || !max_current.is_finite() {
+                        return unsupported(index, tag, "LED mbc must be positive");
+                    }
+                    params.insert("max_brightness_current_a".to_string(), max_current);
                 }
                 Ok(make_element(tag, kind, geometry, params))
             }
@@ -1064,6 +1089,32 @@ fn process_element(
                     ));
                 }
                 Ok(make_element("t", "bjt", geometry, params))
+            }
+            "j" => {
+                let model = node.attr("mo");
+                if model.is_some_and(|name| name != "default-jfet") {
+                    return unsupported(
+                        index,
+                        tag,
+                        format!("JFET model {:?} is not supported", model.unwrap()),
+                    );
+                }
+                let threshold = number_attr("vt", -4.0)?.abs();
+                let beta = number_attr("be", 0.00125)?;
+                if threshold <= 0.0 || beta <= 0.0 || !threshold.is_finite() || !beta.is_finite() {
+                    return unsupported(index, tag, "invalid JFET threshold or beta");
+                }
+                let idss = 0.5 * beta * threshold * threshold;
+                if !idss.is_finite() || idss <= 0.0 || idss > 1e6 || threshold > 1e6 {
+                    return unsupported(index, tag, "JFET parameters are outside model limits");
+                }
+                params.insert("pinch_off_v".to_string(), threshold);
+                params.insert("idss_a".to_string(), idss);
+                params.insert(
+                    "p_channel".to_string(),
+                    if flags & 1 != 0 { 1.0 } else { 0.0 },
+                );
+                Ok(make_element(tag, "jfet", geometry, params))
             }
             "f" => {
                 const FLAG_DIGITAL_LEGACY: u32 = 4;
@@ -1173,8 +1224,64 @@ pub fn parse_xml_import(text: &str) -> Result<XmlImport, DocDiagnostic> {
     let mut pending = Vec::new();
     let mut unsupported = Vec::new();
 
+    let mut diode_models = std::collections::HashMap::<String, ImportedDiodeModel>::new();
+    for (index, child) in root.children.iter().enumerate().filter(|(_, child)| child.tag == "dm") {
+        let parse_number = |attribute: &str, default: Option<f64>| -> Result<f64, String> {
+            match child.attr(attribute) {
+                Some(value) => value.parse::<f64>().map_err(|_| format!("invalid {attribute} attribute {value:?}")),
+                None => default.ok_or_else(|| format!("missing {attribute} attribute")),
+            }
+        };
+        let parsed = (|| -> Result<ImportedDiodeModel, String> {
+            let name = child.attr("nm").ok_or_else(|| "missing nm attribute".to_string())?.to_string();
+            let flags = child.attr("f").unwrap_or("0").parse::<u32>().map_err(|_| "invalid f attribute".to_string())?;
+            let model = ImportedDiodeModel {
+                name,
+                flags,
+                saturation_current_a: parse_number("is", None)?,
+                series_resistance_ohm: parse_number("rs", Some(0.0))?,
+                emission: parse_number("n", Some(1.0))?,
+                breakdown_v: parse_number("bv", Some(0.0))?,
+                forward_current_a: parse_number("fi", Some(0.0))?,
+            };
+            if !child.children.is_empty() {
+                return Err("nested content in custom diode model".to_string());
+            }
+            model.validate()?;
+            Ok(model)
+        })();
+        match parsed {
+            Ok(model) => {
+                if diode_models.contains_key(&model.name) {
+                    unsupported.push(UnsupportedRecord {
+                        line: index + 1,
+                        type_token: "dm".to_string(),
+                        reason: "duplicate custom diode model name".to_string(),
+                    });
+                } else {
+                    diode_models.insert(model.name.clone(), model);
+                }
+            }
+            Err(reason) => unsupported.push(UnsupportedRecord {
+                line: index + 1,
+                type_token: "dm".to_string(),
+                reason,
+            }),
+        }
+    }
+
     for (index, child) in root.children.iter().enumerate() {
-        let outcome = process_element(&child.tag, index + 1, child, options.max_time_step_s, if options.flags & 2 != 0 { 8 } else { 16 });
+        if child.tag == "dm" {
+            continue;
+        }
+        let outcome = process_element(
+            &child.tag,
+            index + 1,
+            child,
+            options.max_time_step_s,
+            if options.flags & 2 != 0 { 8 } else { 16 },
+            &diode_models,
+        );
         warnings.extend(outcome.warnings);
         if let Some(record) = outcome.unsupported {
             unsupported.push(record);

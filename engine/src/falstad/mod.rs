@@ -20,7 +20,7 @@ mod export;
 mod parser;
 
 pub use crate::circuit_doc::UnsupportedRecord;
-use crate::import_common::{assign_nodes, PendingRecord};
+use crate::import_common::{assign_nodes, ImportedDiodeModel, PendingRecord};
 pub use export::{export_falstad_text, FalstadExport, SkippedElement};
 use parser::{split_tokens, RawElement, MAX_ELEMENTS, MAX_LINE_LEN, MAX_TEXT_BYTES};
 
@@ -56,6 +56,7 @@ pub fn parse_falstad_text(text: &str) -> Result<FalstadImport, DocDiagnostic> {
     let mut options = CircuitOptions::default();
     let mut saw_options = false;
     let mut raw_elements: Vec<RawElement> = Vec::new();
+    let mut diode_models = std::collections::HashMap::<String, ImportedDiodeModel>::new();
     let mut unsupported: Vec<UnsupportedRecord> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
 
@@ -79,6 +80,53 @@ pub fn parse_falstad_text(text: &str) -> Result<FalstadImport, DocDiagnostic> {
                 "line_too_long",
                 format!("line {line_no}: exceeds {MAX_LINE_LEN} chars"),
             ));
+        }
+        let tokens = split_tokens(line);
+        if tokens.first().is_some_and(|token| token == "34") {
+            let parsed = (|| -> Result<ImportedDiodeModel, String> {
+                if !(7..=8).contains(&tokens.len()) {
+                    return Err("expected 34 name flags Is Rs emission breakdown [forwardCurrent]".to_string());
+                }
+                let name = crate::import_common::unescape_reference_name(&tokens[1]).replace("%20", " ");
+                let flags = tokens[2]
+                    .parse::<u32>()
+                    .map_err(|_| format!("invalid flags token {:?}", tokens[2]))?;
+                let number = |index: usize, label: &str| {
+                    tokens[index]
+                        .parse::<f64>()
+                        .map_err(|_| format!("invalid {label} token {:?}", tokens[index]))
+                };
+                let model = ImportedDiodeModel {
+                    name,
+                    flags,
+                    saturation_current_a: number(3, "saturation-current")?,
+                    series_resistance_ohm: number(4, "series-resistance")?,
+                    emission: number(5, "emission")?,
+                    breakdown_v: number(6, "breakdown-voltage")?,
+                    forward_current_a: if tokens.len() == 8 { number(7, "forward-current")? } else { 0.0 },
+                };
+                model.validate()?;
+                Ok(model)
+            })();
+            match parsed {
+                Ok(model) => {
+                    if diode_models.contains_key(&model.name) {
+                        unsupported.push(UnsupportedRecord {
+                            line: line_no,
+                            type_token: "34".to_string(),
+                            reason: "duplicate custom diode model name".to_string(),
+                        });
+                    } else {
+                        diode_models.insert(model.name.clone(), model);
+                    }
+                }
+                Err(reason) => unsupported.push(UnsupportedRecord {
+                    line: line_no,
+                    type_token: "34".to_string(),
+                    reason,
+                }),
+            }
+            continue;
         }
         match parser::parse_element_line(line_no, line) {
             Ok(Some(raw)) => raw_elements.push(raw),
@@ -110,7 +158,12 @@ pub fn parse_falstad_text(text: &str) -> Result<FalstadImport, DocDiagnostic> {
 
     let mut pending = Vec::new();
     for raw in &raw_elements {
-        match elements::parse_element(raw, &mut warnings, if options.flags & 2 != 0 { 8 } else { 16 }) {
+        match elements::parse_element(
+            raw,
+            &mut warnings,
+            if options.flags & 2 != 0 { 8 } else { 16 },
+            &diode_models,
+        ) {
             Ok(element) => pending.push(PendingRecord {
                 line: raw.line,
                 type_token: raw.type_token.clone(),

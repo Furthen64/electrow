@@ -2045,13 +2045,38 @@ impl Circuit {
         (is, emission * 0.025865)
     }
 
-    fn diode_current(element: &Element, voltage: f64) -> (f64, f64) {
-        let (is, thermal) = Self::diode_parameters(element);
-        let exponent = (voltage / thermal).clamp(-100.0, 50.0);
-        let exp = exponent.exp();
-        let current = is * (exp - 1.0);
-        let conductance = is * exp / thermal;
-        (current, conductance)
+    fn current_through_series_resistance(
+        element: &Element,
+        voltage: f64,
+        ideal: fn(&Element, f64) -> (f64, f64),
+    ) -> (f64, f64) {
+        let resistance = element
+            .params
+            .get("series_resistance_ohm")
+            .copied()
+            .unwrap_or(0.0);
+        if resistance == 0.0 {
+            return ideal(element, voltage);
+        }
+        // Solve Vterminal = Vjunction + I(Vjunction) * Rs. The monotone
+        // Shockley/Zener branch has a root between 0 V and the terminal
+        // voltage, so bisection avoids slow Newton progress at high current.
+        let mut low = voltage.min(0.0);
+        let mut high = voltage.max(0.0);
+        for _ in 0..64 {
+            let junction_voltage = 0.5 * (low + high);
+            let (junction_current, _) = ideal(element, junction_voltage);
+            let residual = junction_voltage + junction_current * resistance - voltage;
+            if residual < 0.0 {
+                low = junction_voltage;
+            } else {
+                high = junction_voltage;
+            }
+        }
+        let junction_voltage = 0.5 * (low + high);
+        let (current, junction_conductance) = ideal(element, junction_voltage);
+        let terminal_conductance = junction_conductance / (1.0 + resistance * junction_conductance);
+        (current, terminal_conductance)
     }
 
     fn body_diode_current(voltage: f64) -> (f64, f64) {
@@ -2116,9 +2141,18 @@ impl Circuit {
     }
 
     fn zener_current(element: &Element, voltage: f64) -> (f64, f64) {
+        Self::current_through_series_resistance(element, voltage, Self::ideal_zener_current)
+    }
+
+    fn ideal_zener_current(element: &Element, voltage: f64) -> (f64, f64) {
         const VT: f64 = 0.025865;
         let (is, thermal) = Self::diode_parameters(element);
-        let breakdown = element.params.get("breakdown_v").copied().unwrap_or(5.6);
+        let default_breakdown = if element.kind == "zener" { 5.6 } else { 0.0 };
+        let breakdown = element
+            .params
+            .get("breakdown_v")
+            .copied()
+            .unwrap_or(default_breakdown);
         let forward_exp = (voltage / thermal).clamp(-100.0, 50.0);
         let forward = forward_exp.exp();
         if voltage >= 0.0 || breakdown <= 0.0 {
@@ -2704,11 +2738,7 @@ impl Circuit {
                 }
                 "diode" | "led" | "zener" => {
                     let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
-                    let (current, g) = if element.kind == "zener" {
-                        Self::zener_current(element, previous.v)
-                    } else {
-                        Self::diode_current(element, previous.v)
-                    };
+                    let (current, g) = Self::zener_current(element, previous.v);
                     let ieq = current - g * previous.v;
                     matrix.stamp_conductance(a, b, g);
                     matrix.stamp_current(a, b, ieq);
@@ -4384,6 +4414,26 @@ mod tests {
     }
 
     #[test]
+    fn diode_series_resistance_reduces_current_and_counts_in_terminal_voltage() {
+        let mut ideal = diode_circuit();
+        assert!(!ideal.step(5e-6, 200).failed);
+        let ideal_current = ideal.measurement("d1", "current").unwrap();
+
+        let mut resistive = diode_circuit();
+        param(&mut resistive, "d1", "series_resistance_ohm", 1000.0);
+        assert!(!resistive.step(5e-6, 200).failed);
+        let current = resistive.measurement("d1", "current").unwrap();
+        let terminal_voltage = voltage(&resistive, "n2");
+        assert!(current > 0.0 && current < ideal_current * 0.75);
+        assert!(terminal_voltage > 2.0);
+        assert!(
+            (terminal_voltage - current * 1000.0 - 0.6).abs() < 0.2,
+            "Vd={terminal_voltage}, I={current}, inferred junction voltage={}",
+            terminal_voltage - current * 1000.0
+        );
+    }
+
+    #[test]
     fn led_uses_the_diode_model_and_reports_forward_current() {
         let mut circuit = Circuit::new();
         circuit
@@ -4434,6 +4484,28 @@ mod tests {
             current < -0.003 && current > -0.006,
             "breakdown current {current}"
         );
+    }
+
+    #[test]
+    fn diode_breakdown_parameter_applies_outside_the_zener_kind() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("v1", "voltage_source", &["n1", "gnd"]),
+                op_add("r1", "resistor", &["n1", "n2"]),
+                op_add("d1", "diode", &["gnd", "n2"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "v1", VOLT, 10.0);
+        param(&mut circuit, "r1", OHM, 1000.0);
+        param(&mut circuit, "d1", "breakdown_v", 5.6);
+        let outcome = circuit.step(5e-6, 400);
+        assert!(!outcome.failed, "custom diode breakdown failed: {:?}", outcome.diagnostics);
+        let clamped = voltage(&circuit, "n2");
+        let current = circuit.measurement("d1", "current").unwrap();
+        assert!((clamped - 5.6).abs() < 0.4, "clamped voltage {clamped}");
+        assert!(current < -0.003 && current > -0.006, "breakdown current {current}");
     }
 
     #[test]
