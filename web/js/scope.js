@@ -564,20 +564,25 @@ export class Scope {
       } else if (rolling) {
         // Keep the zero reference and use power-of-two ranges so gradual changes
         // in a signal move its trace instead of continually rescaling it.
-        const peak = Math.max(1e-6, Math.abs(group.min), Math.abs(group.max));
-        const limit = 2 ** Math.ceil(Math.log2(peak));
-        group.min = group.min < 0 ? -limit : 0;
-        group.max = group.max > 0 || group.min === 0 ? limit : 0;
+        if (unit === "V") {
+          group.min = group.min < 0 ? -(2 ** Math.ceil(Math.log2(-group.min))) : 0;
+          group.max = group.max > 0 ? 2 ** Math.ceil(Math.log2(group.max)) : 0;
+          if (group.min === 0 && group.max === 0) group.max = 1e-6;
+        } else {
+          const peak = Math.max(1e-6, Math.abs(group.min), Math.abs(group.max));
+          const limit = 2 ** Math.ceil(Math.log2(peak));
+          group.min = group.min < 0 ? -limit : 0;
+          group.max = group.max > 0 || group.min === 0 ? limit : 0;
+        }
       } else if (group.max - group.min < 1e-12) {
         const pad = Math.max(1e-6, Math.abs(group.max) * 0.1);
         group.min -= pad;
         group.max += pad;
       }
       if (unit === "V") {
-        // Always keep 0 V in view: at the bottom for positive-only signals,
-        // moving up within the plot when the waveform goes negative.
-        group.min = Math.min(group.min, 0);
-        group.max = Math.max(group.max, 0);
+        const margin = Math.max(-group.min, group.max) * 0.1;
+        group.min = Math.min(group.min, -margin);
+        group.max = Math.max(group.max, margin);
       }
     }
     const x = (time) => left + ((time - start) / Math.max(1e-12, plotEnd - start)) * (right - left);
@@ -627,7 +632,7 @@ export class Scope {
       ctx.fillText(`${group.min.toPrecision(3)} ${unit}`, axis, bottom - 2);
       const zeroY = y(0, unit);
       // Skip when the line hugs an edge: the end label already shows 0.00 V.
-      if (unit === "V" && zeroY - top > 16 && bottom - zeroY > 16) {
+      if (unit === "V" && zeroY - top > 12 && bottom - zeroY > 12) {
         ctx.fillText("0.00 V", axis, zeroY - 4);
       }
       ctx.font = timeLabelFont;

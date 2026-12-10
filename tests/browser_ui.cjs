@@ -776,10 +776,14 @@ async function main() {
   const scopeRevealed = await evaluate(`(() => {
     const panel = document.getElementById("scope-panel");
     const canvasRect = document.getElementById("scope").getBoundingClientRect();
-    return { hidden: panel.hidden, chartHeight: Math.round(canvasRect.height) };
+    return {
+      hidden: panel.hidden,
+      chartHeight: Math.round(canvasRect.height),
+      inViewport: canvasRect.top >= -1 && canvasRect.bottom <= window.innerHeight + 1
+    };
   })()`);
-  results.push(report("scope appears once a channel is added",
-    !scopeRevealed.hidden && scopeRevealed.chartHeight >= 210, JSON.stringify(scopeRevealed)));
+  results.push(report("scope chart is visible in the viewport once a channel is added",
+    !scopeRevealed.hidden && scopeRevealed.chartHeight >= 210 && scopeRevealed.inViewport, JSON.stringify(scopeRevealed)));
   const inductionDemo = await loadCircuitDemo("demo-induction");
   const inductionSource = inductionDemo.elements.find((element) => element.kind === "voltage_source");
   const inductionInductor = inductionDemo.elements.find((element) => element.kind === "inductor");
@@ -1700,6 +1704,17 @@ async function main() {
     const liveBefore = readAxisLabels();
     s.addAcquisition({ samples: [{ time_s: 2.1, values: { [signal.id]: 3.5 } }] });
     const liveAfter = readAxisLabels();
+    const originalUnit = signal.unit;
+    signal.unit = "V";
+    s.clear();
+    s.addAcquisition({ samples: [
+      { time_s: 3, values: { [signal.id]: -1e-8 } },
+      { time_s: 3.001, values: { [signal.id]: 3.22 } }
+    ] });
+    const smallNegative = readAxisLabels();
+    s.addAcquisition({ samples: [{ time_s: 3.002, values: { [signal.id]: -1 } }] });
+    const largerNegative = readAxisLabels();
+    signal.unit = originalUnit;
     return {
       ok: true,
       axisLabels,
@@ -1707,7 +1722,9 @@ async function main() {
       usesVisibleMinMax: axisLabels.includes(\`4.00 \${signal.unit}\`) &&
         axisLabels.includes(\`2.00 \${signal.unit}\`),
       liveBefore,
-      liveAfter
+      liveAfter,
+      smallNegative,
+      largerNegative
     };
   })()`);
   results.push(report(
@@ -1720,6 +1737,12 @@ async function main() {
     scopeVerticalScale.ok && scopeVerticalScale.liveBefore.some((label) => label.startsWith("0.00 ")) &&
       JSON.stringify(scopeVerticalScale.liveBefore) === JSON.stringify(scopeVerticalScale.liveAfter),
     JSON.stringify({ before: scopeVerticalScale.liveBefore, after: scopeVerticalScale.liveAfter })
+  ));
+  results.push(report(
+    "voltage autoscaling leaves a 10% margin and still includes larger negative excursions",
+    ["4.00 V", "0.00 V", "-0.400 V"].every((label) => scopeVerticalScale.smallNegative?.includes(label)) &&
+      scopeVerticalScale.largerNegative?.includes("-1.00 V"),
+    JSON.stringify({ smallNegative: scopeVerticalScale.smallNegative, largerNegative: scopeVerticalScale.largerNegative })
   ));
 
   const scopeCursors = await evaluate(`(() => {
@@ -2534,6 +2557,8 @@ async function main() {
     d.add("resistor", 600, 100, 600, 300, "button-series", { resistance_ohm: 1000 }, ["button-drive", a]);
     d.add("resistor", 700, 100, 700, 300, "button-shunt", { resistance_ohm: 1e6 }, [a, b]);
     await e.sync();
+    document.getElementById("signal-quantity").value = "voltage";
+    await e.onAddToScope("button-series");
     await window.__electrow.transport.send("snapshot", {});
   })()`);
   await click("btn-run");
@@ -2565,6 +2590,17 @@ async function main() {
   ));
 
   const buttonReleased = await readButton();
+  const buttonTrace = await evaluate(`(() => {
+    const { scope } = window.__electrow;
+    const samples = scope.samplesFor("v:button-series");
+    const rising = samples.findIndex((sample, index) =>
+      index > 0 && Math.abs(samples[index - 1][1]) < 0.01 && Math.abs(sample[1]) > 4.9 && !sample[2]);
+    const falling = samples.findIndex((sample, index) =>
+      index > rising && index > 0 && Math.abs(samples[index - 1][1]) > 4.9 && Math.abs(sample[1]) < 0.01 && !sample[2]);
+    return { rising, falling, sampleCount: samples.length };
+  })()`);
+  results.push(report("scope retains both edges of a momentary switch press",
+    buttonTrace.rising > 0 && buttonTrace.falling > buttonTrace.rising, JSON.stringify(buttonTrace)));
   results.push(report(
     "momentary press and release changes engine current while running",
     buttonBefore.running && buttonPressed.running && buttonReleased.running &&
@@ -3212,6 +3248,33 @@ async function main() {
   console.log('REPRO_POST_DRAG ' + JSON.stringify(repro));
 
   }
+
+  await evaluate(`document.querySelector('#menu-circuits [data-menu-action="demo-momentary-switch"]').click()`);
+  await wait(1000);
+  await send("Page.reload", { ignoreCache: true });
+  await wait(1200);
+  const archivedDraft = await evaluate(`(async () => {
+    const dialog = document.getElementById("draft-archive");
+    const archiveAction = document.querySelector('#menu-file [data-menu-action="archive"]');
+    const startupQuiet = !dialog.open && !document.getElementById("restore-banner") &&
+      window.__electrow.documentModel.elements.length === 0;
+    archiveAction.click();
+    const rows = document.getElementById("archive-drafts");
+    const available = dialog.open && rows.children.length === 1;
+    rows.querySelector("button")?.click();
+    for (let attempt = 0; attempt < 30 && window.__electrow.documentModel.elements.length === 0; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    const elements = window.__electrow.documentModel.elements;
+    const restored = elements.some((element) => element.kind === "led") &&
+      elements.some((element) => element.kind === "switch" && element.params.momentary === 1);
+    archiveAction.click();
+    rows.querySelector("button:nth-child(2)")?.click();
+    const discarded = rows.children.length === 0 && !document.getElementById("archive-empty").hidden;
+    return { startupQuiet, available, restored, discarded };
+  })()`);
+  results.push(report("startup archives an autosaved circuit and File Archive can restore or discard it",
+    Object.values(archivedDraft).every(Boolean), JSON.stringify(archivedDraft)));
 
   results.push(report("no page exceptions", pageErrors.length === 0, pageErrors.slice(0, 2).join("; ").slice(0, 300)));
 

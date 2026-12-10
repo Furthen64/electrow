@@ -343,6 +343,21 @@ main.grid {
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
 }
 .panel-wide { grid-column: 1 / -1; }
+#draft-archive {
+  color: var(--text);
+  width: min(32rem, calc(100% - 2rem));
+}
+#draft-archive::backdrop { background: rgb(0 0 0 / 55%); }
+#archive-drafts { list-style: none; padding: 0; }
+#archive-drafts li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--panel-border);
+}
 .expert-panels { grid-column: 1 / -1; }
 .expert-panels-grid {
   padding: 0;
@@ -704,12 +719,19 @@ button.tool.active { background: var(--accent-dark); border-color: var(--accent)
   display: flex;
   gap: 0.5rem;
   align-items: stretch;
-  height: max(58vh, calc(100dvh - 155px));
+  height: 58vh;
   min-height: 420px;
   min-width: 0;
 }
 main.grid:has(.workspace-bottom-dock:not(:empty)) .schematic-row {
   height: max(420px, calc(100dvh - 500px));
+}
+@media (min-width: 901px) {
+  main.grid:has(> #scope-panel:not([hidden])) .schematic-row,
+  main.grid:has(.workspace-bottom-dock > #scope-panel:not([hidden])) .schematic-row {
+    height: min(58vh, calc(100dvh - 390px));
+    min-height: 340px;
+  }
 }
 .schematic-panel {
   flex: 1 1 auto;

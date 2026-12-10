@@ -38,6 +38,7 @@
           <button type="button" role="menuitem" data-menu-action="save">Save local file <kbd>Ctrl+S</kbd></button>
           <button type="button" role="menuitem" data-menu-action="save-as">Save local file as…</button>
           <button type="button" role="menuitem" data-menu-action="circuit-library">Circuit library…</button>
+          <button type="button" role="menuitem" data-menu-action="archive">Archive…</button>
           <hr>
           <button type="button" role="menuitem" data-menu-action="focus-import">Import dump…</button>
           <button type="button" role="menuitem" data-menu-action="export">Export JSON</button>
@@ -123,6 +124,7 @@
           <div class="circuit-example-group" role="group" aria-label="Basics" data-circuit-group>
             <div class="circuit-group-title">Basics</div>
             <button type="button" role="menuitem" data-menu-action="demo" data-circuit-example data-search="divider voltage resistor midpoint">Divider demo</button>
+            <button type="button" role="menuitem" data-menu-action="demo-momentary-switch" data-circuit-example data-search="momentary switch push-button led resistor 5v">Momentary switch</button>
           </div>
           <div class="circuit-example-group" role="group" aria-label="Transient response" data-circuit-group>
             <div class="circuit-group-title">Transient response</div>
@@ -164,11 +166,16 @@
       </div>
     </nav>
 
-    <div id="restore-banner" class="banner" hidden>
-      <span id="restore-banner-text"></span>
-      <button id="btn-restore-draft" type="button">Restore draft</button>
-      <button id="btn-discard-draft" type="button">Discard</button>
-    </div>
+    <dialog id="draft-archive" class="panel" aria-labelledby="archive-title">
+      <h2 id="archive-title">Archive</h2>
+      <p class="hint">Autosaved circuit drafts from previous sessions in this browser.</p>
+      <p id="archive-empty">No archived drafts.</p>
+      <ul id="archive-drafts"></ul>
+      <p id="archive-status" role="status" hidden></p>
+      <form method="dialog">
+        <button type="submit">Close</button>
+      </form>
+    </dialog>
     <div id="discard-warning" class="banner banner-warn" hidden>
       <span id="discard-warning-text"></span>
       <button id="btn-discard-confirm" type="button">Discard changes &amp; continue</button>

@@ -28,7 +28,7 @@ struct AcquisitionSample {
     values: Vec<(String, Option<f64>)>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Signal {
     pub id: String,
     pub element_id: String,
@@ -1309,6 +1309,11 @@ impl Engine {
                 "bad_request",
                 "subscriptions may contain at most 64 signals total",
             );
+        }
+        if self.subscriptions.iter().any(|subscription| {
+            subscription.stream_id == stream_id && subscription.signals == parsed
+        }) {
+            return ok(id, self.ack(id));
         }
         self.subscriptions.retain(|s| s.stream_id != stream_id);
         self.subscriptions.push(Subscription {

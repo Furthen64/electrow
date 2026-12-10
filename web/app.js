@@ -679,6 +679,10 @@ function bindMenus() {
     "open": () => openCircuitFilePicker(),
     "save": () => saveLocalFile(),
     "save-as": () => saveLocalFileAs(),
+    "archive": () => {
+      renderDraftArchive();
+      document.getElementById("draft-archive").showModal();
+    },
     "circuit-library": () => {
       const panels = document.getElementById("expert-panels");
       if (panels.hidden) {
@@ -723,6 +727,7 @@ function bindMenus() {
     "focus-param": () => focusField("param-id"),
     "focus-preset": () => focusField("transistor-preset"),
     "demo": () => buildDividerDemo(),
+    "demo-momentary-switch": () => buildMomentarySwitchDemo(),
     "demo-rl": () => buildRlDemo(),
     "demo-induction": () => buildInductionTimingDemo(),
     "demo-rlc": () => buildRlcDemo(),
@@ -790,6 +795,20 @@ async function buildDividerDemo() {
     documentModel.setParam(source, "voltage_v", 10);
     documentModel.setParam(upper, "resistance_ohm", 1000);
     documentModel.setParam(lower, "resistance_ohm", 1000);
+  });
+}
+
+async function buildMomentarySwitchDemo() {
+  await buildCircuitDemo("Momentary switch ready — click Run, then hold the button to light the LED", () => {
+    documentModel.add("ground", 220, 300, 220, 300);
+    const source = documentModel.add("voltage_source", 220, 100, 220, 300);
+    const button = documentModel.add("switch", 220, 100, 420, 100);
+    const resistor = documentModel.add("resistor", 420, 100, 620, 100);
+    documentModel.add("led", 620, 100, 620, 300);
+    documentModel.add("wire", 620, 300, 220, 300);
+    documentModel.setParam(source, "voltage_v", 5);
+    documentModel.setParams(button, { momentary: 1, closed: 0 });
+    documentModel.setParam(resistor, "resistance_ohm", 330);
   });
 }
 
@@ -975,10 +994,15 @@ bind("btn-set-param", async () => {
   editor.status(`Parameter ${key} set to ${formatEngineering(value)}`);
 });
 
+function revealScope() {
+  scope.canvas.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
 bind("btn-subscribe", async () => {
   const elementId = document.getElementById("signal-id").value.trim();
   const quantity = document.getElementById("signal-quantity").value;
   const unit = quantity === "current" ? "A" : quantity === "power" ? "W" : "V";
+  const scopeWasHidden = els.scopePanel.hidden;
   const result = await showResult(transport.send("subscribe", {
     stream_id: "scope-1",
     signals: [{ id: "signal", element_id: elementId, quantity, unit }],
@@ -987,6 +1011,7 @@ bind("btn-subscribe", async () => {
   manualSignal = { elementId, quantity, unit };
   scope.addChannel({ id: "signal", unit, label: `${quantity} ${elementId}`, source: "manual" });
   renderScopeChannels();
+  if (scopeWasHidden && !els.scopePanel.hidden) revealScope();
   scope.draw();
 });
 bind("btn-unsubscribe", async () => {
@@ -1007,6 +1032,7 @@ async function addScopeChannel(id) {
   const power = quantity === "power";
   const prefix = current ? "i" : power ? "p" : "v";
   const channelId = `${prefix}:${id}`;
+  const scopeWasHidden = els.scopePanel.hidden;
   const added = scope.addChannel({
     id: channelId,
     unit: current ? "A" : power ? "W" : "V",
@@ -1021,6 +1047,7 @@ async function addScopeChannel(id) {
     return;
   }
   renderScopeChannels();
+  if (scopeWasHidden && !els.scopePanel.hidden) revealScope();
   scope.draw();
   editor.status(`Scope channel added: ${prefix}:${id}`);
 }
@@ -1031,6 +1058,7 @@ async function addProbeChannel(target) {
     return;
   }
   const channelId = `node:${target.nodeId}`;
+  const scopeWasHidden = els.scopePanel.hidden;
   const added = scope.addChannel({
     id: channelId,
     unit: "V",
@@ -1050,6 +1078,7 @@ async function addProbeChannel(target) {
     return;
   }
   renderScopeChannels();
+  if (scopeWasHidden && !els.scopePanel.hidden) revealScope();
   scope.draw();
   editor.status(`Voltage probe added at ${target.nodeId}`);
 }
@@ -1407,6 +1436,8 @@ bind("btn-import-cancel", async () => {
   await showResult({ ok: false, error: { code: "cancelled", message: "Import cancelled — current circuit kept" } });
 });
 const DRAFT_KEY = "electrow:draft:v1";
+const ARCHIVE_KEY = "electrow:draft-archive:v1";
+let pendingArchivedDraft = null;
 let currentFile = null;
 let currentLocalFileName = null;
 let currentLocalFileHandle = null;
@@ -1462,12 +1493,29 @@ function renderExport(result) {
   document.getElementById("export-warnings").hidden = list.childElementCount === 0;
 }
 
-function readDraft() {
+function readDraftStorage(key) {
   try {
-    const raw = localStorage.getItem(DRAFT_KEY);
+    const raw = localStorage.getItem(key);
     return raw ? JSON.parse(raw) : null;
   } catch {
     return null;
+  }
+}
+
+function archivedDrafts() {
+  const drafts = readDraftStorage(ARCHIVE_KEY);
+  return Array.isArray(drafts) ? drafts : [];
+}
+
+function archiveStartupDraft() {
+  const draft = readDraftStorage(DRAFT_KEY);
+  if (!draft?.document?.elements?.length) return;
+  const drafts = archivedDrafts();
+  try {
+    localStorage.setItem(ARCHIVE_KEY, JSON.stringify([draft, ...drafts]));
+    clearDraft();
+  } catch {
+    pendingArchivedDraft = draft;
   }
 }
 
@@ -1519,40 +1567,68 @@ async function confirmUnsaved(action, reasonText) {
 bind("btn-discard-confirm", () => dismissDiscardWarning(true));
 bind("btn-discard-cancel", () => dismissDiscardWarning(false));
 
-async function showRestoreBanner() {
-  const draft = readDraft();
-  if (!draft?.document?.elements?.length) return;
-  const badge = document.getElementById("draft-badge");
-  badge.hidden = false;
-  const banner = document.getElementById("restore-banner");
-  document.getElementById("restore-banner-text").textContent =
-    `Draft saved ${draft.savedAt || "earlier"} — not saved to the server. Restore it or discard it?`;
-  banner.hidden = false;
+function renderDraftArchive() {
+  const archived = archivedDrafts();
+  const drafts = pendingArchivedDraft ? [pendingArchivedDraft, ...archived] : archived;
+  const list = document.getElementById("archive-drafts");
+  const status = document.getElementById("archive-status");
+  status.hidden = true;
+  list.replaceChildren();
+  document.getElementById("archive-empty").hidden = drafts.length > 0;
+  for (const [index, draft] of drafts.entries()) {
+    const row = document.createElement("li");
+    const label = document.createElement("span");
+    const date = new Date(draft.savedAt);
+    label.textContent = Number.isFinite(date.getTime()) ? date.toLocaleString() : "Undated draft";
+    const actions = document.createElement("div");
+    actions.className = "button-row";
+    const restore = document.createElement("button");
+    restore.type = "button";
+    restore.textContent = "Restore draft";
+    restore.addEventListener("click", () => void restoreArchivedDraft(draft));
+    const discard = document.createElement("button");
+    discard.type = "button";
+    discard.textContent = "Discard";
+    discard.addEventListener("click", () => {
+      try {
+        if (draft === pendingArchivedDraft) {
+          if (JSON.stringify(readDraftStorage(DRAFT_KEY)) === JSON.stringify(draft)) clearDraft();
+          pendingArchivedDraft = null;
+        } else {
+          const archiveIndex = index - (pendingArchivedDraft ? 1 : 0);
+          localStorage.setItem(ARCHIVE_KEY, JSON.stringify(archived.toSpliced(archiveIndex, 1)));
+        }
+        renderDraftArchive();
+      } catch {
+        status.textContent = "Could not discard the archived draft.";
+        status.hidden = false;
+      }
+    });
+    actions.append(restore, discard);
+    row.append(label, actions);
+    list.append(row);
+  }
 }
 
-bind("btn-restore-draft", async () => {
-  const draft = readDraft();
-  if (!draft?.document) return;
-  document.getElementById("restore-banner").hidden = true;
-  transport.setPolling(false);
-  const dump = JSON.stringify(draft.document);
-  const result = await transport.send("load_circuit", { dump, format: "electrow-json", base_revision: transport.revision });
-  if (!result.ok) {
-    await showResult(result);
-    return;
-  }
-  await editor.pullFromBackend();
-  currentFile = null;
-  currentLocalFileName = null;
-  currentLocalFileHandle = null;
-  setFileLocation("Restored draft");
-  setDirty(true);
-});
-
-bind("btn-discard-draft", () => {
-  document.getElementById("restore-banner").hidden = true;
-  clearDraft();
-});
+async function restoreArchivedDraft(draft) {
+  document.getElementById("draft-archive").close();
+  await confirmUnsaved(async () => {
+    transport.setPolling(false);
+    const dump = JSON.stringify(draft.document);
+    const result = await transport.send("load_circuit", { dump, format: "electrow-json", base_revision: transport.revision });
+    if (!result.ok) {
+      await showResult(result);
+      return;
+    }
+    await editor.pullFromBackend();
+    clearDraft();
+    currentFile = null;
+    currentLocalFileName = null;
+    currentLocalFileHandle = null;
+    setFileLocation("Restored draft");
+    setDirty(true);
+  }, "Discard unsaved changes? Restoring a draft replaces the current circuit.");
+}
 
 bind("btn-export", async () => {
   const result = await generateExport();
@@ -1922,7 +1998,6 @@ bind("btn-refresh-status", () => refreshBackendStatus());
 renderScopeChannels();
 document.getElementById("btn-refresh-files").click();
 bindMenus();
-await showRestoreBanner();
 if (isPrintRoute()) {
   await resetForPrintView();
   view.setPrintView(true);
@@ -1931,7 +2006,8 @@ if (isPrintRoute()) {
   else if (parseShareLink(window.location.href)) await openSharedLink(window.location.href);
   else showToast("Print view needs ?id=<circuit> or ?e=<link>");
 } else {
-  await newCircuit();
+  archiveStartupDraft();
+  await editor.newCircuit();
   if (parseShareLink(window.location.href)) await openSharedLink(window.location.href);
 }
 refreshBackendStatus();
