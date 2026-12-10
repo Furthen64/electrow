@@ -259,6 +259,60 @@ static BJT_PARAMS: &[ParamSpec] = &[
         label: "PNP variant",
         unit: "1",
     },
+    ParamSpec {
+        key: "avalanche_be_v",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Reverse base-emitter breakdown voltage; zero disables avalanche (V)",
+        label: "B-E avalanche voltage",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "avalanche_bc_v",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Reverse base-collector breakdown voltage; zero disables avalanche (V)",
+        label: "B-C avalanche voltage",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "avalanche_current_a",
+        default: 1e-5,
+        positive: true,
+        binary: false,
+        description: "Reverse-junction current at the breakdown voltage (A)",
+        label: "Avalanche test current",
+        unit: "A",
+    },
+    ParamSpec {
+        key: "avalanche_knee_v",
+        default: 0.05,
+        positive: true,
+        binary: false,
+        description: "Soft-knee width for reverse-junction avalanche (V)",
+        label: "Avalanche knee width",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "avalanche_noise_v",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Peak equivalent voltage of seeded B-E avalanche noise (V)",
+        label: "B-E avalanche noise peak",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "avalanche_noise_seed",
+        default: 1.0,
+        positive: false,
+        binary: false,
+        description: "Seed for repeatable B-E avalanche noise samples",
+        label: "Avalanche noise seed",
+        unit: "1",
+    },
 ];
 
 static JFET_PARAMS: &[ParamSpec] = &[
@@ -2439,6 +2493,7 @@ pub fn check_param_value(spec: &ParamSpec, value: f64) -> Option<&'static str> {
     if matches!(
         spec.key,
         "max_vds_v" | "max_id_a" | "series_resistance_ohm" | "max_reverse_voltage_v"
+            | "avalanche_be_v" | "avalanche_bc_v" | "avalanche_noise_v"
     ) && value < 0.0
     {
         return Some("must be non-negative");
@@ -2474,6 +2529,10 @@ pub fn check_model_param_value(kind: &str, spec: &ParamSpec, value: f64) -> Opti
         ("darlington", "beta") if value > 1e9 => Some("must be at most 1e9"),
         ("darlington", "is_a") if value > 1e-3 => Some("must be at most 1e-3 A"),
         ("darlington", "emission") if value < 1e-3 => Some("must be at least 1e-3"),
+        ("bjt", "avalanche_be_v" | "avalanche_bc_v") if value > 1e6 => Some("must be at most 1e6 V"),
+        ("bjt", "avalanche_noise_v") if value > 1e6 => Some("must be at most 1e6 V"),
+        ("bjt", "avalanche_current_a") if value > 1.0 => Some("must be at most 1 A"),
+        ("bjt", "avalanche_knee_v") if value > 1e6 => Some("must be at most 1e6 V"),
         ("darlington", "emission") if value > 100.0 => Some("must be at most 100"),
         ("scr", "gate_trigger_current_a") if value > 1e3 => Some("must be at most 1e3 A"),
         ("scr", "gate_forward_voltage_v") if value > 100.0 => Some("must be at most 100 V"),

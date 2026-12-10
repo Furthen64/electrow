@@ -25,7 +25,7 @@ Electrow has parameterized Shockley diode/Zener/LED models, a simplified BJT, a 
 - [x] Add a peak-triggered unijunction transistor with an interbase path and valley-current dropout; include fixtures for blocking and valley conduction.
 - [x] Add a simplified grid-controlled triode model; include fixtures for cutoff and plate conduction, with an explicit grid-current limitation.
 - [x] Support custom BJT model definitions in Falstad text/XML and custom MOSFET XML definitions. Map the supported electrical fields to editable native parameters, preserve them through document and reference-format round trips, and diagnose unsupported physical effects. The checked-out CircuitJS text loader does not define a MOSFET model record, so this slice adds XML (`<mm>`) support only for MOSFET model definitions.
-- [ ] Treat fork-specific BJT avalanche and noise as a distinct follow-up with a repeatable seed and hysteresis tests. Track Vactrol placement in [Task 12](12-component-palette-and-properties.md) and dump support in [Task 23](23-subcircuits-examples-and-import-coverage.md).
+- [x] Treat fork-specific BJT avalanche and noise as a distinct follow-up with a repeatable seed and hysteresis tests. Reverse B-E/B-C soft-knee breakdown, seeded B-E avalanche noise, and fixed strike/sustain/holding defaults are covered by solver tests. Device-specific avalanche presets and Falstad model-card round-trip remain deferred. Track Vactrol placement in [Task 12](12-component-palette-and-properties.md) and dump support in [Task 23](23-subcircuits-examples-and-import-coverage.md).
 
 ## Acceptance checks
 
@@ -49,5 +49,6 @@ Electrow has parameterized Shockley diode/Zener/LED models, a simplified BJT, a 
 - [x] Verify the varactor charge law and falling differential capacitance under reverse bias; expose the capacitance parameters through the palette/property path.
 - [x] Verify unijunction blocking below the peak threshold, triggering into the valley region and dropout below valley current; expose emitter/B1/B2 and editable thresholds through the palette/property path.
 - [x] Verify triode cutoff, grid-controlled plate-current change and operating fixtures; expose grid/plate/cathode pins and editable gain parameters through the palette/property path.
+- [x] Verify BJT avalanche current anchoring and bounded slope, reverse B-E clamping, repeatable seeded noise across reset, and snapback latch/dropout hysteresis.
 
 Electrow entry points are [models.rs](../engine/src/models.rs), [solver.rs](../engine/src/solver.rs), [Falstad element mapping](../engine/src/falstad/elements.rs) and [fixture validation](../engine/tests/validation.rs). The implemented BJT equations, operating-region behavior, remaining simplifications and focused numerical tests are documented in [component-models.md](../Docs/component-models.md). CircuitJS behavior references include `DiodeModel.java`, `LEDElm.java`, `ZenerElm.java`, `TransistorElm.java`, `MosfetElm.java` and `BjtAvalancheModel.java`.

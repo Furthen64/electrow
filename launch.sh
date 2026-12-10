@@ -7,6 +7,7 @@ address='0.0.0.0'
 port=8090
 no_build=0
 open_browser=0
+debug=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -18,6 +19,8 @@ while [ $# -gt 0 ]; do
             no_build=1; shift ;;
         --open|-o)
             open_browser=1; shift ;;
+        --debug)
+            debug=1; shift ;;
         *)
             echo "Unknown option: $1" >&2; exit 2 ;;
     esac
@@ -34,6 +37,11 @@ if [ "$open_browser" -eq 1 ]; then
     open_flag=(--open)
 fi
 
+debug_flag=()
+if [ "$debug" -eq 1 ]; then
+    debug_flag=(--debug)
+fi
+
 if [ "$no_build" -eq 0 ]; then
     "$root/build.sh"
 fi
@@ -47,4 +55,4 @@ else
     echo 'python3/python not found' >&2; exit 1
 fi
 
-"$py" -m backend --host "$address" --port "$port" "${lan_flag[@]}" "${open_flag[@]}"
+"$py" -m backend --host "$address" --port "$port" "${lan_flag[@]}" "${open_flag[@]}" "${debug_flag[@]}"

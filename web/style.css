@@ -704,9 +704,12 @@ button.tool.active { background: var(--accent-dark); border-color: var(--accent)
   display: flex;
   gap: 0.5rem;
   align-items: stretch;
-  height: 58vh;
+  height: max(58vh, calc(100dvh - 155px));
   min-height: 420px;
   min-width: 0;
+}
+main.grid:has(.workspace-bottom-dock:not(:empty)) .schematic-row {
+  height: max(420px, calc(100dvh - 500px));
 }
 .schematic-panel {
   flex: 1 1 auto;

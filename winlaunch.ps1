@@ -2,7 +2,8 @@ param(
     [string] $Address = '127.0.0.1',
     [int] $Port = 8000,
     [switch] $NoBuild,
-    [switch] $Open
+    [switch] $Open,
+    [switch] $Debug
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,6 +20,7 @@ try {
     $backendArgs = @('-m', 'backend', '--host', $Address, '--port', $Port)
     if ($Address -notin @('127.0.0.1', 'localhost', '::1')) { $backendArgs += '--allow-lan' }
     if ($Open) { $backendArgs += '--open' }
+    if ($Debug) { $backendArgs += '--debug' }
     python @backendArgs
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }

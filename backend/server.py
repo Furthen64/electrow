@@ -23,6 +23,7 @@ LOG_LIMIT = 500
 CIRCUIT_NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 ALLOWED_HOSTS = {"127.0.0.1", "localhost", "::1"}
 allow_lan = False
+debug_enabled = False
 CLIENT_ERROR_CODES = {
     "unsupported_version",
     "bad_request",
@@ -65,11 +66,10 @@ def circuit_path(name):
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
-        message = format % args
-        noisy = ("POST /api/command", "GET /api/snapshot", "GET /api/logs", "GET /api/health")
-        if not any(item in message for item in noisy):
+        if debug_enabled:
+            message = format % args
             debug_log("info", message.strip())
-        super().log_message(format, *args)
+            super().log_message(format, *args)
 
     def _send(self, status, body, content_type):
         payload = body.encode("utf-8") if isinstance(body, str) else body
@@ -291,7 +291,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    global allow_lan
+    global allow_lan, debug_enabled
     parser = argparse.ArgumentParser(description="Electrow local backend")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
@@ -305,8 +305,14 @@ def main():
         action="store_true",
         help="open the UI in the default browser",
     )
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="print HTTP request logs to stderr",
+    )
     args = parser.parse_args()
 
+    debug_enabled = args.debug
     allow_lan = args.allow_lan or args.host not in ALLOWED_HOSTS
     if allow_lan:
         message = "LAN mode: Host/Origin checks disabled (development only)"

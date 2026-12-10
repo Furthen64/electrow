@@ -219,6 +219,7 @@ pub struct ElementState {
     pub triac_latched: bool,
     pub triac_polarity: f64,
     pub unijunction_latched: bool,
+    pub bjt_avalanche_latched: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -840,6 +841,17 @@ fn stamp_bjt_junction(
     }
 }
 
+fn bjt_avalanche(reverse_voltage: f64, breakdown: f64, test_current: f64, knee: f64) -> (f64, f64) {
+    if breakdown <= 0.0 || test_current <= 0.0 || knee <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let x = ((reverse_voltage - breakdown) / knee).clamp(-100.0, 100.0);
+    let softplus = if x > 40.0 { x } else { (1.0 + x.exp()).ln() };
+    let sigmoid = if x >= 0.0 { 1.0 / (1.0 + (-x).exp()) } else { x.exp() / (1.0 + x.exp()) };
+    let scale = test_current / std::f64::consts::LN_2;
+    (scale * softplus, scale * sigmoid / knee)
+}
+
 fn jfet_calc(
     terminal_voltages: [f64; 3],
     idss: f64,
@@ -1069,6 +1081,7 @@ impl Circuit {
                                 triac_latched: false,
                                 triac_polarity: 0.0,
                                 unijunction_latched: false,
+                                bjt_avalanche_latched: false,
                             },
                         );
                     }
@@ -1098,6 +1111,7 @@ impl Circuit {
                                 triac_latched: false,
                                 triac_polarity: 0.0,
                                 unijunction_latched: false,
+                                bjt_avalanche_latched: false,
                             },
                         );
                     }
@@ -1138,6 +1152,7 @@ impl Circuit {
                                 triac_latched: false,
                                 triac_polarity: 0.0,
                                 unijunction_latched: false,
+                                bjt_avalanche_latched: false,
                             },
                         );
                     }
@@ -3080,6 +3095,37 @@ impl Circuit {
                     let current_bc = is * (exp_bc - 1.0);
                     let conductance_be = is * exp_be / thermal_be;
                     let conductance_bc = is * exp_bc / thermal_bc;
+                    let avalanche_test = element.params.get("avalanche_current_a").copied().unwrap_or(1e-5);
+                    let avalanche_knee = element.params.get("avalanche_knee_v").copied().unwrap_or(0.05);
+                    let (be_avalanche, be_avalanche_g) = bjt_avalanche(
+                        -previous.v,
+                        element.params.get("avalanche_be_v").copied().unwrap_or(0.0),
+                        avalanche_test,
+                        avalanche_knee,
+                    );
+                    let (bc_avalanche, bc_avalanche_g) = bjt_avalanche(
+                        -previous.v2,
+                        element.params.get("avalanche_bc_v").copied().unwrap_or(0.0),
+                        avalanche_test,
+                        avalanche_knee,
+                    );
+                    let snapback_enabled = element.params.get("avalanche_be_v").copied().unwrap_or(0.0) > 0.0
+                        && element.kind == "bjt";
+                    let (be_avalanche, be_avalanche_g) = if snapback_enabled && previous.bjt_avalanche_latched {
+                        let sustain = element.params.get("avalanche_be_v").copied().unwrap_or(0.0) + 0.4;
+                        let x = ((-previous.v - sustain) / avalanche_knee).clamp(-100.0, 100.0);
+                        let softplus = if x > 40.0 { x } else { (1.0 + x.exp()).ln() };
+                        let sigmoid = if x >= 0.0 { 1.0 / (1.0 + (-x).exp()) } else { x.exp() / (1.0 + x.exp()) };
+                        (-avalanche_knee * softplus / 50.0, sigmoid / 50.0)
+                    } else { (-be_avalanche, be_avalanche_g) };
+                    let noise_peak = element.params.get("avalanche_noise_v").copied().unwrap_or(0.0).max(0.0);
+                    let noise_current = if -previous.v >= element.params.get("avalanche_be_v").copied().unwrap_or(0.0) {
+                        previous.v5 * be_avalanche_g
+                    } else { 0.0 };
+                    let current_be = current_be + be_avalanche - if noise_peak > 0.0 { noise_current } else { 0.0 };
+                    let current_bc = current_bc - bc_avalanche;
+                    let conductance_be = conductance_be + be_avalanche_g;
+                    let conductance_bc = conductance_bc + bc_avalanche_g;
                     let collector = idxs[1];
                     let emitter = idxs[2];
                     let polarity = if pnp == 0.0 { 1.0 } else { -1.0 };
@@ -3465,8 +3511,22 @@ impl Circuit {
                         let thermal_bc = emission * 0.025865;
                         let vbe = pn * (base - emitter);
                         let vbc = pn * (base - collector);
-                        let current_be = is * ((vbe / thermal_be).clamp(-100.0, 50.0).exp() - 1.0);
-                        let current_bc = is * ((vbc / thermal_bc).clamp(-100.0, 50.0).exp() - 1.0);
+                        let mut current_be = is * ((vbe / thermal_be).clamp(-100.0, 50.0).exp() - 1.0);
+                        let mut current_bc = is * ((vbc / thermal_bc).clamp(-100.0, 50.0).exp() - 1.0);
+                        let avalanche_current = element.params.get("avalanche_current_a").copied().unwrap_or(1e-5);
+                        let avalanche_knee = element.params.get("avalanche_knee_v").copied().unwrap_or(0.05);
+                        let (be_avalanche, _) = bjt_avalanche(-vbe, element.params.get("avalanche_be_v").copied().unwrap_or(0.0), avalanche_current, avalanche_knee);
+                        let (bc_avalanche, _) = bjt_avalanche(-vbc, element.params.get("avalanche_bc_v").copied().unwrap_or(0.0), avalanche_current, avalanche_knee);
+                        current_be -= be_avalanche;
+                        current_bc -= bc_avalanche;
+                        if element.kind == "bjt" && self.state.elements.get(&element.id).is_some_and(|s| s.bjt_avalanche_latched) {
+                            let sustain = element.params.get("avalanche_be_v").copied().unwrap_or(0.0) + 0.4;
+                            let x = ((-vbe - sustain) / avalanche_knee).clamp(-100.0, 100.0);
+                            let softplus = if x > 40.0 { x } else { (1.0 + x.exp()).ln() };
+                            current_be = is * ((vbe / thermal_be).clamp(-100.0, 50.0).exp() - 1.0) - avalanche_knee * softplus / 50.0;
+                        }
+                        current_be -= self.state.elements.get(&element.id).map(|s| s.v5).unwrap_or(0.0)
+                            * bjt_avalanche(-vbe, element.params.get("avalanche_be_v").copied().unwrap_or(0.0), avalanche_current, avalanche_knee).1;
                         let alpha = beta / (beta + 1.0);
                         entry.i = alpha * current_be - current_bc;
                         entry.v = vbe;
@@ -3575,6 +3635,22 @@ impl Circuit {
                 let sample = entry.v2 + 1.0;
                 entry.v2 = sample;
                 entry.v3 = noise_voltage(&element.params, sample as u64);
+            }
+            if element.kind == "bjt" && dt > 0.0 {
+                let breakdown = element.params.get("avalanche_be_v").copied().unwrap_or(0.0);
+                let amplitude = element.params.get("avalanche_noise_v").copied().unwrap_or(0.0).max(0.0);
+                if amplitude > 0.0 && breakdown > 0.0 && -entry.v >= breakdown {
+                    entry.v4 += 1.0;
+                    let mut noise_params = HashMap::new();
+                    noise_params.insert("amplitude_v".to_string(), amplitude);
+                    noise_params.insert(
+                        "noise_seed".to_string(),
+                        element.params.get("avalanche_noise_seed").copied().unwrap_or(1.0),
+                    );
+                    entry.v5 = noise_voltage(&noise_params, entry.v4 as u64);
+                } else {
+                    entry.v5 = 0.0;
+                }
             }
         }
         for (element_id, delay_s, sample) in &pending_wave_samples {
@@ -4016,6 +4092,26 @@ impl Circuit {
                 };
                 previous.v = clamp(new_vbe, previous.v);
                 previous.v2 = clamp(new_vbc, previous.v2);
+                if element.kind == "bjt" && !dc {
+                    let breakdown = element.params.get("avalanche_be_v").copied().unwrap_or(0.0);
+                    if breakdown > 0.0 {
+                        let reverse_be = -previous.v;
+                        let bc_forward = previous.v2 > 0.0;
+                        let sustain = breakdown + 0.4;
+                        let snapback_current = ((reverse_be - sustain).max(0.0) / 50.0).max(0.0);
+                        if previous.bjt_avalanche_latched {
+                            if !bc_forward || snapback_current < 1e-3 {
+                                previous.bjt_avalanche_latched = false;
+                                change = change.max(self.settings.convergence_tolerance_v * 2.0);
+                            }
+                        } else if bc_forward && reverse_be >= breakdown + 1.6 {
+                            previous.bjt_avalanche_latched = true;
+                            change = change.max(self.settings.convergence_tolerance_v * 2.0);
+                        }
+                    } else {
+                        previous.bjt_avalanche_latched = false;
+                    }
+                }
             }
             "jfet" => {
                 let mut nodes = [0.0; 3];
@@ -4396,6 +4492,96 @@ mod tests {
 
     fn param(circuit: &mut Circuit, id: &str, key: &str, value: f64) {
         circuit.set_parameter(id, key, value).unwrap();
+    }
+
+    #[test]
+    fn bjt_avalanche_knee_is_anchored_monotonic_and_bounded() {
+        let (at_breakdown, _) = bjt_avalanche(6.0, 6.0, 10e-6, 0.05);
+        assert!((at_breakdown - 10e-6).abs() < 1e-12);
+        let (below, _) = bjt_avalanche(5.0, 6.0, 10e-6, 0.05);
+        assert!(below < 1e-12);
+        let (near, g_near) = bjt_avalanche(6.1, 6.0, 10e-6, 0.05);
+        let (far, g_far) = bjt_avalanche(100.0, 6.0, 10e-6, 0.05);
+        assert!(near > at_breakdown && far > near);
+        assert!(g_near.is_finite() && g_far.is_finite());
+        assert!((g_far - 10e-6 / (0.05 * std::f64::consts::LN_2)).abs() < 1e-9);
+        assert_eq!(bjt_avalanche(100.0, 0.0, 10e-6, 0.05), (0.0, 0.0));
+    }
+
+    fn reverse_be_avalanche(noise: f64) -> Circuit {
+        let mut circuit = Circuit::new();
+        circuit.apply_operations(vec![
+            op_add("ground", "ground", &["gnd"]),
+            op_add("supply", "voltage_source", &["supply", "gnd"]),
+            op_add("feed", "resistor", &["supply", "emitter"]),
+            op_add("q1", "bjt", &["gnd", "gnd", "emitter"]),
+        ]).unwrap();
+        param(&mut circuit, "supply", VOLT, 8.0);
+        param(&mut circuit, "feed", OHM, 100_000.0);
+        param(&mut circuit, "q1", "avalanche_be_v", 6.0);
+        param(&mut circuit, "q1", "avalanche_noise_v", noise);
+        circuit
+    }
+
+    #[test]
+    fn bjt_reverse_be_avalanche_clamps_and_seeded_noise_repeats() {
+        let mut first = reverse_be_avalanche(0.02);
+        let mut second = reverse_be_avalanche(0.02);
+        let mut trace_a = Vec::new();
+        let mut trace_b = Vec::new();
+        for _ in 0..20 {
+            let a = first.step(5e-6, 20);
+            let b = second.step(5e-6, 20);
+            assert!(!a.failed, "first: {:?}", a.diagnostics);
+            assert!(!b.failed, "second: {:?}", b.diagnostics);
+            trace_a.push(voltage(&first, "emitter"));
+            trace_b.push(voltage(&second, "emitter"));
+        }
+        assert!(trace_a.iter().all(|v| (5.8..6.3).contains(v)), "{trace_a:?}");
+        assert_eq!(trace_a, trace_b);
+        assert!(trace_a.iter().any(|v| *v != trace_a[0]));
+        first.reset();
+        let reset = first.step(5e-6, 20);
+        assert!(!reset.failed, "reset: {:?}", reset.diagnostics);
+        assert_eq!(voltage(&first, "emitter"), trace_a[0]);
+
+        let mut below_breakdown = reverse_be_avalanche(0.02);
+        param(&mut below_breakdown, "supply", VOLT, 5.0);
+        assert!(!below_breakdown.step(5e-6, 20).failed);
+        assert_eq!(below_breakdown.state.elements["q1"].v5, 0.0);
+
+        let mut dc = reverse_be_avalanche(0.02);
+        dc.solve_dc().unwrap();
+        assert_eq!(dc.state.elements["q1"].v5, 0.0);
+    }
+
+    #[test]
+    fn bjt_avalanche_snapback_latches_and_drops_below_holding_current() {
+        let mut circuit = Circuit::new();
+        circuit.apply_operations(vec![
+            op_add("ground", "ground", &["gnd"]),
+            op_add("q1", "bjt", &["b", "c", "e"]),
+        ]).unwrap();
+        param(&mut circuit, "q1", "avalanche_be_v", 6.0);
+        let q_index = circuit.elements.iter().position(|element| element.id == "q1").unwrap();
+        let node_voltages = |circuit: &Circuit, emitter: f64| {
+            let mut values = vec![0.0; circuit.node_ids.len()];
+            values[circuit.node_index["b"]] = 0.0;
+            values[circuit.node_index["c"]] = -0.7;
+            values[circuit.node_index["gnd"]] = 0.0;
+            values[circuit.node_index["e"]] = emitter;
+            values
+        };
+        let mut working = State::default();
+        working.elements.insert("q1".into(), ElementState { v: -8.0, v2: 0.7, ..ElementState::default() });
+        let mut transitions = HashMap::new();
+        circuit.update_nonlinear(q_index, &node_voltages(&circuit, 8.0), &mut working, 5e-6, false, &mut transitions);
+        assert!(working.elements["q1"].bjt_avalanche_latched);
+
+        for _ in 0..50 {
+            circuit.update_nonlinear(q_index, &node_voltages(&circuit, 5.8), &mut working, 5e-6, false, &mut transitions);
+        }
+        assert!(!working.elements["q1"].bjt_avalanche_latched, "state: {:?}", working.elements["q1"]);
     }
 
     fn divider() -> Circuit {
