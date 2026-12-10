@@ -41,14 +41,21 @@ const DEFAULT_LAYOUT = {
 const workspaceBottomDock = document.createElement("div");
 workspaceBottomDock.id = "workspace-bottom-dock";
 workspaceBottomDock.className = "workspace-bottom-dock";
+const scopeDivider = document.createElement("div");
+scopeDivider.id = "circuit-scope-divider";
+scopeDivider.tabIndex = 0;
+scopeDivider.setAttribute("role", "separator");
+scopeDivider.setAttribute("aria-label", "Oscilloscope height");
+scopeDivider.setAttribute("aria-orientation", "horizontal");
+scopeDivider.setAttribute("aria-controls", scopePanel.id);
 
-schematicRow.after(scopePanel);
+schematicRow.after(scopeDivider, scopePanel);
 workspaceSidebar.append(propertiesPanel);
 topbarMenus.append(...menubar.querySelectorAll(".menu"));
 menubar.hidden = true;
 
 function ensureBottomDock() {
-  if (!workspaceBottomDock.isConnected) schematicRow.after(workspaceBottomDock);
+  if (!workspaceBottomDock.isConnected) scopeDivider.after(workspaceBottomDock);
 }
 
 function removeEmptyBottomDock() {
@@ -165,6 +172,9 @@ function applyCssSizes() {
     "--workspace-scope-height",
     `${Math.round(displayLayout.scopeHeight)}px`
   );
+  scopeDivider.setAttribute("aria-valuemin", scopeSize.min);
+  scopeDivider.setAttribute("aria-valuemax", String(Math.round(maxScopeHeight())));
+  scopeDivider.setAttribute("aria-valuenow", String(Math.round(displayLayout.scopeHeight)));
   updateSizeControls(displayLayout);
 }
 
@@ -185,7 +195,7 @@ function applyLayout(candidate) {
     ensureBottomDock();
     workspaceBottomDock.append(scopePanel);
   } else {
-    schematicRow.after(scopePanel);
+    scopeDivider.after(scopePanel);
   }
   removeEmptyBottomDock();
   applyCssSizes();
@@ -305,6 +315,55 @@ function updateScopeSize() {
   applyCssSizes();
   setStatus("Resized layout; save it as a template to keep it.");
 }
+
+function maxScopeHeight() {
+  const viewportLimit = clampToViewport({ ...layout, scopeHeight: Number(scopeSize.max) }).scopeHeight;
+  if (!scopeDivider.getClientRects().length) return viewportLimit;
+  const schematicMinimum = parseFloat(getComputedStyle(schematicRow).minHeight);
+  const splitLimit = scopePanel.getBoundingClientRect().height +
+    schematicRow.getBoundingClientRect().height - schematicMinimum;
+  return Math.min(viewportLimit, splitLimit);
+}
+
+function resizeScopeFromDivider(height) {
+  layout.scopeHeight = clamp(height, Number(scopeSize.min), maxScopeHeight());
+  applyCssSizes();
+}
+
+let scopeDrag = null;
+scopeDivider.addEventListener("pointerdown", (event) => {
+  if (event.button !== 0 || scopeDrag) return;
+  scopeDrag = {
+    pointerId: event.pointerId,
+    startY: event.clientY,
+    startHeight: scopePanel.getBoundingClientRect().height,
+  };
+  scopeDivider.setPointerCapture(event.pointerId);
+});
+scopeDivider.addEventListener("pointermove", (event) => {
+  if (event.pointerId !== scopeDrag?.pointerId) return;
+  resizeScopeFromDivider(scopeDrag.startHeight + scopeDrag.startY - event.clientY);
+});
+scopeDivider.addEventListener("lostpointercapture", (event) => {
+  if (event.pointerId !== scopeDrag?.pointerId) return;
+  scopeDrag = null;
+  setStatus("Resized layout; save it as a template to keep it.");
+});
+scopeDivider.addEventListener("keydown", (event) => {
+  const height = scopePanel.getBoundingClientRect().height;
+  const step = Number(scopeSize.step);
+  const heights = {
+    ArrowUp: height + step,
+    ArrowDown: height - step,
+    Home: Number(scopeSize.min),
+    End: maxScopeHeight(),
+  };
+  if (!Object.hasOwn(heights, event.key)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  resizeScopeFromDivider(heights[event.key]);
+  setStatus("Resized layout; save it as a template to keep it.");
+});
 
 function captureNativeResize() {
   const measured = readCurrentLayout();

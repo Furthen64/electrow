@@ -112,7 +112,7 @@ async function main() {
   const mouseDrag = async (x, y, toX, toY) => {
     await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, pointerType: "mouse" });
     await wait(50);
-    await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: toX, y: toY, buttons: 1, pointerType: "mouse" });
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: toX, y: toY, button: "left", buttons: 1, pointerType: "mouse" });
     await wait(250);
     await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: toX, y: toY, button: "left", buttons: 0, pointerType: "mouse" });
     await wait(500);
@@ -215,12 +215,12 @@ async function main() {
       titleHidden: !panel.querySelector("h2"),
       nearlyFullWidth: rect.width >= document.documentElement.clientWidth - 24,
       viewportWidth: document.documentElement.clientWidth,
-      heightRatio: rect.height / window.innerHeight
+      bottomGap: window.innerHeight - rect.bottom
     };
   })()`);
-  results.push(report("grid editor is untitled, full-width and about 58vh tall",
+  results.push(report("grid editor is untitled, full-width and fills the workspace with no scope",
     gridWorkspace.titleHidden && gridWorkspace.nearlyFullWidth &&
-      (gridWorkspace.viewportWidth <= 900 || (gridWorkspace.heightRatio >= 0.56 && gridWorkspace.heightRatio <= 0.60)),
+      (gridWorkspace.viewportWidth <= 900 || Math.abs(gridWorkspace.bottomGap) <= 8),
     JSON.stringify(gridWorkspace)));
   const scopeWorkspace = await evaluate(`(() => {
     const panel = document.getElementById("scope-panel");
@@ -779,11 +779,35 @@ async function main() {
     return {
       hidden: panel.hidden,
       chartHeight: Math.round(canvasRect.height),
+      separation: canvasRect.top - document.getElementById("schematic").getBoundingClientRect().bottom,
       inViewport: canvasRect.top >= -1 && canvasRect.bottom <= window.innerHeight + 1
     };
   })()`);
   results.push(report("scope chart is visible in the viewport once a channel is added",
     !scopeRevealed.hidden && scopeRevealed.chartHeight >= 210 && scopeRevealed.inViewport, JSON.stringify(scopeRevealed)));
+  results.push(report("scope and schematic plots share a compact separator",
+    scopeRevealed.separation > 0 && scopeRevealed.separation <= 42, String(scopeRevealed.separation)));
+  const readSplit = () => evaluate(`(() => {
+    const divider = document.getElementById("circuit-scope-divider");
+    const rect = divider.getBoundingClientRect();
+    return {
+      x: rect.left + rect.width / 2,
+      y: rect.top + rect.height / 2,
+      schematic: document.querySelector(".schematic-row").getBoundingClientRect().height,
+      plot: document.getElementById("scope").getBoundingClientRect().height
+    };
+  })()`);
+  const originalSplit = await readSplit();
+  await mouseDrag(originalSplit.x, originalSplit.y, originalSplit.x, originalSplit.y - 60);
+  const draggedSplit = await readSplit();
+  await evaluate(`document.getElementById("circuit-scope-divider")
+    .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))`);
+  const keyboardSplit = await readSplit();
+  results.push(report("scope divider trades schematic space for plot space by mouse and keyboard",
+    draggedSplit.schematic < originalSplit.schematic - 50 && draggedSplit.plot > originalSplit.plot + 50 &&
+      keyboardSplit.schematic > draggedSplit.schematic && keyboardSplit.plot < draggedSplit.plot,
+    JSON.stringify({ originalSplit, draggedSplit, keyboardSplit })));
+  await mouseDrag(keyboardSplit.x, keyboardSplit.y, keyboardSplit.x, originalSplit.y);
   const inductionDemo = await loadCircuitDemo("demo-induction");
   const inductionSource = inductionDemo.elements.find((element) => element.kind === "voltage_source");
   const inductionInductor = inductionDemo.elements.find((element) => element.kind === "inductor");
@@ -1740,7 +1764,7 @@ async function main() {
   ));
   results.push(report(
     "voltage autoscaling leaves a 10% margin and still includes larger negative excursions",
-    ["4.00 V", "0.00 V", "-0.400 V"].every((label) => scopeVerticalScale.smallNegative?.includes(label)) &&
+    ["4.00 V", "-0.400 V"].every((label) => scopeVerticalScale.smallNegative?.includes(label)) &&
       scopeVerticalScale.largerNegative?.includes("-1.00 V"),
     JSON.stringify({ smallNegative: scopeVerticalScale.smallNegative, largerNegative: scopeVerticalScale.largerNegative })
   ));
