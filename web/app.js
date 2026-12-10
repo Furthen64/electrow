@@ -732,6 +732,8 @@ function bindMenus() {
     "demo-induction": () => buildInductionTimingDemo(),
     "demo-rlc": () => buildRlcDemo(),
     "demo-bjt": () => buildBjtDemo(),
+    "demo-bjt-common-emitter": () => buildBjtCommonEmitterDemo(),
+    "demo-bjt-emitter-follower": () => buildBjtEmitterFollowerDemo(),
     "refresh-files": () => document.getElementById("btn-refresh-files").click(),
     "run": () => document.getElementById("btn-run").click(),
     "pause": () => document.getElementById("btn-pause").click(),
@@ -872,6 +874,45 @@ async function buildBjtDemo() {
     documentModel.setParam(collectorResistor, "resistance_ohm", 1000);
     documentModel.setParam(baseResistor, "resistance_ohm", 10000);
     documentModel.setParams(transistor, { beta: 200, is_a: 14.34e-15, pnp: 0 });
+  });
+}
+
+async function buildBjtCommonEmitterDemo() {
+  await buildCircuitDemo("Common-emitter bias ready — base near 1.5 V, collector near mid-supply", () => {
+    documentModel.add("ground", 220, 300, 220, 300);
+    const supply = documentModel.add("voltage_source", 220, 100, 220, 300);
+    const collectorResistor = documentModel.add("resistor", 220, 100, 520, 100);
+    documentModel.add("wire", 220, 100, 220, 180);
+    const baseUpper = documentModel.add("resistor", 220, 180, 420, 180);
+    const baseLower = documentModel.add("resistor", 420, 180, 420, 300);
+    const transistor = documentModel.add("bjt", 420, 180, 520, 100);
+    const emitterResistor = documentModel.add("resistor", 520, 140, 520, 300);
+    documentModel.add("wire", 420, 300, 220, 300);
+    documentModel.add("wire", 520, 300, 220, 300);
+    documentModel.setParam(supply, "voltage_v", 9);
+    documentModel.setParam(collectorResistor, "resistance_ohm", 4700);
+    documentModel.setParam(baseUpper, "resistance_ohm", 82000);
+    documentModel.setParam(baseLower, "resistance_ohm", 18000);
+    documentModel.setParam(emitterResistor, "resistance_ohm", 1000);
+    documentModel.setParams(transistor, { beta: 100, is_a: 1e-12, pnp: 0 });
+  });
+}
+
+async function buildBjtEmitterFollowerDemo() {
+  await buildCircuitDemo("Emitter follower ready — emitter should sit about 0.7 V below the 3 V base drive", () => {
+    documentModel.add("ground", 220, 300, 220, 300);
+    const collectorSupply = documentModel.add("voltage_source", 220, 100, 220, 300);
+    const baseSupply = documentModel.add("voltage_source", 220, 180, 220, 300);
+    const baseResistor = documentModel.add("resistor", 220, 180, 420, 180);
+    const transistor = documentModel.add("bjt", 420, 180, 520, 100);
+    const emitterResistor = documentModel.add("resistor", 520, 140, 520, 300);
+    documentModel.add("wire", 220, 100, 520, 100);
+    documentModel.add("wire", 520, 300, 220, 300);
+    documentModel.setParam(collectorSupply, "voltage_v", 9);
+    documentModel.setParam(baseSupply, "voltage_v", 3);
+    documentModel.setParam(baseResistor, "resistance_ohm", 10000);
+    documentModel.setParam(emitterResistor, "resistance_ohm", 1000);
+    documentModel.setParams(transistor, { beta: 100, is_a: 1e-12, pnp: 0 });
   });
 }
 
