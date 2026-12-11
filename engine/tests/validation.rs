@@ -52,6 +52,13 @@ fn build_circuit_from_doc(document: &electrow_engine::circuit_doc::CircuitDocume
             circuit.set_parameter(&element_id, &key, value).unwrap();
         }
     }
+    for element in &document.elements {
+        if let Some(control_id) = &element.control_element_id {
+            circuit
+                .set_control_element_id(&element.id, control_id.clone())
+                .unwrap();
+        }
+    }
     circuit
 }
 
@@ -271,14 +278,20 @@ fn led_forward_fixture() {
 
 #[test]
 fn diac_breakover_fixtures() {
-    for name in ["19-diac-positive-breakover.json", "19-diac-negative-breakover.json"] {
+    for name in [
+        "19-diac-positive-breakover.json",
+        "19-diac-negative-breakover.json",
+    ] {
         run_fixture(name);
     }
 }
 
 #[test]
 fn triac_trigger_fixtures() {
-    for name in ["19-triac-positive-trigger.json", "19-triac-negative-trigger.json"] {
+    for name in [
+        "19-triac-positive-trigger.json",
+        "19-triac-negative-trigger.json",
+    ] {
         run_fixture(name);
     }
 }
@@ -350,6 +363,92 @@ fn falstad_import_fixtures() {
 }
 
 #[test]
+fn falstad_controlled_voltage_chips_preserve_differential_gain_and_polarity() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("tests/fixtures/20-controlled-voltage-source-circuits.txt");
+    let dump = fs::read_to_string(path).unwrap();
+    let import = falstad::parse_falstad_text(&dump).unwrap();
+    assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+    let vcvs = import
+        .document
+        .elements
+        .iter()
+        .find(|element| element.kind == "vcvs")
+        .unwrap();
+    let vccs = import
+        .document
+        .elements
+        .iter()
+        .find(|element| element.kind == "vccs")
+        .unwrap();
+    let vcvs_out = (vcvs.nodes[0].clone(), vcvs.nodes[1].clone());
+    let vccs_out = (vccs.nodes[0].clone(), vccs.nodes[1].clone());
+    let mut circuit = build_circuit_from_doc(&import.document);
+    let outcome = circuit.step(1e-6, 1);
+    assert!(!outcome.failed, "{:?}", outcome.diagnostics);
+    assert_close(
+        node_voltage(&circuit, &vcvs_out.0) - node_voltage(&circuit, &vcvs_out.1),
+        0.2,
+        1e-8,
+        1e-8,
+        "imported VCVS output",
+    );
+    assert_close(
+        node_voltage(&circuit, &vccs_out.0) - node_voltage(&circuit, &vccs_out.1),
+        2.0,
+        1e-8,
+        1e-8,
+        "imported VCCS output polarity",
+    );
+}
+
+#[test]
+fn falstad_controlled_current_chips_preserve_source_links_and_signed_gain() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("tests/fixtures/20-controlled-current-source-circuits.txt");
+    let dump = fs::read_to_string(path).unwrap();
+    let import = falstad::parse_falstad_text(&dump).unwrap();
+    assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+    let ccvs = import
+        .document
+        .elements
+        .iter()
+        .find(|element| element.kind == "ccvs")
+        .unwrap();
+    let cccs = import
+        .document
+        .elements
+        .iter()
+        .find(|element| element.kind == "cccs")
+        .unwrap();
+    let ccvs_nodes = (ccvs.nodes[0].clone(), ccvs.nodes[1].clone());
+    let cccs_nodes = (cccs.nodes[0].clone(), cccs.nodes[1].clone());
+    let mut circuit = build_circuit_from_doc(&import.document);
+    let outcome = circuit.step(1e-6, 1);
+    assert!(!outcome.failed, "{:?}", outcome.diagnostics);
+    // Both controlling sources deliver 2 mA from their negative terminal
+    // toward their positive terminal through the selected input orientation.
+    assert_close(
+        node_voltage(&circuit, &ccvs_nodes.0) - node_voltage(&circuit, &ccvs_nodes.1),
+        -0.004,
+        1e-8,
+        1e-8,
+        "imported CCVS output",
+    );
+    assert_close(
+        node_voltage(&circuit, &cccs_nodes.0) - node_voltage(&circuit, &cccs_nodes.1),
+        -4.0,
+        1e-8,
+        1e-8,
+        "imported CCCS output polarity",
+    );
+}
+
+#[test]
 fn diode_family_imports_named_models_and_legacy_forward_drop() {
     let dump = concat!(
         "$ 1 5.0E-6 10 63 10.0 62\n",
@@ -413,8 +512,17 @@ fn named_diode_presets_import_reference_series_resistance() {
         "d 0 96 32 96 2 1N4148\n",
     );
     let imported = falstad::parse_falstad_text(dump).unwrap();
-    assert!(imported.unsupported.is_empty(), "{:?}", imported.unsupported);
-    for (element, expected) in imported.document.elements.iter().zip([12.0, 2.326, 0.0286, 0.6458]) {
+    assert!(
+        imported.unsupported.is_empty(),
+        "{:?}",
+        imported.unsupported
+    );
+    for (element, expected) in imported
+        .document
+        .elements
+        .iter()
+        .zip([12.0, 2.326, 0.0286, 0.6458])
+    {
         assert_eq!(element.kind, "diode");
         assert!((element.params["series_resistance_ohm"] - expected).abs() < 1e-12);
     }
@@ -428,13 +536,25 @@ fn custom_diode_models_import_and_round_trip_as_editable_parameters() {
     let imported_xml = electrow_engine::xml_import::parse_xml_import(xml).unwrap();
 
     let cases = [
-        ("text", imported_text.document, imported_text.unsupported, imported_text.warnings),
-        ("xml", imported_xml.document, imported_xml.unsupported, imported_xml.warnings),
+        (
+            "text",
+            imported_text.document,
+            imported_text.unsupported,
+            imported_text.warnings,
+        ),
+        (
+            "xml",
+            imported_xml.document,
+            imported_xml.unsupported,
+            imported_xml.warnings,
+        ),
     ];
     for (format, mut document, unsupported, warnings) in cases {
         assert!(unsupported.is_empty(), "{format}: {unsupported:?}");
         assert!(warnings.iter().any(|warning| warning.contains("UI flags")));
-        assert!(warnings.iter().any(|warning| warning.contains("forward-current hint")));
+        assert!(warnings
+            .iter()
+            .any(|warning| warning.contains("forward-current hint")));
         document.circuit_id = "custom-diode-models".to_string();
         assert_eq!(document.elements.len(), 3);
         for element in &document.elements {
@@ -443,28 +563,47 @@ fn custom_diode_models_import_and_round_trip_as_editable_parameters() {
             assert_eq!(element.params["emission"], 1.5);
             assert_eq!(element.params["breakdown_v"], 6.2);
         }
-        let led = document.elements.iter().find(|element| element.kind == "led").unwrap();
+        let led = document
+            .elements
+            .iter()
+            .find(|element| element.kind == "led")
+            .unwrap();
         assert_eq!(led.params["color_g"], 1.0);
         assert_eq!(led.params["max_brightness_current_a"], 0.02);
 
         let native = circuit_doc::document_to_json(&document).to_json();
         let reopened = circuit_doc::parse_document(&native).unwrap();
-        assert_eq!(reopened, document, "{format}: native model parameters persist");
+        assert_eq!(
+            reopened, document,
+            "{format}: native model parameters persist"
+        );
 
         let exported = if format == "text" {
             let result = falstad::export_falstad_text(&reopened);
             assert!(result.skipped.is_empty(), "{format}: {:?}", result.skipped);
             let round_trip = falstad::parse_falstad_text(&result.text).unwrap();
-            assert!(round_trip.unsupported.is_empty(), "{format}: {:?}", round_trip.unsupported);
+            assert!(
+                round_trip.unsupported.is_empty(),
+                "{format}: {:?}",
+                round_trip.unsupported
+            );
             round_trip.document
         } else {
             let result = electrow_engine::xml_export::export_xml(&reopened);
             assert!(result.skipped.is_empty(), "{format}: {:?}", result.skipped);
             let round_trip = electrow_engine::xml_import::parse_xml_import(&result.text).unwrap();
-            assert!(round_trip.unsupported.is_empty(), "{format}: {:?}", round_trip.unsupported);
+            assert!(
+                round_trip.unsupported.is_empty(),
+                "{format}: {:?}",
+                round_trip.unsupported
+            );
             round_trip.document
         };
-        for element in exported.elements.iter().filter(|element| element.kind != "ground") {
+        for element in exported
+            .elements
+            .iter()
+            .filter(|element| element.kind != "ground")
+        {
             assert_eq!(element.params["series_resistance_ohm"], 5.0);
             assert_eq!(element.params["breakdown_v"], 6.2);
         }
@@ -481,34 +620,85 @@ fn custom_bjt_model_imports_supported_parameters_and_reports_reduced_physics() {
     let imported_text = falstad::parse_falstad_text(text).unwrap();
     let imported_xml = electrow_engine::xml_import::parse_xml_import(xml).unwrap();
     for (format, mut document, unsupported, warnings) in [
-        ("text", imported_text.document, imported_text.unsupported, imported_text.warnings),
-        ("xml", imported_xml.document, imported_xml.unsupported, imported_xml.warnings),
+        (
+            "text",
+            imported_text.document,
+            imported_text.unsupported,
+            imported_text.warnings,
+        ),
+        (
+            "xml",
+            imported_xml.document,
+            imported_xml.unsupported,
+            imported_xml.warnings,
+        ),
     ] {
         assert!(unsupported.is_empty(), "{format}: {unsupported:?}");
-        assert!(warnings.iter().any(|warning| warning.contains("reverse gain")), "{format}: {warnings:?}");
-        let bjt = document.elements.iter().find(|element| element.kind == "bjt").unwrap();
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("reverse gain")),
+            "{format}: {warnings:?}"
+        );
+        let bjt = document
+            .elements
+            .iter()
+            .find(|element| element.kind == "bjt")
+            .unwrap();
         assert_eq!(bjt.params["is_a"], 2e-14, "{format}");
         assert_eq!(bjt.params["emission"], 1.2, "{format}");
         assert_eq!(bjt.params["beta"], 180.0, "{format}");
 
-        document.elements.iter_mut().find(|element| element.kind == "bjt").unwrap()
-            .params.insert("emission".to_string(), 1.25);
+        document
+            .elements
+            .iter_mut()
+            .find(|element| element.kind == "bjt")
+            .unwrap()
+            .params
+            .insert("emission".to_string(), 1.25);
         document.circuit_id = format!("custom-bjt-{format}");
         let native = circuit_doc::document_to_json(&document).to_json();
         let reopened = circuit_doc::parse_document(&native).unwrap();
         let export_text = falstad::export_falstad_text(&reopened);
-        assert!(export_text.skipped.is_empty(), "{format}: {:?}", export_text.skipped);
+        assert!(
+            export_text.skipped.is_empty(),
+            "{format}: {:?}",
+            export_text.skipped
+        );
         let text_round_trip = falstad::parse_falstad_text(&export_text.text).unwrap();
-        assert!(text_round_trip.unsupported.is_empty(), "{}", text_round_trip.unsupported.len());
-        let text_bjt = text_round_trip.document.elements.iter().find(|element| element.kind == "bjt").unwrap();
+        assert!(
+            text_round_trip.unsupported.is_empty(),
+            "{}",
+            text_round_trip.unsupported.len()
+        );
+        let text_bjt = text_round_trip
+            .document
+            .elements
+            .iter()
+            .find(|element| element.kind == "bjt")
+            .unwrap();
         assert_eq!(text_bjt.params["is_a"], 2e-14);
         assert_eq!(text_bjt.params["emission"], 1.25);
 
         let export_xml = electrow_engine::xml_export::export_xml(&reopened);
-        assert!(export_xml.skipped.is_empty(), "{format}: {:?}", export_xml.skipped);
-        let xml_round_trip = electrow_engine::xml_import::parse_xml_import(&export_xml.text).unwrap();
-        assert!(xml_round_trip.unsupported.is_empty(), "{}", xml_round_trip.unsupported.len());
-        let xml_bjt = xml_round_trip.document.elements.iter().find(|element| element.kind == "bjt").unwrap();
+        assert!(
+            export_xml.skipped.is_empty(),
+            "{format}: {:?}",
+            export_xml.skipped
+        );
+        let xml_round_trip =
+            electrow_engine::xml_import::parse_xml_import(&export_xml.text).unwrap();
+        assert!(
+            xml_round_trip.unsupported.is_empty(),
+            "{}",
+            xml_round_trip.unsupported.len()
+        );
+        let xml_bjt = xml_round_trip
+            .document
+            .elements
+            .iter()
+            .find(|element| element.kind == "bjt")
+            .unwrap();
         assert_eq!(xml_bjt.params["is_a"], 2e-14);
         assert_eq!(xml_bjt.params["emission"], 1.25);
     }
@@ -518,10 +708,21 @@ fn custom_bjt_model_imports_supported_parameters_and_reports_reduced_physics() {
 fn custom_mosfet_xml_model_maps_editable_channel_and_body_parameters() {
     let xml = include_str!("../../tests/fixtures/19-custom-mosfet-xml.xml");
     let imported = electrow_engine::xml_import::parse_xml_import(xml).unwrap();
-    assert!(imported.unsupported.is_empty(), "{:?}", imported.unsupported);
-    assert!(imported.warnings.iter().any(|warning| warning.contains("channel-length modulation")));
+    assert!(
+        imported.unsupported.is_empty(),
+        "{:?}",
+        imported.unsupported
+    );
+    assert!(imported
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("channel-length modulation")));
     let mut document = imported.document;
-    let mosfet = document.elements.iter_mut().find(|element| element.kind == "mosfet_body").unwrap();
+    let mosfet = document
+        .elements
+        .iter_mut()
+        .find(|element| element.kind == "mosfet_body")
+        .unwrap();
     assert_eq!(mosfet.params["vt"], 2.4);
     assert_eq!(mosfet.params["beta"], 0.08);
     assert_eq!(mosfet.params["body_diode"], 1.0);
@@ -535,8 +736,17 @@ fn custom_mosfet_xml_model_maps_editable_channel_and_body_parameters() {
     let exported = electrow_engine::xml_export::export_xml(&reopened);
     assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
     let round_trip = electrow_engine::xml_import::parse_xml_import(&exported.text).unwrap();
-    assert!(round_trip.unsupported.is_empty(), "{:?}", round_trip.unsupported);
-    let reopened_mosfet = round_trip.document.elements.iter().find(|element| element.kind == "mosfet_body").unwrap();
+    assert!(
+        round_trip.unsupported.is_empty(),
+        "{:?}",
+        round_trip.unsupported
+    );
+    let reopened_mosfet = round_trip
+        .document
+        .elements
+        .iter()
+        .find(|element| element.kind == "mosfet_body")
+        .unwrap();
     assert_eq!(reopened_mosfet.params["vt"], 2.7);
     assert_eq!(reopened_mosfet.params["beta"], 0.08);
     assert_eq!(reopened_mosfet.params["body_diode"], 1.0);
@@ -544,8 +754,14 @@ fn custom_mosfet_xml_model_maps_editable_channel_and_body_parameters() {
 
 #[test]
 fn tunnel_diode_imports_from_both_formats_and_round_trips() {
-    let text_import = falstad::parse_falstad_text(include_str!("../../tests/fixtures/19-tunnel-diode-text.txt")).unwrap();
-    let xml_import = electrow_engine::xml_import::parse_xml_import(include_str!("../../tests/fixtures/19-tunnel-diode-xml.xml")).unwrap();
+    let text_import = falstad::parse_falstad_text(include_str!(
+        "../../tests/fixtures/19-tunnel-diode-text.txt"
+    ))
+    .unwrap();
+    let xml_import = electrow_engine::xml_import::parse_xml_import(include_str!(
+        "../../tests/fixtures/19-tunnel-diode-xml.xml"
+    ))
+    .unwrap();
     for (format, document, unsupported) in [
         ("text", text_import.document, text_import.unsupported),
         ("xml", xml_import.document, xml_import.unsupported),
@@ -553,14 +769,31 @@ fn tunnel_diode_imports_from_both_formats_and_round_trips() {
         assert!(unsupported.is_empty(), "{format}: {unsupported:?}");
         assert_eq!(document.elements[0].kind, "tunnel_diode");
         let text_export = falstad::export_falstad_text(&document);
-        assert!(text_export.skipped.is_empty(), "{format}: {:?}", text_export.skipped);
+        assert!(
+            text_export.skipped.is_empty(),
+            "{format}: {:?}",
+            text_export.skipped
+        );
         let text_round_trip = falstad::parse_falstad_text(&text_export.text).unwrap();
-        assert!(text_round_trip.unsupported.is_empty(), "{format}: {:?}", text_round_trip.unsupported);
+        assert!(
+            text_round_trip.unsupported.is_empty(),
+            "{format}: {:?}",
+            text_round_trip.unsupported
+        );
         assert_eq!(text_round_trip.document.elements[0].kind, "tunnel_diode");
         let xml_export = electrow_engine::xml_export::export_xml(&document);
-        assert!(xml_export.skipped.is_empty(), "{format}: {:?}", xml_export.skipped);
-        let xml_round_trip = electrow_engine::xml_import::parse_xml_import(&xml_export.text).unwrap();
-        assert!(xml_round_trip.unsupported.is_empty(), "{format}: {:?}", xml_round_trip.unsupported);
+        assert!(
+            xml_export.skipped.is_empty(),
+            "{format}: {:?}",
+            xml_export.skipped
+        );
+        let xml_round_trip =
+            electrow_engine::xml_import::parse_xml_import(&xml_export.text).unwrap();
+        assert!(
+            xml_round_trip.unsupported.is_empty(),
+            "{format}: {:?}",
+            xml_round_trip.unsupported
+        );
         assert_eq!(xml_round_trip.document.elements[0].kind, "tunnel_diode");
     }
 }
@@ -580,11 +813,19 @@ fn named_diode_imports_match_equivalent_electrow_circuit() {
     for (format, source) in cases {
         let imported = if format == "text" {
             let result = falstad::parse_falstad_text(source).unwrap();
-            assert!(result.unsupported.is_empty(), "{format}: {:?}", result.unsupported);
+            assert!(
+                result.unsupported.is_empty(),
+                "{format}: {:?}",
+                result.unsupported
+            );
             result.document
         } else {
             let result = electrow_engine::xml_import::parse_xml_import(source).unwrap();
-            assert!(result.unsupported.is_empty(), "{format}: {:?}", result.unsupported);
+            assert!(
+                result.unsupported.is_empty(),
+                "{format}: {:?}",
+                result.unsupported
+            );
             result.document
         };
         let diode_index = imported
@@ -620,13 +861,20 @@ fn named_diode_imports_match_equivalent_electrow_circuit() {
         let mut imported_circuit = build_circuit_from_doc(&imported);
         let mut equivalent_circuit = build_circuit_from_doc(&reopened);
         for _ in 0..100 {
-            assert!(!imported_circuit.step(5e-6, 1).failed, "{format}: imported step failed");
-            assert!(!equivalent_circuit.step(5e-6, 1).failed, "{format}: native step failed");
+            assert!(
+                !imported_circuit.step(5e-6, 1).failed,
+                "{format}: imported step failed"
+            );
+            assert!(
+                !equivalent_circuit.step(5e-6, 1).failed,
+                "{format}: native step failed"
+            );
         }
-        assert_eq!(imported_circuit.node_voltages(), equivalent_circuit.node_voltages());
-        let imported_current = imported_circuit
-            .measurement(&diode.id, "current")
-            .unwrap();
+        assert_eq!(
+            imported_circuit.node_voltages(),
+            equivalent_circuit.node_voltages()
+        );
+        let imported_current = imported_circuit.measurement(&diode.id, "current").unwrap();
         let equivalent_current = equivalent_circuit
             .measurement(&diode.id, "current")
             .unwrap();
@@ -642,24 +890,49 @@ fn named_diode_imports_match_equivalent_electrow_circuit() {
 
 #[test]
 fn reference_scr_dump_imports_thresholds_and_warns_on_saved_state() {
-    let imported = falstad::parse_falstad_text(include_str!("../../tests/fixtures/19-scr-dump-text.txt"))
-        .expect("SCR fixture should parse");
-    assert!(imported.unsupported.is_empty(), "{:?}", imported.unsupported);
+    let imported =
+        falstad::parse_falstad_text(include_str!("../../tests/fixtures/19-scr-dump-text.txt"))
+            .expect("SCR fixture should parse");
+    assert!(
+        imported.unsupported.is_empty(),
+        "{:?}",
+        imported.unsupported
+    );
     assert_eq!(imported.document.elements.len(), 2);
-    let scr = imported.document.elements.iter().find(|element| element.kind == "scr").unwrap();
+    let scr = imported
+        .document
+        .elements
+        .iter()
+        .find(|element| element.kind == "scr")
+        .unwrap();
     assert_eq!(scr.kind, "scr");
     assert_eq!(scr.nodes.len(), 3);
-    assert_eq!(scr.nodes[2], "gnd", "the gate post should match the reference snapped location");
+    assert_eq!(
+        scr.nodes[2], "gnd",
+        "the gate post should match the reference snapped location"
+    );
     assert_eq!(scr.params["gate_trigger_current_a"], 0.01);
     assert_eq!(scr.params["holding_current_a"], 0.0082);
     assert_eq!(scr.params["gate_resistance_ohm"], 50.0);
-    assert!(imported.warnings.iter().any(|warning| warning.contains("saved transient voltages")));
+    assert!(imported
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("saved transient voltages")));
 
     let exported = falstad::export_falstad_text(&imported.document);
     assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
     let reopened = falstad::parse_falstad_text(&exported.text).unwrap();
-    assert!(reopened.unsupported.is_empty(), "{:?}", reopened.unsupported);
-    let reopened_scr = reopened.document.elements.iter().find(|element| element.kind == "scr").unwrap();
+    assert!(
+        reopened.unsupported.is_empty(),
+        "{:?}",
+        reopened.unsupported
+    );
+    let reopened_scr = reopened
+        .document
+        .elements
+        .iter()
+        .find(|element| element.kind == "scr")
+        .unwrap();
     assert_eq!(reopened_scr.params["gate_trigger_current_a"], 0.01);
     assert_eq!(reopened_scr.params["holding_current_a"], 0.0082);
     assert_eq!(reopened_scr.params["gate_resistance_ohm"], 50.0);
@@ -670,16 +943,21 @@ fn reference_scr_dump_imports_thresholds_and_warns_on_saved_state() {
 fn legacy_jfet_imports_map_threshold_beta_orientation_and_posts() {
     let text = include_str!("../../tests/fixtures/19-jfet-legacy-text.txt");
     let text_import = falstad::parse_falstad_text(text).unwrap();
-    assert!(text_import.unsupported.is_empty(), "{:?}", text_import.unsupported);
+    assert!(
+        text_import.unsupported.is_empty(),
+        "{:?}",
+        text_import.unsupported
+    );
 
     let xml = include_str!("../../tests/fixtures/19-jfet-legacy-xml.xml");
     let xml_import = electrow_engine::xml_import::parse_xml_import(xml).unwrap();
-    assert!(xml_import.unsupported.is_empty(), "{:?}", xml_import.unsupported);
+    assert!(
+        xml_import.unsupported.is_empty(),
+        "{:?}",
+        xml_import.unsupported
+    );
 
-    for (format, mut document) in [
-        ("text", text_import.document),
-        ("xml", xml_import.document),
-    ] {
+    for (format, mut document) in [("text", text_import.document), ("xml", xml_import.document)] {
         document.circuit_id = "legacy-jfet-import".to_string();
         let jfet = document
             .elements
@@ -731,8 +1009,16 @@ fn led_display_configuration_round_trips_across_reference_formats() {
     let xml = include_str!("../../tests/fixtures/19-led-display-xml.xml");
     let text_import = falstad::parse_falstad_text(text).unwrap();
     let xml_import = electrow_engine::xml_import::parse_xml_import(xml).unwrap();
-    assert!(text_import.unsupported.is_empty(), "{:?}", text_import.unsupported);
-    assert!(xml_import.unsupported.is_empty(), "{:?}", xml_import.unsupported);
+    assert!(
+        text_import.unsupported.is_empty(),
+        "{:?}",
+        text_import.unsupported
+    );
+    assert!(
+        xml_import.unsupported.is_empty(),
+        "{:?}",
+        xml_import.unsupported
+    );
 
     let expected = [
         ("color_r", 0.1),
@@ -740,10 +1026,7 @@ fn led_display_configuration_round_trips_across_reference_formats() {
         ("color_b", 0.3),
         ("max_brightness_current_a", 0.025),
     ];
-    for (format, imported) in [
-        ("text", text_import.document),
-        ("xml", xml_import.document),
-    ] {
+    for (format, imported) in [("text", text_import.document), ("xml", xml_import.document)] {
         let mut led = imported.elements[0].clone();
         led.id = "led".to_string();
         let document = electrow_engine::circuit_doc::CircuitDocument {
@@ -763,10 +1046,18 @@ fn led_display_configuration_round_trips_across_reference_formats() {
         }
 
         let text_export = falstad::export_falstad_text(&document);
-        assert!(text_export.skipped.is_empty(), "{format}: {:?}", text_export.skipped);
+        assert!(
+            text_export.skipped.is_empty(),
+            "{format}: {:?}",
+            text_export.skipped
+        );
         let text_reimport = falstad::parse_falstad_text(&text_export.text).unwrap();
         let xml_export = electrow_engine::xml_export::export_xml(&document);
-        assert!(xml_export.skipped.is_empty(), "{format}: {:?}", xml_export.skipped);
+        assert!(
+            xml_export.skipped.is_empty(),
+            "{format}: {:?}",
+            xml_export.skipped
+        );
         let xml_reimport = electrow_engine::xml_import::parse_xml_import(&xml_export.text).unwrap();
 
         for (roundtrip_format, roundtrip) in [

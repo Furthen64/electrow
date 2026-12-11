@@ -51,6 +51,7 @@ pub struct CircuitElement {
     pub geometry: Option<Geometry>,
     pub winding_description: Option<String>,
     pub relay_id: Option<String>,
+    pub control_element_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

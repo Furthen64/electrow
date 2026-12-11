@@ -93,11 +93,24 @@ pub(crate) fn parse_element_line(
     line_no: usize,
     line: &str,
 ) -> Result<Option<RawElement>, DocDiagnostic> {
-    let tokens = split_tokens(line);
+    let mut tokens = split_tokens(line);
     if tokens.is_empty() {
         return Ok(None);
     }
     let type_token = tokens[0].clone();
+    // The generic tokenizer treats `+` as a field separator for legacy
+    // records. Controlled-source equations use it as an arithmetic operator,
+    // so preserve and reassemble their expression before element parsing.
+    if matches!(type_token.as_str(), "212" | "213" | "214" | "215") {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        if fields.len() >= 8 {
+            tokens = fields[..7]
+                .iter()
+                .map(|field| (*field).to_string())
+                .collect();
+            tokens.push(fields[7..].join(" "));
+        }
+    }
     // Special tokens that are never elements (afilter/hint/custom-logic lines).
     if type_token == "!" || type_token == "%" || type_token == "?" || type_token == "B" {
         return Ok(None);
@@ -118,8 +131,17 @@ pub(crate) fn parse_element_line(
         && type_token != "174"
         && type_token != "209"
         && type_token != "406"
+        && type_token != "407"
         && type_token != "177"
+        && type_token != "179"
+        && type_token != "165"
+        && type_token != "159"
+        && type_token != "160"
+        && type_token != "409"
         && type_token != "175"
+        && type_token != "422"
+        && type_token != "432"
+        && !matches!(type_token.as_str(), "212" | "213" | "214" | "215")
         && token_is_header_type(&type_token)
     {
         // Numeric type id: either a scope (403) or other unsupported ids.

@@ -30,6 +30,7 @@ export const PALETTE = [
   { label: "NMOS (bulk)", group: "Semiconductors", kind: "mosfet_body", defaults: { pnp: 0, body_diode: 1 } },
   { label: "PMOS (bulk)", group: "Semiconductors", kind: "mosfet_body", defaults: { pnp: 1, body_diode: 1 } },
   { label: "Vactrol", group: "Semiconductors", kind: "vactrol", defaults: {} },
+  { label: "Phototransistor optocoupler", group: "Semiconductors", kind: "phototransistor_opto", defaults: {} },
   { label: "Coupled inductors", group: "Magnetics & lines", kind: "transformer", defaults: { turns_ratio: 1, coupling_coefficient: 0.9 } },
   { label: "Transformer", group: "Magnetics & lines", kind: "transformer", defaults: { turns_ratio: 2, coupling_coefficient: 0.999 } },
   { label: "Tapped transformer", group: "Magnetics & lines", kind: "tapped_transformer", defaults: {} },
@@ -50,6 +51,29 @@ export const PALETTE = [
   { label: "FM source", group: "Sources", kind: "fm_source", defaults: {} },
   { label: "Noise source", group: "Sources", kind: "noise_source", defaults: {} },
   { label: "Current source", group: "Sources", kind: "current_source", defaults: {} },
+  { label: "VCVS", group: "Sources", kind: "vcvs", defaults: {} },
+  { label: "VCCS", group: "Sources", kind: "vccs", defaults: {} },
+  { label: "CCCS", group: "Sources", kind: "cccs", defaults: {} },
+  { label: "CCVS", group: "Sources", kind: "ccvs", defaults: {} },
+  { label: "CCII+", group: "Sources", kind: "current_conveyor", defaults: { gain: 1 } },
+  { label: "CCII−", group: "Sources", kind: "current_conveyor", defaults: { gain: -1 } },
+  { label: "OTA", group: "Sources", kind: "ota", defaults: {} },
+  { label: "Norton amplifier", group: "Sources", kind: "norton_amp", defaults: {} },
+  { label: "555 timer", group: "Sources", kind: "timer_555", defaults: {} },
+  { label: "Monostable", group: "Sources", kind: "monostable", defaults: {} },
+  { label: "Ideal op-amp", group: "Sources", kind: "opamp", defaults: {} },
+  { label: "Powered op-amp", group: "Sources", kind: "opamp_powered", defaults: {} },
+  { label: "Delayed buffer", group: "Sources", kind: "delay_buffer", defaults: {} },
+  { label: "Comparator", group: "Sources", kind: "comparator", defaults: {} },
+  { label: "Schmitt trigger", group: "Sources", kind: "schmitt_trigger", defaults: { hysteresis_v: 1 } },
+  { label: "Analog switch (SPST)", group: "Sources", kind: "analog_switch_spst", defaults: {} },
+  { label: "Analog switch (SPDT)", group: "Sources", kind: "analog_switch_spdt", defaults: {} },
+  { label: "Analog multiplexer (2:1)", group: "Sources", kind: "analog_mux_2to1", defaults: {} },
+  { label: "Analog multiplexer (4:1)", group: "Sources", kind: "analog_mux_4to1", defaults: {} },
+  { label: "Analog multiplexer (8:1)", group: "Sources", kind: "analog_mux_8to1", defaults: {} },
+  { label: "Analog multiplexer (16:1)", group: "Sources", kind: "analog_mux_16to1", defaults: {} },
+  { label: "Analog multiplexer (32:1)", group: "Sources", kind: "analog_mux_32to1", defaults: {} },
+  { label: "Analog multiplexer (64:1)", group: "Sources", kind: "analog_mux_64to1", defaults: {} },
   { label: "Capacitor", group: "Common", kind: "capacitor", defaults: {} },
   { label: "Polarized capacitor", group: "Common", kind: "capacitor", defaults: { polarized: 1, max_reverse_voltage_v: 1 } },
   { label: "Inductor", group: "Common", kind: "inductor", defaults: {} },
@@ -760,6 +784,7 @@ export class Editor {
         params: { ...(element.params || {}) },
         ...(element.winding_description ? { winding_description: element.winding_description } : {}),
         ...(element.relay_id ? { relay_id: element.relay_id } : {}),
+        ...(element.control_element_id ? { control_element_id: element.control_element_id } : {}),
       };
     });
     await this.loadFromDocument(elements);
@@ -785,6 +810,7 @@ export class Editor {
         params: { ...(element.params || {}) },
         ...(element.winding_description ? { winding_description: element.winding_description } : {}),
         ...(element.relay_id ? { relay_id: element.relay_id } : {}),
+        ...(element.control_element_id ? { control_element_id: element.control_element_id } : {}),
       };
     });
     await this.loadFromDocument(elements);
@@ -955,6 +981,47 @@ export class Editor {
             event.preventDefault();
             apply();
           }
+        });
+      }
+      if (element.kind === "cccs" || element.kind === "ccvs") {
+        const row = document.createElement("label");
+        row.className = "prop-row";
+        const label = document.createElement("span");
+        label.textContent = "Controlling branch";
+        const select = document.createElement("select");
+        select.className = "prop-input";
+        select.dataset.key = "control_element_id";
+        const placeholder = document.createElement("option");
+        placeholder.value = "";
+        placeholder.textContent = "Select voltage source";
+        select.append(placeholder);
+        for (const candidate of this.document.elements.filter((item) => item.id !== element.id && ["voltage_source", "vcvs"].includes(item.kind))) {
+          const option = document.createElement("option");
+          option.value = candidate.id;
+          option.textContent = `${candidate.id} — ${this.registryFor(candidate.kind)?.label || candidate.kind}`;
+          select.append(option);
+        }
+        select.value = element.control_element_id || "";
+        const unit = document.createElement("span");
+        unit.className = "prop-unit";
+        unit.textContent = "branch";
+        const error = document.createElement("small");
+        error.className = "prop-error";
+        error.dataset.key = "control_element_id";
+        row.append(label, select, unit, error);
+        fields.append(row);
+        select.addEventListener("change", async () => {
+          if (!select.value) { error.textContent = "required"; return; }
+          const response = await this.transport.send("control_element_edit", {
+            base_revision: this.transport.revision,
+            element_id: element.id,
+            control_element_id: select.value,
+          });
+          if (!response.ok) { error.textContent = response.error?.message || "invalid"; return; }
+          element.control_element_id = select.value;
+          error.textContent = "";
+          this.onDirty(true);
+          this.status(`Controlling branch set to ${select.value}`);
         });
       }
       for (const param of registry?.params || []) {

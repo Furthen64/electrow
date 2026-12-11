@@ -1,9 +1,9 @@
 //! Per-kind parameter mapping: raw tokens → Electrow component parameters.
 
 use crate::circuit_doc::{CircuitElement, Geometry};
-use crate::import_common::{ImportedBjtModel, ImportedDiodeModel};
 use crate::falstad::parser::RawElement;
 use crate::falstad::UnsupportedRecord;
+use crate::import_common::{ImportedBjtModel, ImportedDiodeModel};
 use std::collections::HashMap;
 
 pub(crate) fn map_kind(raw: &RawElement) -> Option<&'static str> {
@@ -22,6 +22,8 @@ pub(crate) fn map_kind(raw: &RawElement) -> Option<&'static str> {
         "c" | "209" => Some("capacitor"),
         "l" => Some("inductor"),
         "174" => Some("potentiometer"),
+        "a" => Some("opamp"),
+        "409" => Some("opamp_powered"),
         "d" => Some("diode"),
         "162" => Some("led"),
         "175" => Some("tunnel_diode"),
@@ -33,10 +35,344 @@ pub(crate) fn map_kind(raw: &RawElement) -> Option<&'static str> {
         "T" => Some("transformer"),
         "169" => Some("tapped_transformer"),
         "171" => Some("transmission_line"),
+        "422" => Some("delay_buffer"),
+        "432" => Some("analog_mux_4to1"),
+        "212" => Some("vcvs"),
+        "213" => Some("vccs"),
+        "214" => Some("ccvs"),
+        "215" => Some("cccs"),
         "406" => Some("custom_transformer"),
+        "407" => Some("phototransistor_opto"),
         "177" => Some("scr"),
+        "179" => Some("current_conveyor"),
+        "165" => Some("timer_555"),
+        "159" => Some("analog_switch_spst"),
+        "160" => Some("analog_switch_spdt"),
         _ => None,
     }
+}
+
+#[derive(Clone, Copy, Default)]
+struct LinearExpr {
+    constant: f64,
+    a: f64,
+    b: f64,
+}
+
+impl LinearExpr {
+    fn add(self, other: Self, sign: f64) -> Self {
+        Self {
+            constant: self.constant + sign * other.constant,
+            a: self.a + sign * other.a,
+            b: self.b + sign * other.b,
+        }
+    }
+
+    fn multiply(self, other: Self) -> Option<Self> {
+        if self.a != 0.0 || self.b != 0.0 {
+            if other.a != 0.0 || other.b != 0.0 {
+                return None;
+            }
+            return Some(Self {
+                constant: self.constant * other.constant,
+                a: self.a * other.constant,
+                b: self.b * other.constant,
+            });
+        }
+        Some(Self {
+            constant: self.constant * other.constant,
+            a: self.constant * other.a,
+            b: self.constant * other.b,
+        })
+    }
+
+    fn divide(self, other: Self) -> Option<Self> {
+        if other.a != 0.0 || other.b != 0.0 || other.constant == 0.0 {
+            return None;
+        }
+        Some(Self {
+            constant: self.constant / other.constant,
+            a: self.a / other.constant,
+            b: self.b / other.constant,
+        })
+    }
+}
+
+struct LinearExprParser<'a> {
+    input: &'a [u8],
+    cursor: usize,
+}
+
+impl<'a> LinearExprParser<'a> {
+    fn new(input: &'a str) -> Self {
+        Self {
+            input: input.as_bytes(),
+            cursor: 0,
+        }
+    }
+
+    fn spaces(&mut self) {
+        while self
+            .input
+            .get(self.cursor)
+            .is_some_and(u8::is_ascii_whitespace)
+        {
+            self.cursor += 1;
+        }
+    }
+
+    fn parse(mut self) -> Option<LinearExpr> {
+        let value = self.sum()?;
+        self.spaces();
+        (self.cursor == self.input.len()
+            && [value.constant, value.a, value.b]
+                .into_iter()
+                .all(f64::is_finite))
+        .then_some(value)
+    }
+
+    fn sum(&mut self) -> Option<LinearExpr> {
+        let mut value = self.product()?;
+        loop {
+            self.spaces();
+            let sign = match self.input.get(self.cursor) {
+                Some(b'+') => 1.0,
+                Some(b'-') => -1.0,
+                _ => return Some(value),
+            };
+            self.cursor += 1;
+            value = value.add(self.product()?, sign);
+        }
+    }
+
+    fn product(&mut self) -> Option<LinearExpr> {
+        let mut value = self.unary()?;
+        loop {
+            self.spaces();
+            match self.input.get(self.cursor) {
+                Some(b'*') => {
+                    self.cursor += 1;
+                    value = value.multiply(self.unary()?)?;
+                }
+                Some(b'/') => {
+                    self.cursor += 1;
+                    value = value.divide(self.unary()?)?;
+                }
+                _ => return Some(value),
+            }
+        }
+    }
+
+    fn unary(&mut self) -> Option<LinearExpr> {
+        self.spaces();
+        match self.input.get(self.cursor) {
+            Some(b'+') => {
+                self.cursor += 1;
+                self.unary()
+            }
+            Some(b'-') => {
+                self.cursor += 1;
+                Some(LinearExpr::default().add(self.unary()?, -1.0))
+            }
+            _ => self.primary(),
+        }
+    }
+
+    fn primary(&mut self) -> Option<LinearExpr> {
+        self.spaces();
+        match self.input.get(self.cursor).copied()? {
+            b'(' => {
+                self.cursor += 1;
+                let value = self.sum()?;
+                self.spaces();
+                if self.input.get(self.cursor) != Some(&b')') {
+                    return None;
+                }
+                self.cursor += 1;
+                Some(value)
+            }
+            b'a' => {
+                self.cursor += 1;
+                Some(LinearExpr {
+                    a: 1.0,
+                    ..LinearExpr::default()
+                })
+            }
+            b'b' => {
+                self.cursor += 1;
+                Some(LinearExpr {
+                    b: 1.0,
+                    ..LinearExpr::default()
+                })
+            }
+            b'0'..=b'9' | b'.' => {
+                let start = self.cursor;
+                while self
+                    .input
+                    .get(self.cursor)
+                    .is_some_and(|byte| byte.is_ascii_digit() || matches!(byte, b'.' | b'e' | b'E'))
+                {
+                    self.cursor += 1;
+                }
+                if self
+                    .input
+                    .get(self.cursor)
+                    .is_some_and(|byte| matches!(byte, b'+' | b'-'))
+                    && self.cursor > start
+                    && matches!(self.input[self.cursor - 1], b'e' | b'E')
+                {
+                    self.cursor += 1;
+                    while self.input.get(self.cursor).is_some_and(u8::is_ascii_digit) {
+                        self.cursor += 1;
+                    }
+                }
+                let value = std::str::from_utf8(&self.input[start..self.cursor])
+                    .ok()?
+                    .parse::<f64>()
+                    .ok()?;
+                value.is_finite().then_some(LinearExpr {
+                    constant: value,
+                    ..LinearExpr::default()
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+pub(crate) fn controlled_source_parameters(
+    raw: &RawElement,
+    kind: &str,
+) -> Result<(f64, f64), UnsupportedRecord> {
+    match kind {
+        "vcvs" | "vccs" => controlled_voltage_gain(raw, kind),
+        "ccvs" | "cccs" => controlled_current_gain(raw, kind),
+        _ => Err(make_unsupported(
+            raw,
+            format!("unknown controlled-source kind {kind:?}"),
+        )),
+    }
+}
+
+fn controlled_voltage_gain(raw: &RawElement, kind: &str) -> Result<(f64, f64), UnsupportedRecord> {
+    if raw.flags & !1 != 0 {
+        return Err(make_unsupported(
+            raw,
+            "controlled-source orientation/custom-voltage flags are not mapped",
+        ));
+    }
+    let input_count = raw
+        .tokens
+        .first()
+        .and_then(|token| token.parse::<usize>().ok())
+        .ok_or_else(|| make_unsupported(raw, "missing controlled-source input count"))?;
+    if input_count != 2 {
+        return Err(make_unsupported(raw, format!("{kind} expression has {input_count} inputs; only a two-input differential expression maps to this model")));
+    }
+    let expression = raw
+        .tokens
+        .get(1)
+        .map(|token| crate::import_common::unescape_reference_name(token))
+        .ok_or_else(|| make_unsupported(raw, "missing controlled-source expression"))?;
+    let affine = LinearExprParser::new(&expression).parse().ok_or_else(|| {
+        make_unsupported(
+            raw,
+            format!(
+                "expression {expression:?} is nonlinear or uses unsupported variables/operators"
+            ),
+        )
+    })?;
+    let tolerance = 1e-12 * affine.a.abs().max(affine.b.abs()).max(1.0);
+    if (affine.a + affine.b).abs() > tolerance {
+        return Err(make_unsupported(
+            raw,
+            format!("expression {expression:?} is not an affine differential expression of (a-b)"),
+        ));
+    }
+    let gain = if kind == "vccs" { -affine.a } else { affine.a };
+    if !gain.is_finite() || gain.abs() > 1e12 {
+        return Err(make_unsupported(
+            raw,
+            "controlled-source gain is outside the supported finite range",
+        ));
+    }
+    if affine.constant.abs() > 1e12 {
+        return Err(make_unsupported(
+            raw,
+            "controlled-source offset is outside the supported finite range",
+        ));
+    }
+    Ok((
+        gain,
+        if kind == "vccs" {
+            -affine.constant
+        } else {
+            affine.constant
+        },
+    ))
+}
+
+fn controlled_current_gain(raw: &RawElement, kind: &str) -> Result<(f64, f64), UnsupportedRecord> {
+    if raw.flags & 2 == 0 {
+        return Err(make_unsupported(raw, "current-controlled expression chip uses an internal zero-volt sensor; only explicit source-linked (SPICE-style) input pairs are imported"));
+    }
+    if raw.flags & !3 != 0 {
+        return Err(make_unsupported(
+            raw,
+            "current-controlled source orientation flags are not mapped",
+        ));
+    }
+    let input_count = raw
+        .tokens
+        .first()
+        .and_then(|token| token.parse::<usize>().ok())
+        .ok_or_else(|| make_unsupported(raw, "missing controlled-source input count"))?;
+    if input_count != 2 {
+        return Err(make_unsupported(raw, format!("{kind} expression has {input_count} current inputs; only one controlling branch maps to this model")));
+    }
+    let expression = raw
+        .tokens
+        .get(1)
+        .map(|token| crate::import_common::unescape_reference_name(token))
+        .ok_or_else(|| make_unsupported(raw, "missing controlled-source expression"))?;
+    let affine = LinearExprParser::new(&expression).parse().ok_or_else(|| {
+        make_unsupported(
+            raw,
+            format!(
+                "expression {expression:?} is nonlinear or uses unsupported variables/operators"
+            ),
+        )
+    })?;
+    let tolerance = 1e-12 * affine.a.abs().max(affine.b.abs()).max(1.0);
+    if affine.b.abs() > tolerance {
+        return Err(make_unsupported(
+            raw,
+            format!(
+                "expression {expression:?} is not an affine gain of the first controlling current"
+            ),
+        ));
+    }
+    let gain = if kind == "cccs" { -affine.a } else { affine.a };
+    if !gain.is_finite() || gain.abs() > 1e12 {
+        return Err(make_unsupported(
+            raw,
+            "controlled-source gain is outside the supported finite range",
+        ));
+    }
+    if affine.constant.abs() > 1e12 {
+        return Err(make_unsupported(
+            raw,
+            "controlled-source offset is outside the supported finite range",
+        ));
+    }
+    Ok((
+        gain,
+        if kind == "cccs" {
+            -affine.constant
+        } else {
+            affine.constant
+        },
+    ))
 }
 
 pub(crate) fn make_unsupported(raw: &RawElement, reason: impl Into<String>) -> UnsupportedRecord {
@@ -174,17 +510,16 @@ fn parse_diode_like(
             for (offset, name) in names.into_iter().enumerate() {
                 let value = parse_f64_token(raw, &raw.tokens, index + offset, name)?;
                 if !(0.0..=1.0).contains(&value) {
-                    return Err(make_unsupported(raw, format!("LED {name} must be in [0, 1]")));
+                    return Err(make_unsupported(
+                        raw,
+                        format!("LED {name} must be in [0, 1]"),
+                    ));
                 }
                 params.insert(name.to_string(), value);
             }
             if remaining >= 4 {
-                let max_current = parse_f64_token(
-                    raw,
-                    &raw.tokens,
-                    index + 3,
-                    "maximum-brightness current",
-                )?;
+                let max_current =
+                    parse_f64_token(raw, &raw.tokens, index + 3, "maximum-brightness current")?;
                 if !max_current.is_finite() || max_current <= 0.0 {
                     return Err(make_unsupported(
                         raw,
@@ -330,10 +665,18 @@ pub(crate) fn parse_element(
     let mut kind = match map_kind(raw) {
         Some(kind) => kind,
         None => {
-            return Err(make_unsupported(
-                raw,
-                format!("unknown dump type {:?}", raw.type_token),
-            ));
+            let reason = match raw.type_token.as_str() {
+                "212" | "213" | "214" | "215" => {
+                    "CircuitJS controlled-source expression is outside the supported linear mapping"
+                }
+                _ => {
+                    return Err(make_unsupported(
+                        raw,
+                        format!("unknown dump type {:?}", raw.type_token),
+                    ))
+                }
+            };
+            return Err(make_unsupported(raw, reason));
         }
     };
 
@@ -348,6 +691,267 @@ pub(crate) fn parse_element(
 
     match kind {
         "wire" | "ground" => {}
+        "phototransistor_opto" => {
+            // CircuitJS stores this composite's internal diode/CCCS/transistor
+            // model after the top-level record. The supported circuit model
+            // recreates its documented default transfer curve; custom child
+            // models and transient state are not represented by this mapping.
+            params.insert("current_transfer_ratio".to_string(), 1.0);
+            if !raw.tokens.is_empty() {
+                warnings.push(format!(
+                    "line {}: optocoupler internal composite data is approximated by the default phototransistor model",
+                    raw.line
+                ));
+            }
+        }
+        "vcvs" | "vccs" => {
+            let (gain, offset) = controlled_source_parameters(raw, kind)?;
+            params.insert("gain".to_string(), gain);
+            params.insert(
+                if kind == "vcvs" {
+                    "offset_v"
+                } else {
+                    "offset_a"
+                }
+                .to_string(),
+                offset,
+            );
+        }
+        "ccvs" | "cccs" => {
+            let (gain, offset) = controlled_source_parameters(raw, kind)?;
+            params.insert("gain".to_string(), gain);
+            params.insert(
+                if kind == "ccvs" {
+                    "offset_v"
+                } else {
+                    "offset_a"
+                }
+                .to_string(),
+                offset,
+            );
+        }
+        "current_conveyor" => {
+            let gain = parse_f64_token(raw, &raw.tokens, 0, "current gain")?;
+            if gain.abs() > 1e6 {
+                return Err(make_unsupported(
+                    raw,
+                    "current-conveyor gain magnitude exceeds 1e6",
+                ));
+            }
+            params.insert("gain".to_string(), gain);
+        }
+        "timer_555" => {
+            if raw.tokens.len() > 8 {
+                warnings.push(format!(
+                    "line {}: 555 timer saved state values are not imported",
+                    raw.line
+                ));
+            }
+        }
+        "analog_switch_spst" | "analog_switch_spdt" => {
+            let (ron, roff, threshold) = match raw.tokens.len() {
+                0 => (20.0, 1e10, 2.5),
+                3.. => (
+                    parse_f64_token(raw, &raw.tokens, 0, "on resistance")?,
+                    parse_f64_token(raw, &raw.tokens, 1, "off resistance")?,
+                    parse_f64_token(raw, &raw.tokens, 2, "control threshold")?,
+                ),
+                _ => {
+                    return Err(make_unsupported(
+                        raw,
+                        "switch requires ron, roff, and threshold",
+                    ))
+                }
+            };
+            if !ron.is_finite()
+                || ron <= 0.0
+                || !roff.is_finite()
+                || roff <= 0.0
+                || !threshold.is_finite()
+            {
+                return Err(make_unsupported(
+                    raw,
+                    "invalid analog-switch resistance or threshold",
+                ));
+            }
+            params.insert("on_resistance_ohm".to_string(), ron);
+            params.insert("off_resistance_ohm".to_string(), roff);
+            params.insert("threshold_on_v".to_string(), threshold);
+            params.insert("threshold_off_v".to_string(), threshold);
+            params.insert(
+                "invert_control".to_string(),
+                if raw.flags & 1 != 0 { 1.0 } else { 0.0 },
+            );
+            params.insert(
+                "pulldown".to_string(),
+                if raw.flags & 2 != 0 { 1.0 } else { 0.0 },
+            );
+            if kind == "analog_switch_spdt" {
+                params.insert("swap_poles".to_string(), 1.0);
+            }
+            if raw.tokens.len() > 3 {
+                warnings.push(format!(
+                    "line {}: analog-switch saved state values are not imported",
+                    raw.line
+                ));
+            }
+        }
+        "analog_mux_4to1" => {
+            let (select_bits, ron, roff, threshold) = match raw.tokens.len() {
+                0 => (2, 20.0, 1e10, 2.5),
+                4.. => (
+                    raw.tokens[0].parse::<usize>().map_err(|_| {
+                        make_unsupported(raw, "invalid analog-mux select-bit count")
+                    })?,
+                    parse_f64_token(raw, &raw.tokens, 1, "on resistance")?,
+                    parse_f64_token(raw, &raw.tokens, 2, "off resistance")?,
+                    parse_f64_token(raw, &raw.tokens, 3, "select threshold")?,
+                ),
+                _ => {
+                    return Err(make_unsupported(
+                        raw,
+                        "analog mux requires select-bit count, ron, roff, and threshold",
+                    ))
+                }
+            };
+            if select_bits == 1 {
+                kind = "analog_mux_2to1_single_ended";
+            } else if select_bits == 5 {
+                kind = "analog_mux_32to1";
+            } else if select_bits == 6 {
+                kind = "analog_mux_64to1";
+            } else if select_bits == 3 {
+                kind = "analog_mux_8to1";
+            } else if select_bits == 4 {
+                kind = "analog_mux_16to1";
+            } else if select_bits != 2 {
+                return Err(make_unsupported(
+                    raw,
+                    "CircuitJS analog muxes with one to six select bits are supported",
+                ));
+            }
+            if !ron.is_finite()
+                || ron <= 0.0
+                || !roff.is_finite()
+                || roff <= 0.0
+                || !threshold.is_finite()
+            {
+                return Err(make_unsupported(
+                    raw,
+                    "invalid analog-mux resistance or threshold",
+                ));
+            }
+            params.insert("on_resistance_ohm".to_string(), ron);
+            params.insert("off_resistance_ohm".to_string(), roff);
+            params.insert("threshold_on_v".to_string(), threshold);
+            params.insert("threshold_off_v".to_string(), threshold);
+            if raw.tokens.len() > 4 {
+                warnings.push(format!(
+                    "line {}: analog-mux saved pin voltages are not imported",
+                    raw.line
+                ));
+            }
+        }
+        "opamp" => {
+            let max_output = raw
+                .tokens
+                .first()
+                .map(|_| parse_f64_token(raw, &raw.tokens, 0, "maximum output"))
+                .transpose()?
+                .unwrap_or(15.0);
+            let min_output = raw
+                .tokens
+                .get(1)
+                .map(|_| parse_f64_token(raw, &raw.tokens, 1, "minimum output"))
+                .transpose()?
+                .unwrap_or(-15.0);
+            let gain = if raw.flags & 8 != 0 {
+                raw.tokens
+                    .get(5)
+                    .map(|_| parse_f64_token(raw, &raw.tokens, 5, "open-loop gain"))
+                    .transpose()?
+                    .unwrap_or(100_000.0)
+            } else if raw.flags & 4 != 0 {
+                1_000.0
+            } else {
+                100_000.0
+            };
+            if !max_output.is_finite() || !min_output.is_finite() || min_output >= max_output {
+                return Err(make_unsupported(raw, "invalid op-amp output limits"));
+            }
+            if !gain.is_finite() || gain <= 0.0 || gain > 1e6 {
+                return Err(make_unsupported(raw, "invalid op-amp open-loop gain"));
+            }
+            params.insert("output_max_v".to_string(), max_output);
+            params.insert("output_min_v".to_string(), min_output);
+            params.insert("open_loop_gain".to_string(), gain);
+            // CircuitJS keeps this value in the file but its current op-amp
+            // implementation does not apply a gain-bandwidth pole.
+            if raw.tokens.len() > 2 {
+                warnings.push(format!(
+                    "line {}: CircuitJS op-amp GBW and saved voltages are not simulated by the reference model; Electrow uses its finite-bandwidth approximation",
+                    raw.line
+                ));
+            }
+            if raw.tokens.len() > 6 {
+                warnings.push(format!(
+                    "line {}: op-amp trailing saved state is not imported",
+                    raw.line
+                ));
+            }
+        }
+        "opamp_powered" => {
+            let slew_v_per_us = raw
+                .tokens
+                .first()
+                .map(|_| parse_f64_token(raw, &raw.tokens, 0, "slew rate"))
+                .transpose()?
+                .unwrap_or(0.6);
+            if !slew_v_per_us.is_finite() || slew_v_per_us <= 0.0 {
+                return Err(make_unsupported(raw, "invalid real op-amp slew rate"));
+            }
+            params.insert("slew_rate_v_per_s".to_string(), slew_v_per_us * 1e6);
+            if raw.tokens.len() > 1
+                && parse_f64_token(raw, &raw.tokens, 1, "internal capacitor state")?.abs() > 1e-12
+            {
+                warnings.push(format!(
+                    "line {}: real op-amp internal capacitor state is not imported",
+                    raw.line
+                ));
+            }
+            if raw.tokens.len() > 2 {
+                let current_limit = parse_f64_token(raw, &raw.tokens, 2, "output current limit")?;
+                if !current_limit.is_finite() || current_limit <= 0.0 {
+                    return Err(make_unsupported(
+                        raw,
+                        "invalid real op-amp output current limit",
+                    ));
+                }
+                if (current_limit - 0.0231).abs() > 1e-9 {
+                    warnings.push(format!(
+                        "line {}: real op-amp output current limit is not represented by the powered op-amp approximation",
+                        raw.line
+                    ));
+                }
+            }
+            if raw.tokens.len() > 3 {
+                let model_type = raw.tokens[3]
+                    .parse::<i64>()
+                    .map_err(|_| make_unsupported(raw, "invalid real op-amp model type"))?;
+                if model_type != 0 {
+                    return Err(make_unsupported(
+                        raw,
+                        "only the LM741 real op-amp composite is supported",
+                    ));
+                }
+            }
+            if raw.tokens.len() > 4 {
+                warnings.push(format!(
+                    "line {}: embedded real op-amp transistor model is reduced to the powered op-amp approximation",
+                    raw.line
+                ));
+            }
+        }
         "resistor" => {
             let resistance = parse_f64_token(raw, &raw.tokens, 0, "resistance")?;
             params.insert("resistance_ohm".to_string(), resistance);
@@ -554,6 +1158,7 @@ pub(crate) fn parse_element(
                     geometry: Some(geometry),
                     winding_description: None,
                     relay_id: None,
+                    control_element_id: None,
                 });
             }
             let phase = raw
@@ -603,6 +1208,7 @@ pub(crate) fn parse_element(
                     geometry: Some(geometry),
                     winding_description: None,
                     relay_id: None,
+                    control_element_id: None,
                 });
             }
             if phase != 0.0 {
@@ -629,6 +1235,7 @@ pub(crate) fn parse_element(
                 geometry: Some(geometry),
                 winding_description: None,
                 relay_id: None,
+                control_element_id: None,
             });
         }
         "current_source" => {
@@ -655,28 +1262,42 @@ pub(crate) fn parse_element(
             let resistance = parse_f64_token(raw, &raw.tokens, 0, "resistance")?;
             let position = parse_f64_token(raw, &raw.tokens, 1, "position")?;
             if resistance <= 0.0 || !(0.0..=1.0).contains(&position) {
-                return Err(make_unsupported(raw, "invalid potentiometer resistance/position"));
+                return Err(make_unsupported(
+                    raw,
+                    "invalid potentiometer resistance/position",
+                ));
             }
             let offset = crate::import_common::potentiometer_geometry(&mut geometry, grid_size)
                 .map_err(|reason| make_unsupported(raw, reason))?;
             params.insert("resistance_ohm".to_string(), resistance);
-            params.insert("wiper_ratio".to_string(), crate::import_common::potentiometer_wiper_ratio(position));
+            params.insert(
+                "wiper_ratio".to_string(),
+                crate::import_common::potentiometer_wiper_ratio(position),
+            );
             params.insert("wiper_pin_offset".to_string(), offset);
             if raw.tokens.len() > 2 {
-                warnings.push(format!("line {}: potentiometer slider label is not imported", raw.line));
+                warnings.push(format!(
+                    "line {}: potentiometer slider label is not imported",
+                    raw.line
+                ));
             }
         }
         "inductor" => {
             let inductance = parse_f64_token(raw, &raw.tokens, 0, "inductance")?;
             params.insert("inductance_h".to_string(), inductance);
-            params.insert("integration_mode".to_string(), if raw.flags & 2 != 0 { 1.0 } else { 0.0 });
+            params.insert(
+                "integration_mode".to_string(),
+                if raw.flags & 2 != 0 { 1.0 } else { 0.0 },
+            );
             if raw.tokens.len() > 2 {
                 let initial = parse_f64_token(raw, &raw.tokens, 2, "configured initial current")?;
                 params.insert("initial_current_a".to_string(), initial);
             }
             if raw.tokens.len() > 3 {
                 let saturation = parse_f64_token(raw, &raw.tokens, 3, "saturation current")?;
-                if saturation < 0.0 { return Err(make_unsupported(raw, "negative saturation current")); }
+                if saturation < 0.0 {
+                    return Err(make_unsupported(raw, "negative saturation current"));
+                }
                 params.insert("saturation_current_a".to_string(), saturation);
             }
             warnings.push(format!(
@@ -689,7 +1310,10 @@ pub(crate) fn parse_element(
         }
         "tunnel_diode" => {
             if !raw.tokens.is_empty() {
-                warnings.push(format!("line {}: tunnel-diode trailing tokens are not imported", raw.line));
+                warnings.push(format!(
+                    "line {}: tunnel-diode trailing tokens are not imported",
+                    raw.line
+                ));
             }
         }
         "jfet" => {
@@ -704,7 +1328,10 @@ pub(crate) fn parse_element(
             }
             let idss = 0.5 * beta * pinch_off * pinch_off;
             if !idss.is_finite() || idss <= 0.0 || idss > 1e6 || pinch_off > 1e6 {
-                return Err(make_unsupported(raw, "JFET parameters are outside model limits"));
+                return Err(make_unsupported(
+                    raw,
+                    "JFET parameters are outside model limits",
+                ));
             }
             params.insert("pinch_off_v".to_string(), pinch_off);
             params.insert("idss_a".to_string(), idss);
@@ -739,7 +1366,9 @@ pub(crate) fn parse_element(
                 if let Ok(value) = token.parse::<f64>() {
                     numeric.push(value);
                 } else {
-                model_name = Some(crate::import_common::unescape_reference_name(token).replace("%20", " "));
+                    model_name = Some(
+                        crate::import_common::unescape_reference_name(token).replace("%20", " "),
+                    );
                 }
             }
             let beta = if numeric.len() >= 3 {
@@ -755,13 +1384,22 @@ pub(crate) fn parse_element(
             if let Some(name) = model_name {
                 if name != "default" {
                     let Some(model) = bjt_models.get(&name) else {
-                        return Err(make_unsupported(raw, format!("custom BJT model {name:?} has no supported definition")));
+                        return Err(make_unsupported(
+                            raw,
+                            format!("custom BJT model {name:?} has no supported definition"),
+                        ));
                     };
                     model.apply_to(&mut params);
                     if model.flags != 0 {
-                        warnings.push(format!("line {}: BJT model flags are not imported", raw.line));
+                        warnings.push(format!(
+                            "line {}: BJT model flags are not imported",
+                            raw.line
+                        ));
                     }
-                    if model.unsupported_fields || model.emission_reverse != model.emission_forward || model.beta_reverse != 1.0 {
+                    if model.unsupported_fields
+                        || model.emission_reverse != model.emission_forward
+                        || model.beta_reverse != 1.0
+                    {
                         warnings.push(format!("line {}: BJT model reverse gain, leakage, Early effect and other unsupported model-card fields are not simulated", raw.line));
                     }
                 }
@@ -868,7 +1506,14 @@ pub(crate) fn parse_element(
             params.insert("turns_ratio".to_string(), ratio);
             params.insert("coupling_coefficient".to_string(), coupling);
             params.insert("initial_primary_current_a".to_string(), primary_current);
-            params.insert("initial_secondary_current_a".to_string(), if raw.flags & 4 != 0 { -secondary_current } else { secondary_current });
+            params.insert(
+                "initial_secondary_current_a".to_string(),
+                if raw.flags & 4 != 0 {
+                    -secondary_current
+                } else {
+                    secondary_current
+                },
+            );
             params.insert(
                 "reverse_polarity".to_string(),
                 if raw.flags & 4 != 0 { 1.0 } else { 0.0 },
@@ -1003,6 +1648,7 @@ pub(crate) fn parse_element(
                 geometry: Some(geometry),
                 winding_description: Some(description),
                 relay_id: None,
+                control_element_id: None,
             };
             return Ok(element);
         }
@@ -1040,29 +1686,73 @@ pub(crate) fn parse_element(
             params.insert("characteristic_impedance_ohm".to_string(), impedance);
             params.insert("width".to_string(), width);
         }
+        "delay_buffer" => {
+            let delay = parse_f64_token(raw, &raw.tokens, 0, "delay")?;
+            let threshold = raw
+                .tokens
+                .get(1)
+                .map(|token| token.parse::<f64>())
+                .transpose()
+                .map_err(|_| make_unsupported(raw, "bad delay-buffer threshold"))?
+                .unwrap_or(2.5);
+            let high_voltage = raw
+                .tokens
+                .get(2)
+                .map(|token| token.parse::<f64>())
+                .transpose()
+                .map_err(|_| make_unsupported(raw, "bad delay-buffer high voltage"))?
+                .unwrap_or(5.0);
+            if !delay.is_finite()
+                || delay < 0.0
+                || !threshold.is_finite()
+                || !high_voltage.is_finite()
+                || high_voltage < 0.0
+            {
+                return Err(make_unsupported(raw, "invalid delay-buffer parameter"));
+            }
+            params.insert("delay_s".to_string(), delay);
+            params.insert("threshold_v".to_string(), threshold);
+            params.insert("high_voltage_v".to_string(), high_voltage);
+        }
         "scr" => {
             // SCRElm.dump(): last Vak, last Vag, triggerI, holdingI, gresistance.
             if raw.tokens.len() < 5 {
-                return Err(make_unsupported(raw, "SCR record is missing saved voltages or thresholds"));
+                return Err(make_unsupported(
+                    raw,
+                    "SCR record is missing saved voltages or thresholds",
+                ));
             }
             let saved_vak = parse_f64_token(raw, &raw.tokens, 0, "saved anode-cathode voltage")?;
             let saved_vag = parse_f64_token(raw, &raw.tokens, 1, "saved anode-gate voltage")?;
             let trigger = parse_f64_token(raw, &raw.tokens, 2, "gate trigger current")?;
             let holding = parse_f64_token(raw, &raw.tokens, 3, "holding current")?;
             let gate_resistance = parse_f64_token(raw, &raw.tokens, 4, "gate resistance")?;
-            if !trigger.is_finite() || trigger <= 0.0 || !holding.is_finite() || holding <= 0.0
-                || !gate_resistance.is_finite() || gate_resistance <= 0.0
+            if !trigger.is_finite()
+                || trigger <= 0.0
+                || !holding.is_finite()
+                || holding <= 0.0
+                || !gate_resistance.is_finite()
+                || gate_resistance <= 0.0
             {
-                return Err(make_unsupported(raw, "SCR trigger current, holding current and gate resistance must be positive"));
+                return Err(make_unsupported(
+                    raw,
+                    "SCR trigger current, holding current and gate resistance must be positive",
+                ));
             }
             params.insert("gate_trigger_current_a".to_string(), trigger);
             params.insert("holding_current_a".to_string(), holding);
             params.insert("gate_resistance_ohm".to_string(), gate_resistance);
             if saved_vak != 0.0 || saved_vag != 0.0 {
-                warnings.push(format!("line {}: SCR saved transient voltages are not imported", raw.line));
+                warnings.push(format!(
+                    "line {}: SCR saved transient voltages are not imported",
+                    raw.line
+                ));
             }
             if raw.tokens.len() > 5 {
-                warnings.push(format!("line {}: SCR trailing tokens are not imported", raw.line));
+                warnings.push(format!(
+                    "line {}: SCR trailing tokens are not imported",
+                    raw.line
+                ));
             }
         }
         "switch" => {
@@ -1078,12 +1768,18 @@ pub(crate) fn parse_element(
                     make_unsupported(raw, format!("bad switch position token {other:?}"))
                 })?,
             };
-            if !matches!(position, 0 | 1) { return Err(make_unsupported(raw, "unsupported SPST switch position")); }
+            if !matches!(position, 0 | 1) {
+                return Err(make_unsupported(raw, "unsupported SPST switch position"));
+            }
             params.insert("closed".to_string(), if position == 0 { 1.0 } else { 0.0 });
             if let Some(momentary) = raw.tokens.get(1) {
                 match momentary.as_str() {
-                    "true" => { params.insert("momentary".to_string(), 1.0); }
-                    "false" => { params.insert("momentary".to_string(), 0.0); }
+                    "true" => {
+                        params.insert("momentary".to_string(), 1.0);
+                    }
+                    "false" => {
+                        params.insert("momentary".to_string(), 0.0);
+                    }
                     _ => return Err(make_unsupported(raw, "invalid switch momentary flag")),
                 }
             }
@@ -1102,5 +1798,6 @@ pub(crate) fn parse_element(
         geometry: Some(geometry),
         winding_description: None,
         relay_id: None,
+        control_element_id: None,
     })
 }

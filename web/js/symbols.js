@@ -1,4 +1,5 @@
 import {
+  GRID,
   parseCustomWindingDescription,
   terminalPoints,
   transformerPosts,
@@ -29,6 +30,7 @@ const COLORS = {
   switch: "#d6dee9",
   relay_coil: "#b9a7ff",
   relay_contact: "#b9a7ff",
+  analog_switch: "#87d8c6",
   relay_spdt: "#b9a7ff",
   ground: "#9fb0c3",
   bjt: "#8fd0b7",
@@ -168,6 +170,33 @@ function waveformSource(kind, color) {
     const summary = `${formatValue(element.params.amplitude_v ?? element.params.voltage_v ?? 0)}V @ ${formatValue(element.params.frequency_hz ?? 0)}Hz`;
     label(ctx, summary, cx + 30, cy - 18, color);
   };
+}
+
+function drawAnalogMux(ctx, element, selectBits) {
+  const points = terminalPoints(element);
+  const c = COLORS.analog_switch;
+  const inputCount = 1 << selectBits;
+  const inputs = points.slice(0, inputCount);
+  const selects = points.slice(inputCount, inputCount + selectBits);
+  const output = points[points.length - 1];
+  const left = Math.min(...inputs.map((p) => p.x)) + 18;
+  const right = Math.max(...inputs.map((p) => p.x), output.x) - 18;
+  const top = Math.min(...points.map((p) => p.y)) + 10;
+  const bottom = Math.max(...points.map((p) => p.y)) - 10;
+  inputs.forEach((pin, index) => {
+    line(ctx, pin.x, pin.y, left, pin.y, 2, c);
+    label(ctx, `I${index}`, left + 9, pin.y - 5, c);
+  });
+  ctx.strokeStyle = c;
+  ctx.lineWidth = 2;
+  ctx.strokeRect(left, top, right - left, bottom - top);
+  line(ctx, right, (top + bottom) / 2, output.x, output.y, 2, c);
+  selects.forEach((pin, index) => {
+    const edge = pin.y < (top + bottom) / 2 ? top : bottom;
+    line(ctx, pin.x, pin.y, pin.x, edge, 2, c);
+    label(ctx, `S${index}`, pin.x, pin.y + 12, c);
+  });
+  label(ctx, `${inputCount}:1 MUX`, (left + right) / 2, (top + bottom) / 2 + 5, c);
 }
 
 const symbols = {
@@ -588,6 +617,233 @@ const symbols = {
     line(ctx, cx - 5, cy + 1, cx + 5, cy + 1, 1.5, c);
     label(ctx, "TRIODE", cx, cy - 23, c);
   },
+  opamp(ctx, element) {
+    const [plus, minus, output] = terminalPoints(element);
+    const cx = (plus.x + output.x) / 2;
+    const cy = (plus.y + minus.y) / 2;
+    const c = "#a9b8ff";
+    ctx.beginPath();
+    ctx.moveTo(cx - 12, cy - 18);
+    ctx.lineTo(cx - 12, cy + 18);
+    ctx.lineTo(cx + 18, cy);
+    ctx.closePath();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = c;
+    ctx.stroke();
+    line(ctx, plus.x, plus.y, cx - 12, cy - 9, 2, c);
+    line(ctx, minus.x, minus.y, cx - 12, cy + 9, 2, c);
+    line(ctx, cx + 18, cy, output.x, output.y, 2, c);
+    label(ctx, "+", cx - 6, cy - 5, c);
+    label(ctx, "−", cx - 6, cy + 13, c);
+    label(ctx, "OPAMP", cx, cy - 25, c);
+  },
+  ota(ctx, element) {
+    const [plus, minus, output] = terminalPoints(element);
+    const cx = (plus.x + output.x) / 2;
+    const cy = (plus.y + minus.y) / 2;
+    const c = "#8de0c1";
+    ctx.beginPath();
+    ctx.moveTo(cx - 12, cy - 18);
+    ctx.lineTo(cx - 12, cy + 18);
+    ctx.lineTo(cx + 18, cy);
+    ctx.closePath();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = c;
+    ctx.stroke();
+    line(ctx, plus.x, plus.y, cx - 12, cy - 9, 2, c);
+    line(ctx, minus.x, minus.y, cx - 12, cy + 9, 2, c);
+    line(ctx, cx + 18, cy, output.x, output.y, 2, c);
+    label(ctx, "+", cx - 6, cy - 5, c);
+    label(ctx, "−", cx - 6, cy + 13, c);
+    label(ctx, "OTA", cx, cy - 25, c);
+  },
+  norton_amp(ctx, element) {
+    const [plus, minus, output] = terminalPoints(element);
+    const cx = (plus.x + output.x) / 2;
+    const cy = (plus.y + minus.y) / 2;
+    const c = "#d8a5e8";
+    ctx.beginPath();
+    ctx.moveTo(cx - 12, cy - 18);
+    ctx.lineTo(cx - 12, cy + 18);
+    ctx.lineTo(cx + 18, cy);
+    ctx.closePath();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = c;
+    ctx.stroke();
+    line(ctx, plus.x, plus.y, cx - 12, cy - 9, 2, c);
+    line(ctx, minus.x, minus.y, cx - 12, cy + 9, 2, c);
+    line(ctx, cx + 18, cy, output.x, output.y, 2, c);
+    label(ctx, "I+", cx - 7, cy - 5, c);
+    label(ctx, "I−", cx - 7, cy + 13, c);
+    label(ctx, "NORTON", cx, cy - 25, c);
+  },
+  timer_555(ctx, element) {
+    const [discharge, trigger, threshold, vcc, control, output, reset, ground] = terminalPoints(element);
+    const left = element.x + GRID / 2;
+    const right = element.x2 - GRID / 2;
+    const top = element.y + GRID / 2;
+    const bottom = element.y + GRID * 6 + GRID / 2;
+    const c = "#e8c17a";
+    ctx.strokeStyle = c;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(left, top, right - left, bottom - top);
+    line(ctx, discharge.x, discharge.y, left, discharge.y, 2, c);
+    line(ctx, trigger.x, trigger.y, left, trigger.y, 2, c);
+    line(ctx, threshold.x, threshold.y, left, threshold.y, 2, c);
+    line(ctx, vcc.x, vcc.y, vcc.x, top, 2, c);
+    line(ctx, control.x, control.y, control.x, bottom, 2, c);
+    line(ctx, output.x, output.y, right, output.y, 2, c);
+    line(ctx, reset.x, reset.y, right, reset.y, 2, c);
+    line(ctx, ground.x, ground.y, ground.x, bottom, 2, c);
+    label(ctx, "7 DIS", left + 18, discharge.y - 5, c);
+    label(ctx, "2 TRIG", left + 22, trigger.y - 5, c);
+    label(ctx, "6 THRESH", left + 26, threshold.y - 5, c);
+    label(ctx, "8 VCC", vcc.x, top + 18, c);
+    label(ctx, "5 CTRL", control.x, bottom - 18, c);
+    label(ctx, "555", (left + right) / 2, (top + bottom) / 2 + 5, c);
+    label(ctx, "3 OUT", right - 18, output.y - 6, c);
+    label(ctx, "4 RESET", right - 24, reset.y - 6, c);
+    label(ctx, "1 GND", ground.x, bottom - 6, c);
+  },
+  opamp_powered(ctx, element) {
+    symbols.opamp(ctx, element);
+    const [, , , positiveSupply, negativeSupply] = terminalPoints(element);
+    const c = "#a9b8ff";
+    line(ctx, positiveSupply.x, positiveSupply.y, positiveSupply.x, positiveSupply.y + 8, 2, c);
+    line(ctx, negativeSupply.x, negativeSupply.y, negativeSupply.x, negativeSupply.y - 8, 2, c);
+    label(ctx, "V+", positiveSupply.x, positiveSupply.y - 8, c);
+    label(ctx, "V−", negativeSupply.x, negativeSupply.y + 16, c);
+  },
+  current_conveyor(ctx, element) {
+    const [x, y, z] = terminalPoints(element);
+    const c = "#8de0c1";
+    const left = Math.min(x.x, z.x) + 18;
+    const right = Math.max(x.x, z.x) - 18;
+    const top = Math.min(x.y, y.y) + 8;
+    const bottom = Math.max(x.y, y.y) - 8;
+    const cy = (top + bottom) / 2;
+    line(ctx, x.x, x.y, left, x.y, 2, c);
+    line(ctx, y.x, y.y, left, y.y, 2, c);
+    line(ctx, right, cy, z.x, z.y, 2, c);
+    ctx.strokeStyle = c;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(left, top, right - left, bottom - top);
+    label(ctx, "X", left + 9, x.y - 7, c);
+    label(ctx, "Y", left + 9, y.y + 7, c);
+    label(ctx, element.params?.gain === -1 ? "CCII−" : "CCII+", (left + right) / 2, cy, c);
+  },
+  delay_buffer(ctx, element) {
+    const [input, output] = terminalPoints(element);
+    const dx = output.x - input.x;
+    const dy = output.y - input.y;
+    const length = Math.hypot(dx, dy) || 1;
+    const ux = dx / length;
+    const uy = dy / length;
+    const px = -uy;
+    const py = ux;
+    const cx = (input.x + output.x) / 2;
+    const cy = (input.y + output.y) / 2;
+    const c = "#d8b8ff";
+    line(ctx, input.x, input.y, cx - ux * 16, cy - uy * 16, 2, c);
+    line(ctx, cx + ux * 16, cy + uy * 16, output.x, output.y, 2, c);
+    ctx.beginPath();
+    ctx.moveTo(cx - ux * 16 + px * 16, cy - uy * 16 + py * 16);
+    ctx.lineTo(cx - ux * 16 - px * 16, cy - uy * 16 - py * 16);
+    ctx.lineTo(cx + ux * 16, cy + uy * 16);
+    ctx.closePath();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = c;
+    ctx.stroke();
+    label(ctx, "BUF", cx, cy + 4, c);
+  },
+  monostable(ctx, element) {
+    const [trigger, q, qbar] = terminalPoints(element);
+    const left = Math.min(trigger.x, q.x) + 16;
+    const right = Math.max(trigger.x, q.x) - 16;
+    const top = Math.min(trigger.y, qbar.y) + 2;
+    const bottom = Math.max(trigger.y, qbar.y) - 2;
+    const centerX = (left + right) / 2;
+    const centerY = (top + bottom) / 2;
+    const c = "#d8b8ff";
+    ctx.strokeStyle = c;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(left, top, right - left, bottom - top);
+    line(ctx, trigger.x, trigger.y, left, trigger.y, 2, c);
+    line(ctx, right, q.y, q.x, q.y, 2, c);
+    line(ctx, right, qbar.y, qbar.x, qbar.y, 2, c);
+    label(ctx, "TRIG", left + 14, trigger.y - 5, c);
+    label(ctx, "MONO", centerX, centerY, c);
+    label(ctx, "Q", right - 7, q.y - 5, c);
+    label(ctx, "Q̅", right - 7, qbar.y - 5, c);
+  },
+  comparator(ctx, element) {
+    const [plus, minus, output] = terminalPoints(element);
+    const cx = (plus.x + output.x) / 2;
+    const cy = (plus.y + minus.y) / 2;
+    const c = "#e8c17a";
+    ctx.beginPath();
+    ctx.moveTo(cx - 12, cy - 18);
+    ctx.lineTo(cx - 12, cy + 18);
+    ctx.lineTo(cx + 18, cy);
+    ctx.closePath();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = c;
+    ctx.stroke();
+    line(ctx, plus.x, plus.y, cx - 12, cy - 9, 2, c);
+    line(ctx, minus.x, minus.y, cx - 12, cy + 9, 2, c);
+    line(ctx, cx + 18, cy, output.x, output.y, 2, c);
+    label(ctx, element.kind === "schmitt_trigger" ? "SCHMITT" : "CMP", cx, cy - 25, c);
+  },
+  analog_switch_spst(ctx, element) {
+    const [cp, cn, a, b] = terminalPoints(element);
+    const c = COLORS.analog_switch;
+    const cx = (a.x + b.x) / 2;
+    const cy = (a.y + b.y) / 2;
+    line(ctx, cp.x, cp.y, cx - 18, cy - 14, 2, c);
+    line(ctx, cn.x, cn.y, cx - 18, cy + 14, 2, c);
+    line(ctx, a.x, a.y, cx - 8, cy, 2, c);
+    line(ctx, cx - 8, cy, cx + 8, cy - 8, 2, c);
+    line(ctx, cx + 8, cy, b.x, b.y, 2, c);
+    label(ctx, "ASW", cx, cy + 24, c);
+  },
+  analog_switch_spdt(ctx, element) {
+    const [cp, cn, common, poleA, poleB] = terminalPoints(element);
+    const c = COLORS.analog_switch;
+    const cx = (common.x + poleA.x) / 2;
+    const cy = (poleA.y + poleB.y) / 2;
+    line(ctx, cp.x, cp.y, cx - 18, cy - 14, 2, c);
+    line(ctx, cn.x, cn.y, cx - 18, cy + 14, 2, c);
+    line(ctx, common.x, common.y, cx - 8, cy, 2, c);
+    line(ctx, cx - 8, cy, cx + 8, cy - 8, 2, c);
+    line(ctx, cx + 8, cy, poleA.x, poleA.y, 2, c);
+    line(ctx, cx + 8, cy, poleB.x, poleB.y, 2, c);
+    label(ctx, "ASW", cx, cy + 24, c);
+  },
+  analog_mux_2to1(ctx, element) {
+    const [selectPlus, selectMinus, inputA, inputB, output] = terminalPoints(element);
+    const c = COLORS.analog_switch;
+    const left = (selectPlus.x + inputA.x) / 2;
+    const right = (inputA.x + inputB.x) / 2;
+    const cy = (inputA.y + inputB.y) / 2;
+    line(ctx, selectPlus.x, selectPlus.y, left - 18, cy - 14, 2, c);
+    line(ctx, selectMinus.x, selectMinus.y, left - 18, cy + 14, 2, c);
+    line(ctx, inputA.x, inputA.y, right - 16, cy - 10, 2, c);
+    line(ctx, inputB.x, inputB.y, right - 16, cy + 10, 2, c);
+    ctx.strokeStyle = c;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(left - 18, cy - 20, right - left + 4, 40);
+    line(ctx, right - 14, cy, output.x, output.y, 2, c);
+    label(ctx, "A", left - 8, cy - 6, c);
+    label(ctx, "B", left - 8, cy + 13, c);
+    label(ctx, "MUX", (left + right) / 2, cy + 5, c);
+  },
+  analog_mux_2to1_single_ended(ctx, element) { drawAnalogMux(ctx, element, 1); },
+  analog_mux_4to1(ctx, element) { drawAnalogMux(ctx, element, 2); },
+  analog_mux_8to1(ctx, element) { drawAnalogMux(ctx, element, 3); },
+  analog_mux_16to1(ctx, element) { drawAnalogMux(ctx, element, 4); },
+  analog_mux_32to1(ctx, element) { drawAnalogMux(ctx, element, 5); },
+  analog_mux_64to1(ctx, element) { drawAnalogMux(ctx, element, 6); },
+  schmitt_trigger(ctx, element) { symbols.comparator(ctx, element); },
   switch(ctx, element) {
     const [x1, y1, x2, y2] = endpoints(element);
     const closed = element.params.closed === 1;
@@ -630,6 +886,25 @@ const symbols = {
     circle(ctx, cx - 8, cy - 8, 6, COLORS.vactrol);
     line(ctx, cx - 6, cy + 2, cx + 6, cy + 12, 2, COLORS.vactrol);
     label(ctx, "VTL", cx, cy + 22, COLORS.vactrol);
+  },
+  phototransistor_opto(ctx, element) {
+    const [ledAnode, ledCathode, collector, emitter] = terminalPoints(element);
+    const cx = (ledAnode.x + collector.x) / 2;
+    const cy = (ledAnode.y + ledCathode.y) / 2;
+    const c = "#d8b8ff";
+    ctx.strokeStyle = c;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(cx - 24, cy - 22, 48, 64);
+    line(ctx, ledAnode.x, ledAnode.y, cx - 24, cy - 10, 2, c);
+    line(ctx, ledCathode.x, ledCathode.y, cx - 24, cy + 10, 2, c);
+    line(ctx, collector.x, collector.y, cx + 16, cy - 12, 2, c);
+    line(ctx, emitter.x, emitter.y, cx + 16, cy + 16, 2, c);
+    line(ctx, cx - 8, cy - 8, cx + 6, cy + 8, 2, c);
+    line(ctx, cx + 2, cy + 4, cx + 6, cy + 8, 2, c);
+    line(ctx, cx + 6, cy + 8, cx + 1, cy + 7, 2, c);
+    line(ctx, cx - 16, cy + 18, cx - 8, cy + 12, 2, c);
+    line(ctx, cx - 8, cy + 12, cx - 10, cy + 19, 2, c);
+    label(ctx, "OPTO", cx, cy + 36, c);
   },
   transformer(ctx, element) {
     const posts = transformerPosts(element);

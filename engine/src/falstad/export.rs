@@ -61,14 +61,20 @@ fn match_preset(kind: &str, params: &HashMap<String, f64>) -> Option<&'static st
     for preset in models::presets_for(kind) {
         let display_keys = ["color_r", "color_g", "color_b", "max_brightness_current_a"];
         let accepted = |key: &str| {
-            preset.params.iter().any(|(preset_key, _)| *preset_key == key)
+            preset
+                .params
+                .iter()
+                .any(|(preset_key, _)| *preset_key == key)
                 || (kind == "led" && display_keys.contains(&key))
         };
         if params.keys().any(|key| !accepted(key)) {
             continue;
         }
         let matches = preset.params.iter().all(|(key, value)| {
-            params.get(*key).copied().or_else(|| defaults.get(*key).copied())
+            params
+                .get(*key)
+                .copied()
+                .or_else(|| defaults.get(*key).copied())
                 .is_some_and(|stored| is_close(stored, *value))
         });
         if matches {
@@ -117,7 +123,9 @@ fn custom_diode_model_line(
         !defaults.contains_key(key)
             && !(element.kind == "led" && display_keys.contains(&key.as_str()))
     }) {
-        return Err(SkipOrEmit::Skip("unknown diode model parameters cannot be exported".to_string()));
+        return Err(SkipOrEmit::Skip(
+            "unknown diode model parameters cannot be exported".to_string(),
+        ));
     }
     let mut values = HashMap::new();
     for spec in models::model_spec(&element.kind).unwrap().params {
@@ -125,7 +133,10 @@ fn custom_diode_model_line(
             .or_else(|| defaults.get(spec.key).copied())
             .ok_or_else(|| SkipOrEmit::Skip(format!("missing {} model parameter", spec.key)))?;
         if models::check_model_param_value(&element.kind, spec, value).is_some() {
-            return Err(SkipOrEmit::Skip(format!("invalid {} model parameter", spec.key)));
+            return Err(SkipOrEmit::Skip(format!(
+                "invalid {} model parameter",
+                spec.key
+            )));
         }
         values.insert(spec.key, value);
     }
@@ -145,16 +156,24 @@ fn custom_bjt_model_line(element: &CircuitElement) -> Result<Option<(String, Str
         return Ok(None);
     }
     let defaults = default_params("bjt");
-    let is_a = param(element, "is_a").or_else(|| defaults.get("is_a").copied())
+    let is_a = param(element, "is_a")
+        .or_else(|| defaults.get("is_a").copied())
         .ok_or_else(|| SkipOrEmit::Skip("missing BJT saturation current".to_string()))?;
-    let emission = param(element, "emission").or_else(|| defaults.get("emission").copied())
+    let emission = param(element, "emission")
+        .or_else(|| defaults.get("emission").copied())
         .ok_or_else(|| SkipOrEmit::Skip("missing BJT emission coefficient".to_string()))?;
     let spec = models::model_spec("bjt").unwrap();
     for key in ["is_a", "emission"] {
         let value = if key == "is_a" { is_a } else { emission };
-        let parameter = spec.params.iter().find(|parameter| parameter.key == key).unwrap();
+        let parameter = spec
+            .params
+            .iter()
+            .find(|parameter| parameter.key == key)
+            .unwrap();
         if models::check_model_param_value("bjt", parameter, value).is_some() {
-            return Err(SkipOrEmit::Skip(format!("invalid BJT {key} model parameter")));
+            return Err(SkipOrEmit::Skip(format!(
+                "invalid BJT {key} model parameter"
+            )));
         }
     }
     let default_is = defaults["is_a"];
@@ -163,7 +182,11 @@ fn custom_bjt_model_line(element: &CircuitElement) -> Result<Option<(String, Str
         return Ok(None);
     }
     let name = escape_custom_description(&format!("electrow-{}", element.id));
-    let line = format!("32 {name} 0 {} 0 0 1.5 0 0 2 {} 1 0 0 1", fmt_number(is_a), fmt_number(emission));
+    let line = format!(
+        "32 {name} 0 {} 0 0 1.5 0 0 2 {} 1 0 0 1",
+        fmt_number(is_a),
+        fmt_number(emission)
+    );
     Ok(Some((name, line)))
 }
 
@@ -179,7 +202,9 @@ fn diode_export_line(element: &CircuitElement, geometry: &Geometry) -> Result<St
         if element.kind == "led" {
             let defaults = default_params("led");
             let color = ["color_r", "color_g", "color_b"].map(|key| {
-                param(element, key).or_else(|| defaults.get(key).copied()).unwrap_or(0.0)
+                param(element, key)
+                    .or_else(|| defaults.get(key).copied())
+                    .unwrap_or(0.0)
             });
             let max_current = param(element, "max_brightness_current_a")
                 .or_else(|| defaults.get("max_brightness_current_a").copied())
@@ -205,7 +230,9 @@ fn diode_export_line(element: &CircuitElement, geometry: &Geometry) -> Result<St
     if element.kind == "led" {
         let defaults = default_params("led");
         let color = ["color_r", "color_g", "color_b"].map(|key| {
-            param(element, key).or_else(|| defaults.get(key).copied()).unwrap_or(0.0)
+            param(element, key)
+                .or_else(|| defaults.get(key).copied())
+                .unwrap_or(0.0)
         });
         let max_current = param(element, "max_brightness_current_a")
             .or_else(|| defaults.get("max_brightness_current_a").copied())
@@ -218,7 +245,10 @@ fn diode_export_line(element: &CircuitElement, geometry: &Geometry) -> Result<St
         }
         return Ok(format!(
             "{token} {x1} {y1} {x2} {y2} 2 {name} {} {} {} {}",
-            fmt_number(color[0]), fmt_number(color[1]), fmt_number(color[2]), fmt_number(max_current)
+            fmt_number(color[0]),
+            fmt_number(color[1]),
+            fmt_number(color[2]),
+            fmt_number(max_current)
         ));
     }
     Ok(format!("{token} {x1} {y1} {x2} {y2} 2 {name}"))
@@ -310,7 +340,96 @@ fn pulse_source_line(element: &CircuitElement, geometry: &Geometry) -> Result<St
     ))
 }
 
-fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
+fn controlled_source_text_line(
+    element: &CircuitElement,
+    elements: &[CircuitElement],
+    geometry: &Geometry,
+) -> Result<String, SkipOrEmit> {
+    let allowed_flags = if matches!(element.kind.as_str(), "ccvs" | "cccs") {
+        3
+    } else {
+        1
+    };
+    if geometry.flags & !allowed_flags != 0 {
+        return Err(SkipOrEmit::Skip(
+            "controlled-source orientation flags cannot be represented in Falstad text".to_string(),
+        ));
+    }
+    let gain = param(element, "gain").unwrap_or(1.0);
+    let offset = match element.kind.as_str() {
+        "vcvs" | "ccvs" => param(element, "offset_v").unwrap_or(0.0),
+        _ => param(element, "offset_a").unwrap_or(0.0),
+    };
+    if gain.abs() > 1e12 || offset.abs() > 1e12 {
+        return Err(SkipOrEmit::Skip(
+            "controlled-source gain or offset exceeds the supported range".to_string(),
+        ));
+    }
+    let (coefficient, constant) = match element.kind.as_str() {
+        "vccs" | "cccs" => (-gain, -offset),
+        _ => (gain, offset),
+    };
+    let (input_type, input) = if matches!(element.kind.as_str(), "vcvs" | "vccs") {
+        (if element.kind == "vcvs" { "212" } else { "213" }, "(a-b)")
+    } else {
+        let control_id = element.control_element_id.as_deref().ok_or_else(|| {
+            SkipOrEmit::Skip("missing controlling voltage-source reference".to_string())
+        })?;
+        let source = elements
+            .iter()
+            .find(|candidate| candidate.id == control_id)
+            .ok_or_else(|| {
+                SkipOrEmit::Skip("controlling voltage-source reference does not exist".to_string())
+            })?;
+        if !matches!(source.kind.as_str(), "voltage_source" | "vcvs") {
+            return Err(SkipOrEmit::Skip(
+                "controlling reference must be a voltage source or VCVS".to_string(),
+            ));
+        }
+        let source_posts = crate::import_common::post_points(source).map_err(|reason| {
+            SkipOrEmit::Skip(format!("invalid controlling source geometry: {reason}"))
+        })?;
+        let control_posts =
+            crate::import_common::controlled_current_input_posts(element).map_err(|reason| {
+                SkipOrEmit::Skip(format!("invalid current-control geometry: {reason}"))
+            })?;
+        if source_posts.get(..2) != Some(&control_posts[..]) {
+            return Err(SkipOrEmit::Skip("current-control pins must coincide with the referenced voltage source or VCVS output pins in the same orientation".to_string()));
+        }
+        (if element.kind == "ccvs" { "214" } else { "215" }, "a")
+    };
+    let expression = if constant == 0.0 {
+        format!("{}*{}", fmt_number(coefficient), input)
+    } else if constant < 0.0 {
+        format!(
+            "{}*{}-{}",
+            fmt_number(coefficient),
+            input,
+            fmt_number(-constant)
+        )
+    } else {
+        format!(
+            "{}*{}+{}",
+            fmt_number(coefficient),
+            input,
+            fmt_number(constant)
+        )
+    };
+    let flags = if matches!(element.kind.as_str(), "ccvs" | "cccs") {
+        geometry.flags | 2
+    } else {
+        geometry.flags
+    };
+    Ok(format!(
+        "{input_type} {} {} {} {} {flags} 2 {expression}",
+        geometry.x1, geometry.y1, geometry.x2, geometry.y2
+    ))
+}
+
+fn emit_element_line(
+    element: &CircuitElement,
+    elements: &[CircuitElement],
+) -> Result<String, SkipOrEmit> {
     let geometry = element
         .geometry
         .as_ref()
@@ -318,6 +437,9 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
     geometry_line_checks(geometry)?;
 
     match element.kind.as_str() {
+        "vcvs" | "vccs" | "ccvs" | "cccs" => {
+            controlled_source_text_line(element, elements, geometry)
+        }
         "scr" => {
             let unsupported_params = [
                 ("gate_forward_voltage_v", 0.6),
@@ -326,23 +448,38 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
                 ("off_conductance_s", 1e-9),
             ];
             if unsupported_params.iter().any(|(key, default)| {
-                param(element, key).is_some_and(|value| (value - default).abs() > 1e-12 * default.abs().max(1.0))
+                param(element, key)
+                    .is_some_and(|value| (value - default).abs() > 1e-12 * default.abs().max(1.0))
             }) {
-                return Err(SkipOrEmit::Skip("custom SCR branch parameters cannot be represented in Falstad text".to_string()));
+                return Err(SkipOrEmit::Skip(
+                    "custom SCR branch parameters cannot be represented in Falstad text"
+                        .to_string(),
+                ));
             }
             let trigger = param(element, "gate_trigger_current_a").unwrap_or(1e-3);
             let holding = param(element, "holding_current_a").unwrap_or(5e-3);
             let gate_resistance = param(element, "gate_resistance_ohm").unwrap_or(100.0);
-            if !trigger.is_finite() || trigger <= 0.0 || !holding.is_finite() || holding <= 0.0
-                || !gate_resistance.is_finite() || gate_resistance <= 0.0
+            if !trigger.is_finite()
+                || trigger <= 0.0
+                || !holding.is_finite()
+                || holding <= 0.0
+                || !gate_resistance.is_finite()
+                || gate_resistance <= 0.0
             {
-                return Err(SkipOrEmit::Skip("SCR threshold and gate resistance parameters must be positive".to_string()));
+                return Err(SkipOrEmit::Skip(
+                    "SCR threshold and gate resistance parameters must be positive".to_string(),
+                ));
             }
             Ok(format!(
                 "177 {} {} {} {} {} 0 0 {} {} {}",
-                geometry.x1, geometry.y1, geometry.x2, geometry.y2,
+                geometry.x1,
+                geometry.y1,
+                geometry.x2,
+                geometry.y2,
                 geometry.flags | 1,
-                fmt_number(trigger), fmt_number(holding), fmt_number(gate_resistance)
+                fmt_number(trigger),
+                fmt_number(holding),
+                fmt_number(gate_resistance)
             ))
         }
         "wire" => Ok(format!(
@@ -616,10 +753,18 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
                 return Err(SkipOrEmit::Skip("inductance must be positive".to_string()));
             }
             let flags = (geometry.flags & !2)
-                | if param(element, "integration_mode").unwrap_or(0.0) == 1.0 { 2 } else { 0 };
+                | if param(element, "integration_mode").unwrap_or(0.0) == 1.0 {
+                    2
+                } else {
+                    0
+                };
             Ok(format!(
                 "l {} {} {} {} {} {} 0 {} {}",
-                geometry.x1, geometry.y1, geometry.x2, geometry.y2, flags,
+                geometry.x1,
+                geometry.y1,
+                geometry.x2,
+                geometry.y2,
+                flags,
                 fmt_number(inductance),
                 fmt_number(param(element, "initial_current_a").unwrap_or(0.0)),
                 fmt_number(param(element, "saturation_current_a").unwrap_or(0.0))
@@ -651,7 +796,10 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
                 fmt_number(inductance),
                 fmt_number(ratio),
                 fmt_number(param(element, "initial_primary_current_a").unwrap_or(0.0)),
-                fmt_number(param(element, "initial_secondary_current_a").unwrap_or(0.0) * if flags & 4 != 0 { -1.0 } else { 1.0 }),
+                fmt_number(
+                    param(element, "initial_secondary_current_a").unwrap_or(0.0)
+                        * if flags & 4 != 0 { -1.0 } else { 1.0 }
+                ),
                 fmt_number(coupling)
             ))
         }
@@ -742,6 +890,170 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
                 fmt_number(width)
             ))
         }
+        "delay_buffer" => {
+            let delay = param(element, "delay_s").unwrap_or(0.0);
+            let threshold = param(element, "threshold_v").unwrap_or(2.5);
+            let high_voltage = param(element, "high_voltage_v").unwrap_or(5.0);
+            if delay < 0.0 || high_voltage < 0.0 {
+                return Err(SkipOrEmit::Skip(
+                    "delay-buffer delay and high voltage must be nonnegative".to_string(),
+                ));
+            }
+            Ok(format!(
+                "422 {} {} {} {} {} {} {} {}",
+                geometry.x1,
+                geometry.y1,
+                geometry.x2,
+                geometry.y2,
+                geometry.flags,
+                fmt_number(delay),
+                fmt_number(threshold),
+                fmt_number(high_voltage)
+            ))
+        }
+        "current_conveyor" => {
+            let gain = param(element, "gain").unwrap_or(1.0);
+            if !gain.is_finite() || gain.abs() > 1e6 {
+                return Err(SkipOrEmit::Skip(
+                    "current-conveyor gain must be finite with magnitude at most 1e6".to_string(),
+                ));
+            }
+            Ok(format!(
+                "179 {} {} {} {} {} {}",
+                geometry.x1,
+                geometry.y1,
+                geometry.x2,
+                geometry.y2,
+                geometry.flags,
+                fmt_number(gain)
+            ))
+        }
+        "timer_555" => Ok(format!(
+            "165 {} {} {} {} {}",
+            geometry.x1, geometry.y1, geometry.x2, geometry.y2, geometry.flags
+        )),
+        "analog_switch_spst" | "analog_switch_spdt" => {
+            let ron = param(element, "on_resistance_ohm").unwrap_or(1.0);
+            let roff = param(element, "off_resistance_ohm").unwrap_or(1e9);
+            let on = param(element, "threshold_on_v").unwrap_or(2.0);
+            let off = param(element, "threshold_off_v").unwrap_or(0.8);
+            let invert = param(element, "invert_control").unwrap_or(0.0) == 1.0;
+            let pulldown = param(element, "pulldown").unwrap_or(0.0) == 1.0;
+            let swap = param(element, "swap_poles").unwrap_or(0.0) == 1.0;
+            if !ron.is_finite() || ron <= 0.0 || !roff.is_finite() || roff <= 0.0 {
+                return Err(SkipOrEmit::Skip(
+                    "analog-switch resistances must be finite and positive".to_string(),
+                ));
+            }
+            if !on.is_finite() || on != off {
+                return Err(SkipOrEmit::Skip(
+                    "CircuitJS uses one analog-switch threshold; hysteresis cannot be exported"
+                        .to_string(),
+                ));
+            }
+            let mut flags = geometry.flags & !3;
+            if if element.kind == "analog_switch_spdt" {
+                invert == swap
+            } else {
+                invert
+            } {
+                flags |= 1;
+            }
+            if pulldown {
+                flags |= 2;
+            }
+            let type_id = if element.kind == "analog_switch_spdt" {
+                160
+            } else {
+                159
+            };
+            Ok(format!(
+                "{type_id} {} {} {} {} {flags} {} {} {}",
+                geometry.x1,
+                geometry.y1,
+                geometry.x2,
+                geometry.y2,
+                fmt_number(ron),
+                fmt_number(roff),
+                fmt_number(on)
+            ))
+        }
+        "analog_mux_2to1_single_ended"
+        | "analog_mux_4to1"
+        | "analog_mux_8to1"
+        | "analog_mux_16to1"
+        | "analog_mux_32to1"
+        | "analog_mux_64to1" => {
+            let ron = param(element, "on_resistance_ohm").unwrap_or(1.0);
+            let roff = param(element, "off_resistance_ohm").unwrap_or(1e9);
+            let on = param(element, "threshold_on_v").unwrap_or(2.0);
+            let off = param(element, "threshold_off_v").unwrap_or(0.8);
+            if !ron.is_finite() || ron <= 0.0 || !roff.is_finite() || roff <= 0.0 {
+                return Err(SkipOrEmit::Skip(
+                    "analog-mux resistances must be finite and positive".to_string(),
+                ));
+            }
+            if !on.is_finite() || on != off {
+                return Err(SkipOrEmit::Skip(
+                    "CircuitJS uses one analog-mux threshold; hysteresis cannot be exported"
+                        .to_string(),
+                ));
+            }
+            let select_bits = match element.kind.as_str() {
+                "analog_mux_16to1" => 4,
+                "analog_mux_32to1" => 5,
+                "analog_mux_64to1" => 6,
+                "analog_mux_8to1" => 3,
+                "analog_mux_2to1_single_ended" => 1,
+                _ => 2,
+            };
+            Ok(format!(
+                "432 {} {} {} {} {} {select_bits} {} {} {}",
+                geometry.x1,
+                geometry.y1,
+                geometry.x2,
+                geometry.y2,
+                geometry.flags,
+                fmt_number(ron),
+                fmt_number(roff),
+                fmt_number(on)
+            ))
+        }
+        "opamp" => {
+            let defaults = default_params("opamp");
+            for key in [
+                "output_resistance_ohm",
+                "gain_bandwidth_hz",
+                "slew_rate_v_per_s",
+                "invert_inputs",
+            ] {
+                let expected = defaults.get(key).copied().unwrap_or(0.0);
+                if !is_close(param(element, key).unwrap_or(expected), expected) {
+                    return Err(SkipOrEmit::Skip(format!(
+                        "op-amp {key} is not represented by CircuitJS"
+                    )));
+                }
+            }
+            let max_output = param(element, "output_max_v").unwrap_or(15.0);
+            let min_output = param(element, "output_min_v").unwrap_or(-15.0);
+            let gain = param(element, "open_loop_gain").unwrap_or(100_000.0);
+            if min_output >= max_output || !(0.0..=1e6).contains(&gain) || gain == 0.0 {
+                return Err(SkipOrEmit::Skip(
+                    "op-amp limits or gain are outside the CircuitJS format".to_string(),
+                ));
+            }
+            Ok(format!(
+                "a {} {} {} {} {} {} {} 1000000 0 0 {}",
+                geometry.x1,
+                geometry.y1,
+                geometry.x2,
+                geometry.y2,
+                geometry.flags,
+                fmt_number(max_output),
+                fmt_number(min_output),
+                fmt_number(gain)
+            ))
+        }
         "diode" | "led" | "zener" => diode_export_line(element, geometry),
         "tunnel_diode" => Ok(format!(
             "175 {} {} {} {} {}",
@@ -755,7 +1067,10 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
             }
             let pnp_token = if pnp != 0.0 { "-1" } else { "1" };
             let model = custom_bjt_model_line(element)?;
-            let model_suffix = model.as_ref().map(|(name, _)| format!(" {name}")).unwrap_or_default();
+            let model_suffix = model
+                .as_ref()
+                .map(|(name, _)| format!(" {name}"))
+                .unwrap_or_default();
             Ok(format!(
                 "t {} {} {} {} 0 {pnp_token} 0 0 {}{model_suffix}",
                 geometry.x1,
@@ -808,8 +1123,15 @@ fn emit_element_line(element: &CircuitElement) -> Result<String, SkipOrEmit> {
             let position = if closed != 0.0 { 0 } else { 1 };
             Ok(format!(
                 "s {} {} {} {} 0 {position} {}",
-                geometry.x1, geometry.y1, geometry.x2, geometry.y2,
-                if param(element, "momentary").unwrap_or(0.0) == 1.0 { "true" } else { "false" }
+                geometry.x1,
+                geometry.y1,
+                geometry.x2,
+                geometry.y2,
+                if param(element, "momentary").unwrap_or(0.0) == 1.0 {
+                    "true"
+                } else {
+                    "false"
+                }
             ))
         }
         _ => Err(SkipOrEmit::Skip(
@@ -844,7 +1166,7 @@ pub fn export_falstad_text(document: &CircuitDocument) -> FalstadExport {
     let mut skipped = Vec::new();
 
     for element in &document.elements {
-        match emit_element_line(element) {
+        match emit_element_line(element, &document.elements) {
             Ok(line) => {
                 if let Ok(Some((_, model_line))) = custom_diode_model_line(element) {
                     lines.push(model_line);
@@ -877,12 +1199,19 @@ mod tests {
     #[test]
     fn inductor_initial_current_integration_and_saturation_round_trip() {
         for mode in [0.0, 1.0] {
-            let mut inductor = el("inductor", "l1", 0, 0, 100, 0,
+            let mut inductor = el(
+                "inductor",
+                "l1",
+                0,
+                0,
+                100,
+                0,
                 HashMap::from([
                     ("inductance_h".to_string(), 0.1),
                     ("initial_current_a".to_string(), -0.3),
                     ("integration_mode".to_string(), mode),
-                ]));
+                ]),
+            );
             // Parameter state overrides stale imported geometry flags.
             inductor.geometry.as_mut().unwrap().flags = if mode == 0.0 { 2 } else { 0 };
             let exported = export_falstad_text(&document(vec![inductor.clone()]));
@@ -891,22 +1220,130 @@ mod tests {
             let params = &imported.document.elements[0].params;
             assert_eq!(params["initial_current_a"], -0.3);
             assert_eq!(params["integration_mode"], mode);
-            inductor.params.insert("saturation_current_a".to_string(), 0.5);
+            inductor
+                .params
+                .insert("saturation_current_a".to_string(), 0.5);
             let exported = export_falstad_text(&document(vec![inductor]));
             assert!(exported.skipped.is_empty());
             let imported = crate::falstad::parse_falstad_text(&exported.text).unwrap();
-            assert_eq!(imported.document.elements[0].params["saturation_current_a"], 0.5);
+            assert_eq!(
+                imported.document.elements[0].params["saturation_current_a"],
+                0.5
+            );
         }
     }
 
     #[test]
     fn text_switch_export_explicitly_skips_unrepresentable_contact_resistance() {
-        let switch = el("switch", "sw", 0, 0, 100, 0, HashMap::from([
-            ("closed".to_string(), 1.0), ("resistance_ohm".to_string(), 0.2),
-        ]));
+        let switch = el(
+            "switch",
+            "sw",
+            0,
+            0,
+            100,
+            0,
+            HashMap::from([
+                ("closed".to_string(), 1.0),
+                ("resistance_ohm".to_string(), 0.2),
+            ]),
+        );
         let exported = export_falstad_text(&document(vec![switch]));
         assert_eq!(exported.skipped.len(), 1);
         assert!(exported.skipped[0].reason.contains("contact resistance"));
+    }
+
+    #[test]
+    fn controlled_sources_round_trip_text_gains_offsets_and_branch_links() {
+        let mut voltage_source = el(
+            "voltage_source",
+            "sense",
+            300,
+            100,
+            300,
+            132,
+            props(&[("voltage_v", 1.0)]),
+        );
+        voltage_source.nodes = vec!["sense+".into(), "sense-".into()];
+
+        let mut vcvs = el(
+            "vcvs",
+            "vcvs",
+            100,
+            100,
+            164,
+            132,
+            props(&[("gain", 2.0), ("offset_v", 1.25)]),
+        );
+        vcvs.nodes = vec!["out+".into(), "out-".into(), "in+".into(), "in-".into()];
+        let mut vccs = el(
+            "vccs",
+            "vccs",
+            200,
+            100,
+            264,
+            132,
+            props(&[("gain", -0.5), ("offset_a", 0.02)]),
+        );
+        vccs.nodes = vec!["out2+".into(), "out2-".into(), "in2+".into(), "in2-".into()];
+
+        let mut ccvs = el(
+            "ccvs",
+            "ccvs",
+            164,
+            100,
+            228,
+            132,
+            props(&[("gain", 4.0), ("offset_v", -3.0)]),
+        );
+        ccvs.nodes = vec!["ccvs+".into(), "ccvs-".into()];
+        ccvs.control_element_id = Some("vcvs".into());
+        let mut cccs = el(
+            "cccs",
+            "cccs",
+            300,
+            100,
+            364,
+            132,
+            props(&[("gain", -3.0), ("offset_a", -0.04)]),
+        );
+        cccs.nodes = vec!["cccs+".into(), "cccs-".into()];
+        cccs.control_element_id = Some("sense".into());
+
+        let document = document(vec![voltage_source, vcvs, vccs, ccvs, cccs]);
+        let exported = export_falstad_text(&document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported
+            .text
+            .contains("212 100 100 164 132 0 2 2*(a-b)+1.25"));
+        assert!(exported
+            .text
+            .contains("213 200 100 264 132 0 2 0.5*(a-b)-0.02"));
+        assert!(exported.text.contains("214 164 100 228 132 2 2 4*a-3"));
+        assert!(exported.text.contains("215 300 100 364 132 2 2 3*a+0.04"));
+
+        let imported = crate::falstad::parse_falstad_text(&exported.text).unwrap();
+        assert!(
+            imported.unsupported.is_empty(),
+            "{:?}",
+            imported.unsupported
+        );
+        let by_kind: HashMap<_, _> = imported
+            .document
+            .elements
+            .iter()
+            .filter(|item| matches!(item.kind.as_str(), "vcvs" | "vccs" | "ccvs" | "cccs"))
+            .map(|item| (item.kind.as_str(), item))
+            .collect();
+        assert_eq!(by_kind["vcvs"].params["gain"], 2.0);
+        assert_eq!(by_kind["vcvs"].params["offset_v"], 1.25);
+        assert_eq!(by_kind["vccs"].params["gain"], -0.5);
+        assert_eq!(by_kind["vccs"].params["offset_a"], 0.02);
+        assert_eq!(by_kind["ccvs"].params["gain"], 4.0);
+        assert_eq!(by_kind["ccvs"].params["offset_v"], -3.0);
+        assert_eq!(by_kind["ccvs"].control_element_id.as_deref(), Some("e2"));
+        assert_eq!(by_kind["cccs"].params["gain"], -3.0);
+        assert_eq!(by_kind["cccs"].params["offset_a"], -0.04);
+        assert_eq!(by_kind["cccs"].control_element_id.as_deref(), Some("e1"));
     }
 
     fn document(elements: Vec<CircuitElement>) -> CircuitDocument {
@@ -944,6 +1381,7 @@ mod tests {
             }),
             winding_description: None,
             relay_id: None,
+            control_element_id: None,
         }
     }
 
@@ -1556,7 +1994,12 @@ mod tests {
         assert!(export.text.contains("34 electrow-d1 0 1e-10"));
         let import = crate::falstad::parse_falstad_text(&export.text).unwrap();
         assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
-        let diode = import.document.elements.iter().find(|element| element.kind == "diode").unwrap();
+        let diode = import
+            .document
+            .elements
+            .iter()
+            .find(|element| element.kind == "diode")
+            .unwrap();
         assert_eq!(diode.params["is_a"], 1e-10);
         assert_eq!(diode.params["emission"], 1.0);
         assert_eq!(diode.params["series_resistance_ohm"], 0.0);

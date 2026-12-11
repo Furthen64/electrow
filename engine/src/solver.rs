@@ -108,6 +108,7 @@ pub struct Element {
     pub params: HashMap<String, f64>,
     pub winding_description: Option<String>,
     pub relay_id: Option<String>,
+    pub control_element_id: Option<String>,
 }
 
 impl Element {
@@ -125,6 +126,7 @@ impl Element {
             params,
             winding_description,
             relay_id: None,
+            control_element_id: None,
         }
     }
 
@@ -178,6 +180,43 @@ impl Element {
                     parameter: "dropout_current_a".to_string(),
                 });
             }
+        }
+        if matches!(self.kind.as_str(), "opamp" | "opamp_powered")
+            && self.params.get("output_min_v").copied().unwrap_or(-15.0)
+                >= self.params.get("output_max_v").copied().unwrap_or(15.0)
+        {
+            return Err(Diagnostic::InvalidValue {
+                element_id: self.id.clone(),
+                parameter: "output_min_v/output_max_v".to_string(),
+            });
+        }
+        if matches!(self.kind.as_str(), "comparator" | "schmitt_trigger")
+            && self.params.get("low_output_v").copied().unwrap_or(0.0)
+                >= self.params.get("high_output_v").copied().unwrap_or(5.0)
+        {
+            return Err(Diagnostic::InvalidValue {
+                element_id: self.id.clone(),
+                parameter: "low_output_v/high_output_v".to_string(),
+            });
+        }
+        if matches!(
+            self.kind.as_str(),
+            "analog_switch_spst"
+                | "analog_switch_spdt"
+                | "analog_mux_2to1"
+                | "analog_mux_2to1_single_ended"
+                | "analog_mux_4to1"
+                | "analog_mux_8to1"
+                | "analog_mux_16to1"
+                | "analog_mux_32to1"
+                | "analog_mux_64to1"
+        ) && self.params.get("threshold_off_v").copied().unwrap_or(0.8)
+            > self.params.get("threshold_on_v").copied().unwrap_or(2.0)
+        {
+            return Err(Diagnostic::InvalidValue {
+                element_id: self.id.clone(),
+                parameter: "threshold_off_v/threshold_on_v".to_string(),
+            });
         }
         Ok(())
     }
@@ -355,6 +394,67 @@ impl Matrix {
         self.b[row] = voltage;
     }
 
+    fn stamp_vcvs(
+        &mut self,
+        a: usize,
+        b: usize,
+        control_a: usize,
+        control_b: usize,
+        gain: f64,
+        index: usize,
+        offset: f64,
+    ) {
+        let row = self.node_count - 1 + index;
+        if let Some(i) = self.node_row(a) {
+            self.a[i][row] += 1.0;
+            self.a[row][i] += 1.0;
+        }
+        if let Some(i) = self.node_row(b) {
+            self.a[i][row] -= 1.0;
+            self.a[row][i] -= 1.0;
+        }
+        if let Some(i) = self.node_row(control_a) {
+            self.a[row][i] -= gain;
+        }
+        if let Some(i) = self.node_row(control_b) {
+            self.a[row][i] += gain;
+        }
+        self.b[row] = offset;
+    }
+
+    fn stamp_cccs(&mut self, a: usize, b: usize, gain: f64, control_index: usize) {
+        let column = self.node_count - 1 + control_index;
+        if let Some(i) = self.node_row(a) {
+            self.a[i][column] += gain;
+        }
+        if let Some(i) = self.node_row(b) {
+            self.a[i][column] -= gain;
+        }
+    }
+
+    fn stamp_ccvs(
+        &mut self,
+        a: usize,
+        b: usize,
+        gain: f64,
+        index: usize,
+        control_index: usize,
+        offset: f64,
+    ) {
+        let row = self.node_count - 1 + index;
+        let column = self.node_count - 1 + control_index;
+        if let Some(i) = self.node_row(a) {
+            self.a[i][row] += 1.0;
+            self.a[row][i] += 1.0;
+        }
+        if let Some(i) = self.node_row(b) {
+            self.a[i][row] -= 1.0;
+            self.a[row][i] -= 1.0;
+        }
+        self.a[row][column] -= gain;
+        self.b[row] = offset;
+    }
+
     fn stamp_vccs(&mut self, a: usize, b: usize, control_a: usize, control_b: usize, g: f64) {
         if let Some(i) = self.node_row(a) {
             if let Some(j) = self.node_row(control_a) {
@@ -393,10 +493,28 @@ enum ElementMeta {
     VoltageSource {
         index: usize,
     },
+    NortonAmp {
+        sense_index: usize,
+        output_index: usize,
+    },
+    Timer555 {
+        high: bool,
+        discharge: usize,
+        control: usize,
+        output: usize,
+        vcc: usize,
+        ground: usize,
+    },
     Vactrol {
         g_led: f64,
         ieq_led: f64,
         g_cell: f64,
+    },
+    PhototransistorOpto {
+        g_led: f64,
+        ieq_led: f64,
+        g_photo: f64,
+        ieq_photo: f64,
     },
     CoupledInductor {
         a1: f64,
@@ -469,6 +587,8 @@ pub(crate) fn is_source_kind(kind: &str) -> bool {
     matches!(
         kind,
         "voltage_source"
+            | "vcvs"
+            | "ccvs"
             | "voltage_rail"
             | "variable_rail"
             | "clock_source"
@@ -481,7 +601,34 @@ pub(crate) fn is_source_kind(kind: &str) -> bool {
             | "am_source"
             | "fm_source"
             | "noise_source"
+            | "delay_buffer"
+            | "current_conveyor"
+            | "norton_amp"
     )
+}
+
+fn analog_mux_selected_input(
+    select_voltages: &[f64],
+    previous: usize,
+    threshold_on_v: f64,
+    threshold_off_v: f64,
+) -> usize {
+    select_voltages
+        .iter()
+        .enumerate()
+        .fold(0, |selected, (bit, &control)| {
+            let was_high = previous & (1 << bit) != 0;
+            let is_high = if was_high {
+                control > threshold_off_v
+            } else {
+                control >= threshold_on_v
+            };
+            if is_high {
+                selected | (1 << bit)
+            } else {
+                selected
+            }
+        })
 }
 
 fn is_single_terminal_source(kind: &str) -> bool {
@@ -817,6 +964,14 @@ fn clamp_compliance_vd(previous_vd: f64, vd: f64, max_voltage_v: f64) -> f64 {
     }
 }
 
+fn opamp_pole_fraction(gain_bandwidth_hz: f64, open_loop_gain: f64, dt: f64, dc: bool) -> f64 {
+    if dc || dt <= 0.0 {
+        return 1.0;
+    }
+    let pole_hz = gain_bandwidth_hz / open_loop_gain;
+    1.0 - (-std::f64::consts::TAU * pole_hz * dt).exp()
+}
+
 fn stamp_bjt_junction(
     matrix: &mut Matrix,
     terminals: [usize; 3],
@@ -847,7 +1002,11 @@ fn bjt_avalanche(reverse_voltage: f64, breakdown: f64, test_current: f64, knee: 
     }
     let x = ((reverse_voltage - breakdown) / knee).clamp(-100.0, 100.0);
     let softplus = if x > 40.0 { x } else { (1.0 + x.exp()).ln() };
-    let sigmoid = if x >= 0.0 { 1.0 / (1.0 + (-x).exp()) } else { x.exp() / (1.0 + x.exp()) };
+    let sigmoid = if x >= 0.0 {
+        1.0 / (1.0 + (-x).exp())
+    } else {
+        x.exp() / (1.0 + x.exp())
+    };
     let scale = test_current / std::f64::consts::LN_2;
     (scale * softplus, scale * sigmoid / knee)
 }
@@ -1340,13 +1499,33 @@ impl Circuit {
             return match quantity {
                 "current" | "plate_current" => Some(state.map(|entry| entry.i).unwrap_or(0.0)),
                 "voltage" | "plate_voltage" => {
-                    let plate = self.state.node_voltages.get(&element.nodes[1]).copied().unwrap_or(0.0);
-                    let cathode = self.state.node_voltages.get(&element.nodes[2]).copied().unwrap_or(0.0);
+                    let plate = self
+                        .state
+                        .node_voltages
+                        .get(&element.nodes[1])
+                        .copied()
+                        .unwrap_or(0.0);
+                    let cathode = self
+                        .state
+                        .node_voltages
+                        .get(&element.nodes[2])
+                        .copied()
+                        .unwrap_or(0.0);
                     Some(plate - cathode)
                 }
                 "grid_voltage" => {
-                    let grid = self.state.node_voltages.get(&element.nodes[0]).copied().unwrap_or(0.0);
-                    let cathode = self.state.node_voltages.get(&element.nodes[2]).copied().unwrap_or(0.0);
+                    let grid = self
+                        .state
+                        .node_voltages
+                        .get(&element.nodes[0])
+                        .copied()
+                        .unwrap_or(0.0);
+                    let cathode = self
+                        .state
+                        .node_voltages
+                        .get(&element.nodes[2])
+                        .copied()
+                        .unwrap_or(0.0);
                     Some(grid - cathode)
                 }
                 _ => None,
@@ -1420,6 +1599,16 @@ impl Circuit {
                 "port2_voltage" => Some(state.map(|entry| entry.v2).unwrap_or(0.0)),
                 "current" | "port1_current" => Some(state.map(|entry| entry.i).unwrap_or(0.0)),
                 "port2_current" => Some(state.map(|entry| entry.v3).unwrap_or(0.0)),
+                _ => None,
+            };
+        }
+        if element.kind == "phototransistor_opto" {
+            let state = self.state.elements.get(element_id);
+            return match quantity {
+                "voltage" | "led_voltage" => Some(state.map(|entry| entry.v).unwrap_or(0.0)),
+                "current" | "led_current" => Some(state.map(|entry| entry.i).unwrap_or(0.0)),
+                "collector_voltage" => Some(state.map(|entry| entry.v2).unwrap_or(0.0)),
+                "collector_current" => Some(state.map(|entry| entry.v3).unwrap_or(0.0)),
                 _ => None,
             };
         }
@@ -1756,8 +1945,48 @@ impl Circuit {
         Ok(())
     }
 
+    pub fn set_control_element_id(
+        &mut self,
+        element_id: &str,
+        control_id: String,
+    ) -> Result<(), Diagnostic> {
+        let target = self
+            .elements
+            .iter()
+            .find(|element| element.id == control_id);
+        let source_kind = target
+            .is_some_and(|element| matches!(element.kind.as_str(), "voltage_source" | "vcvs"));
+        let element = self
+            .elements
+            .iter_mut()
+            .find(|element| element.id == element_id)
+            .ok_or_else(|| Diagnostic::InvalidValue {
+                element_id: element_id.to_string(),
+                parameter: "control_element_id".to_string(),
+            })?;
+        if !matches!(element.kind.as_str(), "cccs" | "ccvs")
+            || !source_kind
+            || control_id == element_id
+            || control_id.is_empty()
+            || control_id.len() > 128
+        {
+            return Err(Diagnostic::InvalidValue {
+                element_id: element_id.to_string(),
+                parameter: "control_element_id".to_string(),
+            });
+        }
+        element.control_element_id = Some(control_id);
+        self.refresh_diagnostics();
+        Ok(())
+    }
+
     pub fn analyze(&mut self) {
-        self.dpdt_indices = self.elements.iter().enumerate().filter_map(|(index, element)| (element.kind == "switch_dpdt").then_some(index)).collect();
+        self.dpdt_indices = self
+            .elements
+            .iter()
+            .enumerate()
+            .filter_map(|(index, element)| (element.kind == "switch_dpdt").then_some(index))
+            .collect();
         let profile_start = if self.perf.enabled {
             Some(Instant::now())
         } else {
@@ -1829,12 +2058,23 @@ impl Circuit {
         self.voltage_sources = self
             .elements
             .iter()
-            .filter(|e| {
-                is_source_kind(&e.kind)
-                    && (e.nodes.len() == 2
-                        || (is_single_terminal_source(&e.kind) && e.nodes.len() == 1))
+            .flat_map(|element| {
+                if element.kind == "norton_amp" && element.nodes.len() == 3 {
+                    vec![
+                        format!("{}::sense", element.id),
+                        format!("{}::output", element.id),
+                    ]
+                } else if is_source_kind(&element.kind)
+                    && (element.nodes.len() == 2
+                        || (element.kind == "vcvs" && element.nodes.len() == 4)
+                        || (element.kind == "current_conveyor" && element.nodes.len() == 3)
+                        || (is_single_terminal_source(&element.kind) && element.nodes.len() == 1))
+                {
+                    vec![element.id.clone()]
+                } else {
+                    Vec::new()
+                }
             })
-            .map(|e| e.id.clone())
             .collect();
 
         self.refresh_diagnostics();
@@ -1849,6 +2089,24 @@ impl Circuit {
         for element in &self.elements {
             if let Err(diagnostic) = element.validate() {
                 self.diagnostics.push(diagnostic);
+            }
+            if matches!(element.kind.as_str(), "cccs" | "ccvs") {
+                let referenced_source_exists =
+                    element
+                        .control_element_id
+                        .as_deref()
+                        .is_some_and(|control_id| {
+                            self.elements.iter().any(|candidate| {
+                                candidate.id == control_id
+                                    && matches!(candidate.kind.as_str(), "voltage_source" | "vcvs")
+                            })
+                        });
+                if !referenced_source_exists {
+                    self.diagnostics.push(Diagnostic::InvalidValue {
+                        element_id: element.id.clone(),
+                        parameter: "control_element_id".to_string(),
+                    });
+                }
             }
             if matches!(element.kind.as_str(), "relay_coil" | "relay_contact")
                 && element.relay_id.as_deref().map_or(true, str::is_empty)
@@ -2223,9 +2481,19 @@ impl Circuit {
             + PEAK_I * (voltage / PEAK_V) * peak_exp
             + VALLEY_I * valley_exp
             - offset;
-        let conductance = (if forward_derivative { forward_scale * forward_exp / VT } else { 0.0 })
-            + (if peak_derivative { PEAK_I * peak_exp / PEAK_V * (1.0 - voltage / PEAK_V) } else { 0.0 })
-            + (if valley_derivative { VALLEY_I * valley_exp } else { 0.0 });
+        let conductance = (if forward_derivative {
+            forward_scale * forward_exp / VT
+        } else {
+            0.0
+        }) + (if peak_derivative {
+            PEAK_I * peak_exp / PEAK_V * (1.0 - voltage / PEAK_V)
+        } else {
+            0.0
+        }) + (if valley_derivative {
+            VALLEY_I * valley_exp
+        } else {
+            0.0
+        });
         (current.clamp(-1e9, 1e9), conductance.clamp(-1e9, 1e9))
     }
 
@@ -2252,7 +2520,12 @@ impl Circuit {
         (current, conductance)
     }
 
-    fn varactor_capacitance(voltage: f64, zero_bias_capacitance: f64, junction_voltage: f64, grading: f64) -> f64 {
+    fn varactor_capacitance(
+        voltage: f64,
+        zero_bias_capacitance: f64,
+        junction_voltage: f64,
+        grading: f64,
+    ) -> f64 {
         if voltage >= 0.0 {
             zero_bias_capacitance
         } else {
@@ -2261,7 +2534,12 @@ impl Circuit {
         }
     }
 
-    fn varactor_charge(voltage: f64, zero_bias_capacitance: f64, junction_voltage: f64, grading: f64) -> f64 {
+    fn varactor_charge(
+        voltage: f64,
+        zero_bias_capacitance: f64,
+        junction_voltage: f64,
+        grading: f64,
+    ) -> f64 {
         if voltage >= 0.0 {
             return zero_bias_capacitance * voltage;
         }
@@ -2274,7 +2552,12 @@ impl Circuit {
         }
     }
 
-    fn triode_current(vpk: f64, vgk: f64, amplification_factor: f64, perveance: f64) -> (f64, f64, f64) {
+    fn triode_current(
+        vpk: f64,
+        vgk: f64,
+        amplification_factor: f64,
+        perveance: f64,
+    ) -> (f64, f64, f64) {
         let effective_voltage = vpk + amplification_factor * vgk;
         if effective_voltage <= 0.0 {
             return (0.0, 0.0, 0.0);
@@ -2283,7 +2566,11 @@ impl Circuit {
             return (perveance * 1e6, 0.0, 0.0);
         }
         let slope = 1.5 * perveance * effective_voltage.sqrt();
-        (perveance * effective_voltage.powf(1.5), slope, slope * amplification_factor)
+        (
+            perveance * effective_voltage.powf(1.5),
+            slope,
+            slope * amplification_factor,
+        )
     }
 
     fn vactrol_led_current(voltage: f64) -> (f64, f64) {
@@ -2293,6 +2580,60 @@ impl Circuit {
         let exponent = (voltage / thermal).clamp(-100.0, 50.0);
         let exp = exponent.exp();
         (IS * (exp - 1.0), IS * exp / thermal)
+    }
+
+    fn phototransistor_opto_led_current(voltage: f64) -> (f64, f64) {
+        const IS: f64 = 1.714e-7;
+        const THERMAL: f64 = 4.077 * 0.025865;
+        let exponent = (voltage / THERMAL).clamp(-100.0, 50.0);
+        let exp = exponent.exp();
+        (IS * (exp - 1.0), IS * exp / THERMAL)
+    }
+
+    fn phototransistor_opto_output(element: &Element, led_current: f64, vce: f64) -> (f64, f64) {
+        let ctr = element
+            .params
+            .get("current_transfer_ratio")
+            .copied()
+            .unwrap_or(1.0);
+        let max_current = element
+            .params
+            .get("max_collector_current_a")
+            .copied()
+            .unwrap_or(1e-4);
+        let saturation_voltage = element
+            .params
+            .get("saturation_voltage_v")
+            .copied()
+            .unwrap_or(0.2);
+        let dark_current = element.params.get("dark_current_a").copied().unwrap_or(0.0);
+        let led_current = led_current.max(0.0);
+        let reference_transfer = if led_current <= 0.003 {
+            (-80_000_000_000.0 * led_current.powi(5) + 800_000_000.0 * led_current.powi(4)
+                - 3_000_000.0 * led_current.powi(3)
+                + 5177.2 * led_current.powi(2)
+                + 0.2453 * led_current
+                - 0.00005)
+                * 1.04
+                / 700.0
+        } else {
+            (9_000_000.0 * led_current.powi(5) - 998_113.0 * led_current.powi(4)
+                + 42_174.0 * led_current.powi(3)
+                - 861.32 * led_current.powi(2)
+                + 9.0836 * led_current
+                - 0.0078)
+                * 0.945
+                / 700.0
+        };
+        let target = dark_current + (ctr * reference_transfer.max(0.0)).min(max_current);
+        if vce <= 0.0 {
+            (0.0, 0.0)
+        } else if vce < saturation_voltage {
+            let conductance = target / saturation_voltage;
+            (conductance * vce, conductance)
+        } else {
+            (target, 0.0)
+        }
     }
 
     fn vactrol_target_conductance(element: &Element, led_current: f64) -> f64 {
@@ -2436,21 +2777,48 @@ impl Circuit {
                 "switch_dpdt" => {
                     let position = element.params.get("position").copied().unwrap_or(0.0);
                     let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
-                    let duration = element.params.get("overlap_time_s").copied().unwrap_or(0.001);
-                    let overlap = element.params.get("make_before_break").copied().unwrap_or(0.0) == 1.0
-                        && dt > 0.0 && duration > 0.0 && previous.v5 == 1.0
+                    let duration = element
+                        .params
+                        .get("overlap_time_s")
+                        .copied()
+                        .unwrap_or(0.001);
+                    let overlap = element
+                        .params
+                        .get("make_before_break")
+                        .copied()
+                        .unwrap_or(0.0)
+                        == 1.0
+                        && dt > 0.0
+                        && duration > 0.0
+                        && previous.v5 == 1.0
                         && (previous.g != position || previous.v4 > 0.0);
-                    let resistance = element.params.get("resistance_ohm").copied().unwrap_or(1e-3);
-                    if resistance <= 0.0 || !resistance.is_finite() || !matches!(position, 0.0 | 1.0) {
-                        return Err(Diagnostic::InvalidValue { element_id: element.id.clone(), parameter: "position/resistance_ohm".to_string() });
+                    let resistance = element
+                        .params
+                        .get("resistance_ohm")
+                        .copied()
+                        .unwrap_or(1e-3);
+                    if resistance <= 0.0
+                        || !resistance.is_finite()
+                        || !matches!(position, 0.0 | 1.0)
+                    {
+                        return Err(Diagnostic::InvalidValue {
+                            element_id: element.id.clone(),
+                            parameter: "position/resistance_ohm".to_string(),
+                        });
                     }
                     let conductance = 1.0 / resistance;
-                    for (common, pole_a, pole_b) in [(idxs[0], idxs[1], idxs[2]), (idxs[3], idxs[4], idxs[5])] {
+                    for (common, pole_a, pole_b) in
+                        [(idxs[0], idxs[1], idxs[2]), (idxs[3], idxs[4], idxs[5])]
+                    {
                         if overlap {
                             matrix.stamp_conductance(common, pole_a, conductance);
                             matrix.stamp_conductance(common, pole_b, conductance);
                         } else {
-                            matrix.stamp_conductance(common, if position == 0.0 { pole_a } else { pole_b }, conductance);
+                            matrix.stamp_conductance(
+                                common,
+                                if position == 0.0 { pole_a } else { pole_b },
+                                conductance,
+                            );
                         }
                     }
                     meta.insert(element.id.clone(), ElementMeta::None);
@@ -2485,6 +2853,452 @@ impl Circuit {
                         .unwrap_or(0);
                     matrix.stamp_voltage_source(a, b, voltage, index);
                     meta.insert(element.id.clone(), ElementMeta::VoltageSource { index });
+                }
+                "delay_buffer" => {
+                    let index = self
+                        .voltage_sources
+                        .iter()
+                        .position(|id| id == &element.id)
+                        .unwrap_or(0);
+                    let output = state
+                        .elements
+                        .get(&element.id)
+                        .map(|state| state.v5)
+                        .unwrap_or(0.0);
+                    matrix.stamp_voltage_source(b, 0, output, index);
+                    meta.insert(element.id.clone(), ElementMeta::VoltageSource { index });
+                }
+                "vcvs" => {
+                    let gain = element.params.get("gain").copied().unwrap_or(1.0);
+                    let offset = element.params.get("offset_v").copied().unwrap_or(0.0);
+                    if !gain.is_finite() || !offset.is_finite() || idxs.len() != 4 {
+                        return Err(Diagnostic::InvalidValue {
+                            element_id: element.id.clone(),
+                            parameter: "gain/nodes".to_string(),
+                        });
+                    }
+                    let index = self
+                        .voltage_sources
+                        .iter()
+                        .position(|id| id == &element.id)
+                        .unwrap_or(0);
+                    matrix.stamp_vcvs(a, b, idxs[2], idxs[3], gain, index, offset);
+                    meta.insert(element.id.clone(), ElementMeta::VoltageSource { index });
+                }
+                "current_conveyor" => {
+                    let gain = element.params.get("gain").copied().unwrap_or(1.0);
+                    if !gain.is_finite() || idxs.len() != 3 {
+                        return Err(Diagnostic::InvalidValue {
+                            element_id: element.id.clone(),
+                            parameter: "gain/nodes".to_string(),
+                        });
+                    }
+                    let index = self
+                        .voltage_sources
+                        .iter()
+                        .position(|id| id == &element.id)
+                        .unwrap_or(0);
+                    // The single branch current is Ix. Its voltage-source
+                    // row simultaneously constrains Vx = Vy; the CCCS then
+                    // carries gain × Ix from ground into Z.
+                    matrix.stamp_vcvs(0, idxs[0], 0, idxs[1], 1.0, index, 0.0);
+                    matrix.stamp_cccs(0, idxs[2], gain, index);
+                    meta.insert(element.id.clone(), ElementMeta::VoltageSource { index });
+                }
+                "ota" => {
+                    let bias_current = element
+                        .params
+                        .get("bias_current_a")
+                        .copied()
+                        .unwrap_or(0.001);
+                    let thermal_voltage = element
+                        .params
+                        .get("thermal_voltage_v")
+                        .copied()
+                        .unwrap_or(0.026);
+                    let output_resistance = element
+                        .params
+                        .get("output_resistance_ohm")
+                        .copied()
+                        .unwrap_or(1e9);
+                    if idxs.len() != 3
+                        || bias_current <= 0.0
+                        || thermal_voltage <= 0.0
+                        || output_resistance <= 0.0
+                        || !bias_current.is_finite()
+                        || !thermal_voltage.is_finite()
+                        || !output_resistance.is_finite()
+                    {
+                        return Err(Diagnostic::InvalidValue {
+                            element_id: element.id.clone(),
+                            parameter: "bias current/thermal voltage/output resistance".to_string(),
+                        });
+                    }
+                    let input_voltage = state
+                        .elements
+                        .get(&element.id)
+                        .map(|state| state.v)
+                        .unwrap_or(0.0);
+                    let normalized = (input_voltage / (2.0 * thermal_voltage)).clamp(-40.0, 40.0);
+                    let transfer = normalized.tanh();
+                    let output_current = bias_current * transfer;
+                    let gm = bias_current * (1.0 - transfer * transfer) / (2.0 * thermal_voltage);
+                    matrix.stamp_conductance(idxs[2], 0, 1.0 / output_resistance);
+                    matrix.stamp_vccs(idxs[2], 0, idxs[0], idxs[1], gm);
+                    matrix.stamp_current(idxs[2], 0, output_current - gm * input_voltage);
+                    meta.insert(element.id.clone(), ElementMeta::None);
+                }
+                "norton_amp" => {
+                    let transimpedance = element
+                        .params
+                        .get("transimpedance_ohm")
+                        .copied()
+                        .unwrap_or(1_000_000.0);
+                    if idxs.len() != 3 || transimpedance <= 0.0 || !transimpedance.is_finite() {
+                        return Err(Diagnostic::InvalidValue {
+                            element_id: element.id.clone(),
+                            parameter: "transimpedance_ohm/nodes".to_string(),
+                        });
+                    }
+                    let sense_name = format!("{}::sense", element.id);
+                    let output_name = format!("{}::output", element.id);
+                    let sense_index = self
+                        .voltage_sources
+                        .iter()
+                        .position(|id| id == &sense_name)
+                        .unwrap_or(0);
+                    let output_index = self
+                        .voltage_sources
+                        .iter()
+                        .position(|id| id == &output_name)
+                        .unwrap_or(0);
+                    matrix.stamp_voltage_source(idxs[0], idxs[1], 0.0, sense_index);
+                    matrix.stamp_ccvs(idxs[2], 0, transimpedance, output_index, sense_index, 0.0);
+                    meta.insert(
+                        element.id.clone(),
+                        ElementMeta::NortonAmp {
+                            sense_index,
+                            output_index,
+                        },
+                    );
+                }
+                "timer_555" => {
+                    if idxs.len() != 8 {
+                        return Err(Diagnostic::InvalidValue {
+                            element_id: element.id.clone(),
+                            parameter: "terminal_count".to_string(),
+                        });
+                    }
+                    let discharge = idxs[0];
+                    let vcc = idxs[3];
+                    let control = idxs[4];
+                    let output = idxs[5];
+                    let ground = idxs[7];
+                    matrix.stamp_conductance(vcc, control, 1.0 / 5000.0);
+                    matrix.stamp_conductance(control, ground, 1.0 / 10000.0);
+                    let high = state
+                        .elements
+                        .get(&element.id)
+                        .is_some_and(|state| state.v5 == 1.0);
+                    if !high {
+                        matrix.stamp_conductance(discharge, ground, 1.0 / 10.0);
+                    }
+                    matrix.stamp_conductance(if high { vcc } else { ground }, output, 1.0);
+                    meta.insert(
+                        element.id.clone(),
+                        ElementMeta::Timer555 {
+                            high,
+                            discharge,
+                            control,
+                            output,
+                            vcc,
+                            ground,
+                        },
+                    );
+                }
+                "monostable" => {
+                    if idxs.len() != 3 {
+                        return Err(Diagnostic::InvalidValue {
+                            element_id: element.id.clone(),
+                            parameter: "terminal_count".to_string(),
+                        });
+                    }
+                    let threshold = element.params.get("threshold_v").copied().unwrap_or(2.5);
+                    let high_voltage = element.params.get("high_voltage_v").copied().unwrap_or(5.0);
+                    let output_resistance = element
+                        .params
+                        .get("output_resistance_ohm")
+                        .copied()
+                        .unwrap_or(1.0);
+                    if !threshold.is_finite()
+                        || high_voltage < 0.0
+                        || !high_voltage.is_finite()
+                        || output_resistance <= 0.0
+                        || !output_resistance.is_finite()
+                    {
+                        return Err(Diagnostic::InvalidValue {
+                            element_id: element.id.clone(),
+                            parameter: "threshold/high_voltage/output_resistance".to_string(),
+                        });
+                    }
+                    let high = state
+                        .elements
+                        .get(&element.id)
+                        .is_some_and(|state| state.v2 == 1.0);
+                    let conductance = 1.0 / output_resistance;
+                    for (pin, voltage) in [
+                        (idxs[1], if high { high_voltage } else { 0.0 }),
+                        (idxs[2], if high { 0.0 } else { high_voltage }),
+                    ] {
+                        matrix.stamp_conductance(pin, 0, conductance);
+                        matrix.stamp_current(0, pin, voltage * conductance);
+                    }
+                    meta.insert(element.id.clone(), ElementMeta::None);
+                }
+                "opamp" | "opamp_powered" => {
+                    let gain = element
+                        .params
+                        .get("open_loop_gain")
+                        .copied()
+                        .unwrap_or(100000.0);
+                    let gain_bandwidth = element
+                        .params
+                        .get("gain_bandwidth_hz")
+                        .copied()
+                        .unwrap_or(10_000_000.0);
+                    let min_v = element.params.get("output_min_v").copied().unwrap_or(-15.0);
+                    let max_v = element.params.get("output_max_v").copied().unwrap_or(15.0);
+                    let resistance = element
+                        .params
+                        .get("output_resistance_ohm")
+                        .copied()
+                        .unwrap_or(0.01);
+                    let slew_rate = element
+                        .params
+                        .get("slew_rate_v_per_s")
+                        .copied()
+                        .unwrap_or(500_000.0);
+                    if min_v >= max_v
+                        || resistance <= 0.0
+                        || !gain.is_finite()
+                        || gain_bandwidth <= 0.0
+                        || !gain_bandwidth.is_finite()
+                        || slew_rate <= 0.0
+                        || !slew_rate.is_finite()
+                    {
+                        return Err(Diagnostic::InvalidValue {
+                            element_id: element.id.clone(),
+                            parameter: "output limits/gain/bandwidth/slew rate/resistance"
+                                .to_string(),
+                        });
+                    }
+                    let (plus, minus) =
+                        if element.params.get("invert_inputs").copied().unwrap_or(0.0) == 1.0 {
+                            (idxs[1], idxs[0])
+                        } else {
+                            (idxs[0], idxs[1])
+                        };
+                    let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
+                    let alpha = opamp_pole_fraction(gain_bandwidth, gain, dt, dc);
+                    let gout = 1.0 / resistance;
+                    matrix.stamp_conductance(idxs[2], 0, gout);
+                    if previous.v3 == 1.0 {
+                        matrix.stamp_rhs(idxs[2], gout * previous.v2);
+                    } else {
+                        matrix.stamp_vccs(idxs[2], 0, plus, minus, -gain * alpha * gout);
+                        matrix.stamp_rhs(idxs[2], gout * (1.0 - alpha) * previous.v5);
+                    }
+                    meta.insert(element.id.clone(), ElementMeta::None);
+                }
+                "comparator" | "schmitt_trigger" => {
+                    let resistance = element
+                        .params
+                        .get("output_resistance_ohm")
+                        .copied()
+                        .unwrap_or(10.0);
+                    let low = element.params.get("low_output_v").copied().unwrap_or(0.0);
+                    let high = element.params.get("high_output_v").copied().unwrap_or(5.0);
+                    if resistance <= 0.0 || low >= high {
+                        return Err(Diagnostic::InvalidValue {
+                            element_id: element.id.clone(),
+                            parameter: "output resistance/levels".to_string(),
+                        });
+                    }
+                    let is_high = state
+                        .elements
+                        .get(&element.id)
+                        .is_some_and(|state| state.v5 == 1.0);
+                    let open_high =
+                        element.params.get("open_output").copied().unwrap_or(0.0) == 1.0 && is_high;
+                    if !open_high {
+                        let output = if is_high { high } else { low };
+                        let gout = 1.0 / resistance;
+                        matrix.stamp_conductance(idxs[2], 0, gout);
+                        matrix.stamp_rhs(idxs[2], gout * output);
+                    }
+                    meta.insert(element.id.clone(), ElementMeta::None);
+                }
+                "analog_switch_spst" => {
+                    let state = state.elements.get(&element.id).map(|s| s.v5).unwrap_or(0.0);
+                    let ron = element
+                        .params
+                        .get("on_resistance_ohm")
+                        .copied()
+                        .unwrap_or(1.0);
+                    let roff = element
+                        .params
+                        .get("off_resistance_ohm")
+                        .copied()
+                        .unwrap_or(1e9);
+                    if element.params.get("pulldown").copied().unwrap_or(0.0) == 1.0 {
+                        matrix.stamp_conductance(idxs[2], 0, 1.0 / roff);
+                        matrix.stamp_conductance(idxs[3], 0, 1.0 / roff);
+                        if state == 1.0 {
+                            matrix.stamp_conductance(idxs[2], idxs[3], 1.0 / ron);
+                        }
+                    } else {
+                        let resistance = if state == 1.0 { ron } else { roff };
+                        matrix.stamp_conductance(idxs[2], idxs[3], 1.0 / resistance);
+                    }
+                    meta.insert(element.id.clone(), ElementMeta::None);
+                }
+                "analog_switch_spdt" => {
+                    let state = state.elements.get(&element.id).map(|s| s.v5).unwrap_or(0.0);
+                    let ron = element
+                        .params
+                        .get("on_resistance_ohm")
+                        .copied()
+                        .unwrap_or(1.0);
+                    let roff = element
+                        .params
+                        .get("off_resistance_ohm")
+                        .copied()
+                        .unwrap_or(1e9);
+                    let swap = element.params.get("swap_poles").copied().unwrap_or(0.0) == 1.0;
+                    let selected_a = (state == 1.0) == swap;
+                    if element.params.get("pulldown").copied().unwrap_or(0.0) == 1.0 {
+                        matrix.stamp_conductance(idxs[3], 0, 1.0 / roff);
+                        matrix.stamp_conductance(idxs[4], 0, 1.0 / roff);
+                        let selected = if selected_a { idxs[3] } else { idxs[4] };
+                        matrix.stamp_conductance(idxs[2], selected, 1.0 / ron);
+                    } else {
+                        let (ra, rb) = if selected_a { (ron, roff) } else { (roff, ron) };
+                        matrix.stamp_conductance(idxs[2], idxs[3], 1.0 / ra);
+                        matrix.stamp_conductance(idxs[2], idxs[4], 1.0 / rb);
+                    }
+                    meta.insert(element.id.clone(), ElementMeta::None);
+                }
+                "analog_mux_2to1" => {
+                    let state = state.elements.get(&element.id).map(|s| s.v5).unwrap_or(0.0);
+                    let ron = element
+                        .params
+                        .get("on_resistance_ohm")
+                        .copied()
+                        .unwrap_or(1.0);
+                    let roff = element
+                        .params
+                        .get("off_resistance_ohm")
+                        .copied()
+                        .unwrap_or(1e9);
+                    let (ra, rb) = if state == 1.0 {
+                        (roff, ron)
+                    } else {
+                        (ron, roff)
+                    };
+                    matrix.stamp_conductance(idxs[2], idxs[4], 1.0 / ra);
+                    matrix.stamp_conductance(idxs[3], idxs[4], 1.0 / rb);
+                    meta.insert(element.id.clone(), ElementMeta::None);
+                }
+                "analog_mux_2to1_single_ended"
+                | "analog_mux_4to1"
+                | "analog_mux_8to1"
+                | "analog_mux_16to1"
+                | "analog_mux_32to1"
+                | "analog_mux_64to1" => {
+                    let input_count = match element.kind.as_str() {
+                        "analog_mux_32to1" => 32,
+                        "analog_mux_64to1" => 64,
+                        "analog_mux_16to1" => 16,
+                        "analog_mux_8to1" => 8,
+                        "analog_mux_2to1_single_ended" => 2,
+                        _ => 4,
+                    };
+                    let output_index = idxs.len() - 1;
+                    let selected = state
+                        .elements
+                        .get(&element.id)
+                        .map(|s| s.v5 as usize)
+                        .unwrap_or(0)
+                        .min(input_count - 1);
+                    let ron = element
+                        .params
+                        .get("on_resistance_ohm")
+                        .copied()
+                        .unwrap_or(1.0);
+                    let roff = element
+                        .params
+                        .get("off_resistance_ohm")
+                        .copied()
+                        .unwrap_or(1e9);
+                    for input in 0..input_count {
+                        let resistance = if input == selected { ron } else { roff };
+                        matrix.stamp_conductance(idxs[input], idxs[output_index], 1.0 / resistance);
+                    }
+                    meta.insert(element.id.clone(), ElementMeta::None);
+                }
+                "cccs" | "ccvs" => {
+                    let gain = element.params.get("gain").copied().unwrap_or(1.0);
+                    let offset = if element.kind == "ccvs" {
+                        element.params.get("offset_v").copied().unwrap_or(0.0)
+                    } else {
+                        element.params.get("offset_a").copied().unwrap_or(0.0)
+                    };
+                    let control_id = element.control_element_id.as_deref().ok_or_else(|| {
+                        Diagnostic::InvalidValue {
+                            element_id: element.id.clone(),
+                            parameter: "control_element_id".to_string(),
+                        }
+                    })?;
+                    let control_index = self
+                        .voltage_sources
+                        .iter()
+                        .position(|id| id == control_id)
+                        .ok_or_else(|| Diagnostic::InvalidValue {
+                            element_id: element.id.clone(),
+                            parameter: "control_element_id".to_string(),
+                        })?;
+                    if !gain.is_finite() || !offset.is_finite() {
+                        return Err(Diagnostic::InvalidValue {
+                            element_id: element.id.clone(),
+                            parameter: "gain".to_string(),
+                        });
+                    }
+                    if element.kind == "cccs" {
+                        matrix.stamp_cccs(a, b, gain, control_index);
+                        matrix.stamp_current(b, a, offset);
+                        meta.insert(element.id.clone(), ElementMeta::None);
+                    } else {
+                        let index = self
+                            .voltage_sources
+                            .iter()
+                            .position(|id| id == &element.id)
+                            .unwrap_or(0);
+                        matrix.stamp_ccvs(a, b, gain, index, control_index, offset);
+                        meta.insert(element.id.clone(), ElementMeta::VoltageSource { index });
+                    }
+                }
+                "vccs" => {
+                    let gain = element.params.get("gain").copied().unwrap_or(1.0);
+                    let offset = element.params.get("offset_a").copied().unwrap_or(0.0);
+                    if !gain.is_finite() || !offset.is_finite() || idxs.len() != 4 {
+                        return Err(Diagnostic::InvalidValue {
+                            element_id: element.id.clone(),
+                            parameter: "gain/nodes".to_string(),
+                        });
+                    }
+                    matrix.stamp_vccs(a, b, idxs[2], idxs[3], gain);
+                    matrix.stamp_current(b, a, offset);
+                    meta.insert(element.id.clone(), ElementMeta::None);
                 }
                 "sine_source" | "square_source" | "triangle_source" | "sawtooth_source"
                 | "pulse_source" | "clock_source" | "sweep_source" | "am_source" | "fm_source" => {
@@ -2581,12 +3395,30 @@ impl Circuit {
                     );
                 }
                 "varactor" => {
-                    let c0 = element.params.get("capacitance_f").copied().unwrap_or(1e-10);
-                    let junction_voltage = element.params.get("junction_voltage_v").copied().unwrap_or(0.7);
-                    let grading = element.params.get("grading_coefficient").copied().unwrap_or(0.5);
-                    if !(1e-18..=1.0).contains(&c0) || !(1e-6..=1e6).contains(&junction_voltage)
-                        || !(1e-3..=1.0).contains(&grading) {
-                        return Err(Diagnostic::InvalidValue { element_id: element.id.clone(), parameter: "capacitance_f/junction_voltage_v/grading_coefficient".to_string() });
+                    let c0 = element
+                        .params
+                        .get("capacitance_f")
+                        .copied()
+                        .unwrap_or(1e-10);
+                    let junction_voltage = element
+                        .params
+                        .get("junction_voltage_v")
+                        .copied()
+                        .unwrap_or(0.7);
+                    let grading = element
+                        .params
+                        .get("grading_coefficient")
+                        .copied()
+                        .unwrap_or(0.5);
+                    if !(1e-18..=1.0).contains(&c0)
+                        || !(1e-6..=1e6).contains(&junction_voltage)
+                        || !(1e-3..=1.0).contains(&grading)
+                    {
+                        return Err(Diagnostic::InvalidValue {
+                            element_id: element.id.clone(),
+                            parameter: "capacitance_f/junction_voltage_v/grading_coefficient"
+                                .to_string(),
+                        });
                     }
                     if dc {
                         meta.insert(element.id.clone(), ElementMeta::None);
@@ -2595,25 +3427,42 @@ impl Circuit {
                     let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
                     let guess_voltage = previous.v.clamp(-1e6, 1e6);
                     let old_voltage = previous.v2.clamp(-1e6, 1e6);
-                    let capacitance = Self::varactor_capacitance(guess_voltage, c0, junction_voltage, grading);
-                    let charge = Self::varactor_charge(guess_voltage, c0, junction_voltage, grading);
-                    let old_charge = Self::varactor_charge(old_voltage, c0, junction_voltage, grading);
+                    let capacitance =
+                        Self::varactor_capacitance(guess_voltage, c0, junction_voltage, grading);
+                    let charge =
+                        Self::varactor_charge(guess_voltage, c0, junction_voltage, grading);
+                    let old_charge =
+                        Self::varactor_charge(old_voltage, c0, junction_voltage, grading);
                     let g = 2.0 * capacitance / dt;
-                    let ieq = 2.0 / dt * (charge - capacitance * guess_voltage - old_charge) - previous.i;
+                    let ieq =
+                        2.0 / dt * (charge - capacitance * guess_voltage - old_charge) - previous.i;
                     matrix.stamp_conductance(a, b, g);
                     matrix.stamp_current(a, b, ieq);
                     meta.insert(element.id.clone(), ElementMeta::Varactor { g, ieq });
                 }
                 "inductor" => {
-                    let nominal_inductance = element.params.get("inductance_h").copied().unwrap_or(0.0);
-                    let saturation_current = element.params.get("saturation_current_a").copied().unwrap_or(0.0);
-                    let integration_mode = element.params.get("integration_mode").copied().unwrap_or(0.0);
-                    if nominal_inductance <= 0.0 || !nominal_inductance.is_finite()
-                        || saturation_current < 0.0 || !saturation_current.is_finite()
-                        || !matches!(integration_mode, 0.0 | 1.0) {
+                    let nominal_inductance =
+                        element.params.get("inductance_h").copied().unwrap_or(0.0);
+                    let saturation_current = element
+                        .params
+                        .get("saturation_current_a")
+                        .copied()
+                        .unwrap_or(0.0);
+                    let integration_mode = element
+                        .params
+                        .get("integration_mode")
+                        .copied()
+                        .unwrap_or(0.0);
+                    if nominal_inductance <= 0.0
+                        || !nominal_inductance.is_finite()
+                        || saturation_current < 0.0
+                        || !saturation_current.is_finite()
+                        || !matches!(integration_mode, 0.0 | 1.0)
+                    {
                         return Err(Diagnostic::InvalidValue {
                             element_id: element.id.clone(),
-                            parameter: "inductance_h/saturation_current_a/integration_mode".to_string(),
+                            parameter: "inductance_h/saturation_current_a/integration_mode"
+                                .to_string(),
                         });
                     }
                     if dc {
@@ -2625,7 +3474,11 @@ impl Circuit {
                     // The Vactrol reference Inductor uses the same L0/(1+(I/Isat)^2)
                     // curve. Electrow evaluates it from the previous accepted current;
                     // nonlinear iteration and import compatibility remain separate work.
-                    let ratio = if saturation_current > 0.0 { previous.i / saturation_current } else { 0.0 };
+                    let ratio = if saturation_current > 0.0 {
+                        previous.i / saturation_current
+                    } else {
+                        0.0
+                    };
                     let inductance = nominal_inductance / (1.0 + ratio * ratio);
                     let (g, ieq) = if integration_mode == 1.0 {
                         (dt / inductance, previous.i)
@@ -2898,13 +3751,25 @@ impl Circuit {
                 "diac" => {
                     let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
                     let on_voltage = element.params.get("on_voltage_v").copied().unwrap_or(1.0);
-                    let on_resistance = element.params.get("on_resistance_ohm").copied().unwrap_or(10.0);
-                    let off_conductance = element.params.get("off_conductance_s").copied().unwrap_or(1e-9);
+                    let on_resistance = element
+                        .params
+                        .get("on_resistance_ohm")
+                        .copied()
+                        .unwrap_or(10.0);
+                    let off_conductance = element
+                        .params
+                        .get("off_conductance_s")
+                        .copied()
+                        .unwrap_or(1e-9);
                     let voltage = (previous.v - previous.v2).clamp(-1e6, 1e6);
                     if previous.diac_latched && previous.diac_polarity * voltage > on_voltage {
                         let conductance = 1.0 / on_resistance;
                         matrix.stamp_conductance(a, b, conductance);
-                        matrix.stamp_current(a, b, -conductance * previous.diac_polarity * on_voltage);
+                        matrix.stamp_current(
+                            a,
+                            b,
+                            -conductance * previous.diac_polarity * on_voltage,
+                        );
                     } else {
                         matrix.stamp_conductance(a, b, off_conductance);
                     }
@@ -2913,23 +3778,47 @@ impl Circuit {
                 "triac" => {
                     let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
                     let on_voltage = element.params.get("on_voltage_v").copied().unwrap_or(1.0);
-                    let on_resistance = element.params.get("on_resistance_ohm").copied().unwrap_or(1.0);
-                    let off_conductance = element.params.get("off_conductance_s").copied().unwrap_or(1e-9);
+                    let on_resistance = element
+                        .params
+                        .get("on_resistance_ohm")
+                        .copied()
+                        .unwrap_or(1.0);
+                    let off_conductance = element
+                        .params
+                        .get("off_conductance_s")
+                        .copied()
+                        .unwrap_or(1e-9);
                     let voltage = (previous.v2 - previous.v).clamp(-1e6, 1e6);
                     if previous.triac_latched && previous.triac_polarity * voltage > on_voltage {
                         let conductance = 1.0 / on_resistance;
                         matrix.stamp_conductance(a, b, conductance);
-                        matrix.stamp_current(a, b, conductance * previous.triac_polarity * on_voltage);
+                        matrix.stamp_current(
+                            a,
+                            b,
+                            conductance * previous.triac_polarity * on_voltage,
+                        );
                     } else {
                         matrix.stamp_conductance(a, b, off_conductance);
                     }
-                    let gate_drop = element.params.get("gate_forward_voltage_v").copied().unwrap_or(0.6);
-                    let gate_resistance = element.params.get("gate_resistance_ohm").copied().unwrap_or(100.0);
+                    let gate_drop = element
+                        .params
+                        .get("gate_forward_voltage_v")
+                        .copied()
+                        .unwrap_or(0.6);
+                    let gate_resistance = element
+                        .params
+                        .get("gate_resistance_ohm")
+                        .copied()
+                        .unwrap_or(100.0);
                     let gate_voltage = (previous.v3 - previous.v).clamp(-1e6, 1e6);
                     if gate_voltage.abs() > gate_drop {
                         let conductance = 1.0 / gate_resistance;
                         matrix.stamp_conductance(idxs[2], a, conductance);
-                        matrix.stamp_current(idxs[2], a, -conductance * gate_voltage.signum() * gate_drop);
+                        matrix.stamp_current(
+                            idxs[2],
+                            a,
+                            -conductance * gate_voltage.signum() * gate_drop,
+                        );
                     } else {
                         matrix.stamp_conductance(idxs[2], a, off_conductance);
                     }
@@ -2937,9 +3826,21 @@ impl Circuit {
                 }
                 "unijunction" => {
                     let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
-                    let on_resistance = element.params.get("on_resistance_ohm").copied().unwrap_or(100.0);
-                    let off_conductance = element.params.get("off_conductance_s").copied().unwrap_or(1e-9);
-                    let valley_voltage = element.params.get("valley_voltage_v").copied().unwrap_or(1.5);
+                    let on_resistance = element
+                        .params
+                        .get("on_resistance_ohm")
+                        .copied()
+                        .unwrap_or(100.0);
+                    let off_conductance = element
+                        .params
+                        .get("off_conductance_s")
+                        .copied()
+                        .unwrap_or(1e-9);
+                    let valley_voltage = element
+                        .params
+                        .get("valley_voltage_v")
+                        .copied()
+                        .unwrap_or(1.5);
                     let emitter_voltage = (previous.v - previous.v2).clamp(-1e6, 1e6);
                     if previous.unijunction_latched && emitter_voltage > valley_voltage {
                         let conductance = 1.0 / on_resistance;
@@ -2948,16 +3849,31 @@ impl Circuit {
                     } else {
                         matrix.stamp_conductance(a, b, off_conductance);
                     }
-                    let interbase_resistance = element.params.get("interbase_resistance_ohm").copied().unwrap_or(10000.0);
+                    let interbase_resistance = element
+                        .params
+                        .get("interbase_resistance_ohm")
+                        .copied()
+                        .unwrap_or(10000.0);
                     matrix.stamp_conductance(b, idxs[2], 1.0 / interbase_resistance);
                     meta.insert(element.id.clone(), ElementMeta::None);
                 }
                 "triode" => {
                     let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
-                    let mu = element.params.get("amplification_factor").copied().unwrap_or(20.0);
-                    let perveance = element.params.get("perveance_a_per_v_3_2").copied().unwrap_or(2e-5);
+                    let mu = element
+                        .params
+                        .get("amplification_factor")
+                        .copied()
+                        .unwrap_or(20.0);
+                    let perveance = element
+                        .params
+                        .get("perveance_a_per_v_3_2")
+                        .copied()
+                        .unwrap_or(2e-5);
                     if !(1e-3..=1e3).contains(&mu) || !(1e-12..=1.0).contains(&perveance) {
-                        return Err(Diagnostic::InvalidValue { element_id: element.id.clone(), parameter: "amplification_factor/perveance_a_per_v_3_2".to_string() });
+                        return Err(Diagnostic::InvalidValue {
+                            element_id: element.id.clone(),
+                            parameter: "amplification_factor/perveance_a_per_v_3_2".to_string(),
+                        });
                     }
                     let grid = idxs[0];
                     let plate = idxs[1];
@@ -3039,6 +3955,27 @@ impl Circuit {
                         },
                     );
                 }
+                "phototransistor_opto" => {
+                    let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
+                    let (led_current, g_led) = Self::phototransistor_opto_led_current(previous.v);
+                    let ieq_led = led_current - g_led * previous.v;
+                    let (collector_current, g_photo) =
+                        Self::phototransistor_opto_output(element, led_current, previous.v2);
+                    let ieq_photo = collector_current - g_photo * previous.v2;
+                    matrix.stamp_conductance(idxs[0], idxs[1], g_led);
+                    matrix.stamp_current(idxs[0], idxs[1], ieq_led);
+                    matrix.stamp_conductance(idxs[2], idxs[3], g_photo);
+                    matrix.stamp_current(idxs[2], idxs[3], ieq_photo);
+                    meta.insert(
+                        element.id.clone(),
+                        ElementMeta::PhototransistorOpto {
+                            g_led,
+                            ieq_led,
+                            g_photo,
+                            ieq_photo,
+                        },
+                    );
+                }
                 "switch" => {
                     let closed = element.params.get("closed").copied().unwrap_or(1.0);
                     let resistance = element
@@ -3095,8 +4032,16 @@ impl Circuit {
                     let current_bc = is * (exp_bc - 1.0);
                     let conductance_be = is * exp_be / thermal_be;
                     let conductance_bc = is * exp_bc / thermal_bc;
-                    let avalanche_test = element.params.get("avalanche_current_a").copied().unwrap_or(1e-5);
-                    let avalanche_knee = element.params.get("avalanche_knee_v").copied().unwrap_or(0.05);
+                    let avalanche_test = element
+                        .params
+                        .get("avalanche_current_a")
+                        .copied()
+                        .unwrap_or(1e-5);
+                    let avalanche_knee = element
+                        .params
+                        .get("avalanche_knee_v")
+                        .copied()
+                        .unwrap_or(0.05);
                     let (be_avalanche, be_avalanche_g) = bjt_avalanche(
                         -previous.v,
                         element.params.get("avalanche_be_v").copied().unwrap_or(0.0),
@@ -3109,20 +4054,39 @@ impl Circuit {
                         avalanche_test,
                         avalanche_knee,
                     );
-                    let snapback_enabled = element.params.get("avalanche_be_v").copied().unwrap_or(0.0) > 0.0
-                        && element.kind == "bjt";
-                    let (be_avalanche, be_avalanche_g) = if snapback_enabled && previous.bjt_avalanche_latched {
-                        let sustain = element.params.get("avalanche_be_v").copied().unwrap_or(0.0) + 0.4;
-                        let x = ((-previous.v - sustain) / avalanche_knee).clamp(-100.0, 100.0);
-                        let softplus = if x > 40.0 { x } else { (1.0 + x.exp()).ln() };
-                        let sigmoid = if x >= 0.0 { 1.0 / (1.0 + (-x).exp()) } else { x.exp() / (1.0 + x.exp()) };
-                        (-avalanche_knee * softplus / 50.0, sigmoid / 50.0)
-                    } else { (-be_avalanche, be_avalanche_g) };
-                    let noise_peak = element.params.get("avalanche_noise_v").copied().unwrap_or(0.0).max(0.0);
-                    let noise_current = if -previous.v >= element.params.get("avalanche_be_v").copied().unwrap_or(0.0) {
+                    let snapback_enabled =
+                        element.params.get("avalanche_be_v").copied().unwrap_or(0.0) > 0.0
+                            && element.kind == "bjt";
+                    let (be_avalanche, be_avalanche_g) =
+                        if snapback_enabled && previous.bjt_avalanche_latched {
+                            let sustain =
+                                element.params.get("avalanche_be_v").copied().unwrap_or(0.0) + 0.4;
+                            let x = ((-previous.v - sustain) / avalanche_knee).clamp(-100.0, 100.0);
+                            let softplus = if x > 40.0 { x } else { (1.0 + x.exp()).ln() };
+                            let sigmoid = if x >= 0.0 {
+                                1.0 / (1.0 + (-x).exp())
+                            } else {
+                                x.exp() / (1.0 + x.exp())
+                            };
+                            (-avalanche_knee * softplus / 50.0, sigmoid / 50.0)
+                        } else {
+                            (-be_avalanche, be_avalanche_g)
+                        };
+                    let noise_peak = element
+                        .params
+                        .get("avalanche_noise_v")
+                        .copied()
+                        .unwrap_or(0.0)
+                        .max(0.0);
+                    let noise_current = if -previous.v
+                        >= element.params.get("avalanche_be_v").copied().unwrap_or(0.0)
+                    {
                         previous.v5 * be_avalanche_g
-                    } else { 0.0 };
-                    let current_be = current_be + be_avalanche - if noise_peak > 0.0 { noise_current } else { 0.0 };
+                    } else {
+                        0.0
+                    };
+                    let current_be = current_be + be_avalanche
+                        - if noise_peak > 0.0 { noise_current } else { 0.0 };
                     let current_bc = current_bc - bc_avalanche;
                     let conductance_be = conductance_be + be_avalanche_g;
                     let conductance_bc = conductance_bc + bc_avalanche_g;
@@ -3277,7 +4241,48 @@ impl Circuit {
             match assembly.meta.get(&element.id) {
                 Some(ElementMeta::VoltageSource { index }) => {
                     entry.i = solution.get(unknown_offset + index).copied().unwrap_or(0.0);
-                    entry.v = voltage;
+                    entry.v = if element.kind == "delay_buffer" {
+                        voltages.get(a).copied().unwrap_or(0.0)
+                    } else {
+                        voltage
+                    };
+                }
+                Some(ElementMeta::NortonAmp {
+                    sense_index,
+                    output_index,
+                }) => {
+                    entry.i = solution
+                        .get(unknown_offset + output_index)
+                        .copied()
+                        .unwrap_or(0.0);
+                    entry.v = self
+                        .node_index
+                        .get(&element.nodes[2])
+                        .and_then(|index| voltages.get(*index))
+                        .copied()
+                        .unwrap_or(0.0);
+                    entry.v2 = solution
+                        .get(unknown_offset + sense_index)
+                        .copied()
+                        .unwrap_or(0.0);
+                }
+                Some(ElementMeta::Timer555 {
+                    high,
+                    discharge,
+                    control,
+                    output,
+                    vcc,
+                    ground,
+                }) => {
+                    let vout = voltages.get(*output).copied().unwrap_or(0.0);
+                    let vgnd = voltages.get(*ground).copied().unwrap_or(0.0);
+                    let vvcc = voltages.get(*vcc).copied().unwrap_or(0.0);
+                    let vdis = voltages.get(*discharge).copied().unwrap_or(0.0);
+                    let vctl = voltages.get(*control).copied().unwrap_or(0.0);
+                    entry.v = vout - vgnd;
+                    entry.i = if *high { vvcc - vout } else { vgnd - vout };
+                    entry.v2 = vdis - vgnd;
+                    entry.v3 = vctl - vgnd;
                 }
                 Some(ElementMeta::Passive { g, ieq }) => {
                     entry.i = g * voltage + ieq;
@@ -3315,6 +4320,21 @@ impl Circuit {
                     entry.v2 = g_led * voltage + ieq_led;
                     entry.v = voltage;
                     entry.g = conductance;
+                }
+                Some(ElementMeta::PhototransistorOpto {
+                    g_led,
+                    ieq_led,
+                    g_photo,
+                    ieq_photo,
+                }) => {
+                    let collector = self.node_index.get(&element.nodes[2]).copied().unwrap_or(0);
+                    let emitter = self.node_index.get(&element.nodes[3]).copied().unwrap_or(0);
+                    let vce = voltages.get(collector).copied().unwrap_or(0.0)
+                        - voltages.get(emitter).copied().unwrap_or(0.0);
+                    entry.i = g_led * voltage + ieq_led;
+                    entry.v = voltage;
+                    entry.v2 = vce;
+                    entry.v3 = g_photo * vce + ieq_photo;
                 }
                 Some(ElementMeta::CoupledInductor {
                     a1,
@@ -3429,12 +4449,23 @@ impl Circuit {
                     "diac" => {
                         let voltage = (entry.v - entry.v2).clamp(-1e6, 1e6);
                         let on_voltage = element.params.get("on_voltage_v").copied().unwrap_or(1.0);
-                        let on_resistance = element.params.get("on_resistance_ohm").copied().unwrap_or(10.0);
-                        let off_conductance = element.params.get("off_conductance_s").copied().unwrap_or(1e-9);
+                        let on_resistance = element
+                            .params
+                            .get("on_resistance_ohm")
+                            .copied()
+                            .unwrap_or(10.0);
+                        let off_conductance = element
+                            .params
+                            .get("off_conductance_s")
+                            .copied()
+                            .unwrap_or(1e-9);
                         let on = entry.diac_latched && entry.diac_polarity * voltage > on_voltage;
                         entry.i = if on {
-                            entry.diac_polarity * (entry.diac_polarity * voltage - on_voltage) / on_resistance
-                        } else { off_conductance * voltage };
+                            entry.diac_polarity * (entry.diac_polarity * voltage - on_voltage)
+                                / on_resistance
+                        } else {
+                            off_conductance * voltage
+                        };
                         entry.v = voltages.get(a).copied().unwrap_or(0.0);
                         entry.v2 = voltages.get(b).copied().unwrap_or(0.0);
                     }
@@ -3446,11 +4477,24 @@ impl Circuit {
                         let gate = voltages.get(gate_idx).copied().unwrap_or(0.0);
                         let voltage = (mt2 - mt1).clamp(-1e6, 1e6);
                         let on_voltage = element.params.get("on_voltage_v").copied().unwrap_or(1.0);
-                        let on_resistance = element.params.get("on_resistance_ohm").copied().unwrap_or(1.0);
-                        let off_conductance = element.params.get("off_conductance_s").copied().unwrap_or(1e-9);
-                        entry.i = if entry.triac_latched && entry.triac_polarity * voltage > on_voltage {
-                            -entry.triac_polarity * (entry.triac_polarity * voltage - on_voltage) / on_resistance
-                        } else { -off_conductance * voltage };
+                        let on_resistance = element
+                            .params
+                            .get("on_resistance_ohm")
+                            .copied()
+                            .unwrap_or(1.0);
+                        let off_conductance = element
+                            .params
+                            .get("off_conductance_s")
+                            .copied()
+                            .unwrap_or(1e-9);
+                        entry.i = if entry.triac_latched
+                            && entry.triac_polarity * voltage > on_voltage
+                        {
+                            -entry.triac_polarity * (entry.triac_polarity * voltage - on_voltage)
+                                / on_resistance
+                        } else {
+                            -off_conductance * voltage
+                        };
                         entry.v = mt1;
                         entry.v2 = mt2;
                         entry.v3 = gate;
@@ -3459,26 +4503,51 @@ impl Circuit {
                         let b2_idx = self.node_index.get(&element.nodes[2]).copied().unwrap_or(0);
                         let b2 = voltages.get(b2_idx).copied().unwrap_or(0.0);
                         let emitter_voltage = (entry.v - entry.v2).clamp(-1e6, 1e6);
-                        let valley_voltage = element.params.get("valley_voltage_v").copied().unwrap_or(1.5);
-                        let on_resistance = element.params.get("on_resistance_ohm").copied().unwrap_or(100.0);
-                        let off_conductance = element.params.get("off_conductance_s").copied().unwrap_or(1e-9);
+                        let valley_voltage = element
+                            .params
+                            .get("valley_voltage_v")
+                            .copied()
+                            .unwrap_or(1.5);
+                        let on_resistance = element
+                            .params
+                            .get("on_resistance_ohm")
+                            .copied()
+                            .unwrap_or(100.0);
+                        let off_conductance = element
+                            .params
+                            .get("off_conductance_s")
+                            .copied()
+                            .unwrap_or(1e-9);
                         entry.i = if entry.unijunction_latched && emitter_voltage > valley_voltage {
                             (emitter_voltage - valley_voltage) / on_resistance
-                        } else { off_conductance * emitter_voltage };
+                        } else {
+                            off_conductance * emitter_voltage
+                        };
                         entry.v = voltages.get(a).copied().unwrap_or(0.0);
                         entry.v2 = voltages.get(b).copied().unwrap_or(0.0);
                         entry.v3 = b2;
                     }
                     "triode" => {
                         let grid_idx = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
-                        let plate_idx = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
-                        let cathode_idx = self.node_index.get(&element.nodes[2]).copied().unwrap_or(0);
+                        let plate_idx =
+                            self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
+                        let cathode_idx =
+                            self.node_index.get(&element.nodes[2]).copied().unwrap_or(0);
                         let grid = voltages.get(grid_idx).copied().unwrap_or(0.0);
                         let plate = voltages.get(plate_idx).copied().unwrap_or(0.0);
                         let cathode = voltages.get(cathode_idx).copied().unwrap_or(0.0);
-                        let mu = element.params.get("amplification_factor").copied().unwrap_or(20.0);
-                        let perveance = element.params.get("perveance_a_per_v_3_2").copied().unwrap_or(2e-5);
-                        entry.i = Self::triode_current(plate - cathode, grid - cathode, mu, perveance).0;
+                        let mu = element
+                            .params
+                            .get("amplification_factor")
+                            .copied()
+                            .unwrap_or(20.0);
+                        let perveance = element
+                            .params
+                            .get("perveance_a_per_v_3_2")
+                            .copied()
+                            .unwrap_or(2e-5);
+                        entry.i =
+                            Self::triode_current(plate - cathode, grid - cathode, mu, perveance).0;
                         entry.v = grid;
                         entry.v2 = plate;
                         entry.v3 = cathode;
@@ -3511,22 +4580,61 @@ impl Circuit {
                         let thermal_bc = emission * 0.025865;
                         let vbe = pn * (base - emitter);
                         let vbc = pn * (base - collector);
-                        let mut current_be = is * ((vbe / thermal_be).clamp(-100.0, 50.0).exp() - 1.0);
-                        let mut current_bc = is * ((vbc / thermal_bc).clamp(-100.0, 50.0).exp() - 1.0);
-                        let avalanche_current = element.params.get("avalanche_current_a").copied().unwrap_or(1e-5);
-                        let avalanche_knee = element.params.get("avalanche_knee_v").copied().unwrap_or(0.05);
-                        let (be_avalanche, _) = bjt_avalanche(-vbe, element.params.get("avalanche_be_v").copied().unwrap_or(0.0), avalanche_current, avalanche_knee);
-                        let (bc_avalanche, _) = bjt_avalanche(-vbc, element.params.get("avalanche_bc_v").copied().unwrap_or(0.0), avalanche_current, avalanche_knee);
+                        let mut current_be =
+                            is * ((vbe / thermal_be).clamp(-100.0, 50.0).exp() - 1.0);
+                        let mut current_bc =
+                            is * ((vbc / thermal_bc).clamp(-100.0, 50.0).exp() - 1.0);
+                        let avalanche_current = element
+                            .params
+                            .get("avalanche_current_a")
+                            .copied()
+                            .unwrap_or(1e-5);
+                        let avalanche_knee = element
+                            .params
+                            .get("avalanche_knee_v")
+                            .copied()
+                            .unwrap_or(0.05);
+                        let (be_avalanche, _) = bjt_avalanche(
+                            -vbe,
+                            element.params.get("avalanche_be_v").copied().unwrap_or(0.0),
+                            avalanche_current,
+                            avalanche_knee,
+                        );
+                        let (bc_avalanche, _) = bjt_avalanche(
+                            -vbc,
+                            element.params.get("avalanche_bc_v").copied().unwrap_or(0.0),
+                            avalanche_current,
+                            avalanche_knee,
+                        );
                         current_be -= be_avalanche;
                         current_bc -= bc_avalanche;
-                        if element.kind == "bjt" && self.state.elements.get(&element.id).is_some_and(|s| s.bjt_avalanche_latched) {
-                            let sustain = element.params.get("avalanche_be_v").copied().unwrap_or(0.0) + 0.4;
+                        if element.kind == "bjt"
+                            && self
+                                .state
+                                .elements
+                                .get(&element.id)
+                                .is_some_and(|s| s.bjt_avalanche_latched)
+                        {
+                            let sustain =
+                                element.params.get("avalanche_be_v").copied().unwrap_or(0.0) + 0.4;
                             let x = ((-vbe - sustain) / avalanche_knee).clamp(-100.0, 100.0);
                             let softplus = if x > 40.0 { x } else { (1.0 + x.exp()).ln() };
-                            current_be = is * ((vbe / thermal_be).clamp(-100.0, 50.0).exp() - 1.0) - avalanche_knee * softplus / 50.0;
+                            current_be = is * ((vbe / thermal_be).clamp(-100.0, 50.0).exp() - 1.0)
+                                - avalanche_knee * softplus / 50.0;
                         }
-                        current_be -= self.state.elements.get(&element.id).map(|s| s.v5).unwrap_or(0.0)
-                            * bjt_avalanche(-vbe, element.params.get("avalanche_be_v").copied().unwrap_or(0.0), avalanche_current, avalanche_knee).1;
+                        current_be -= self
+                            .state
+                            .elements
+                            .get(&element.id)
+                            .map(|s| s.v5)
+                            .unwrap_or(0.0)
+                            * bjt_avalanche(
+                                -vbe,
+                                element.params.get("avalanche_be_v").copied().unwrap_or(0.0),
+                                avalanche_current,
+                                avalanche_knee,
+                            )
+                            .1;
                         let alpha = beta / (beta + 1.0);
                         entry.i = alpha * current_be - current_bc;
                         entry.v = vbe;
@@ -3636,16 +4744,51 @@ impl Circuit {
                 entry.v2 = sample;
                 entry.v3 = noise_voltage(&element.params, sample as u64);
             }
+            if element.kind == "delay_buffer" && dt > 0.0 {
+                let input_node = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
+                let input_v = voltages.get(input_node).copied().unwrap_or(0.0);
+                let threshold = element.params.get("threshold_v").copied().unwrap_or(2.5);
+                let high_voltage = element.params.get("high_voltage_v").copied().unwrap_or(5.0);
+                let delay = element.params.get("delay_s").copied().unwrap_or(1e-3);
+                let desired = if input_v > threshold { 1.0 } else { 0.0 };
+                let output = entry.v2;
+                let next_time = self.time_s + dt;
+                if desired == output {
+                    entry.g = 0.0;
+                } else if entry.g != 1.0 || entry.v4 != desired {
+                    entry.g = 1.0;
+                    entry.v4 = desired;
+                    entry.v3 = next_time;
+                    if delay == 0.0 {
+                        entry.v5 = desired * high_voltage;
+                        entry.v2 = desired;
+                        entry.g = 0.0;
+                    }
+                } else if next_time + 1e-15 >= entry.v3 + delay {
+                    entry.v5 = desired * high_voltage;
+                    entry.v2 = desired;
+                    entry.g = 0.0;
+                }
+            }
             if element.kind == "bjt" && dt > 0.0 {
                 let breakdown = element.params.get("avalanche_be_v").copied().unwrap_or(0.0);
-                let amplitude = element.params.get("avalanche_noise_v").copied().unwrap_or(0.0).max(0.0);
+                let amplitude = element
+                    .params
+                    .get("avalanche_noise_v")
+                    .copied()
+                    .unwrap_or(0.0)
+                    .max(0.0);
                 if amplitude > 0.0 && breakdown > 0.0 && -entry.v >= breakdown {
                     entry.v4 += 1.0;
                     let mut noise_params = HashMap::new();
                     noise_params.insert("amplitude_v".to_string(), amplitude);
                     noise_params.insert(
                         "noise_seed".to_string(),
-                        element.params.get("avalanche_noise_seed").copied().unwrap_or(1.0),
+                        element
+                            .params
+                            .get("avalanche_noise_seed")
+                            .copied()
+                            .unwrap_or(1.0),
                     );
                     entry.v5 = noise_voltage(&noise_params, entry.v4 as u64);
                 } else {
@@ -3675,11 +4818,24 @@ impl Circuit {
             if element.kind == "switch_dpdt" {
                 let entry = state.elements.entry(element.id.clone()).or_default();
                 let target = element.params.get("position").copied().unwrap_or(0.0);
-                let enabled = element.params.get("make_before_break").copied().unwrap_or(0.0) == 1.0;
-                let duration = element.params.get("overlap_time_s").copied().unwrap_or(0.001);
-                entry.v4 = if !enabled || entry.v5 != 1.0 || dt <= 0.0 || duration <= 0.0 { 0.0 }
-                    else if entry.g != target { (duration - dt).max(0.0) }
-                    else { (entry.v4 - dt).max(0.0) };
+                let enabled = element
+                    .params
+                    .get("make_before_break")
+                    .copied()
+                    .unwrap_or(0.0)
+                    == 1.0;
+                let duration = element
+                    .params
+                    .get("overlap_time_s")
+                    .copied()
+                    .unwrap_or(0.001);
+                entry.v4 = if !enabled || entry.v5 != 1.0 || dt <= 0.0 || duration <= 0.0 {
+                    0.0
+                } else if entry.g != target {
+                    (duration - dt).max(0.0)
+                } else {
+                    (entry.v4 - dt).max(0.0)
+                };
                 entry.g = target;
                 entry.v5 = 1.0;
                 continue;
@@ -3689,11 +4845,17 @@ impl Circuit {
             }
             let state_entry = state.elements.entry(element.id.clone()).or_default();
             let raw_current = state_entry.i.abs();
-            let filter = element.params.get("current_filter_s").copied().unwrap_or(0.0);
+            let filter = element
+                .params
+                .get("current_filter_s")
+                .copied()
+                .unwrap_or(0.0);
             let current = if filter > 0.0 && dt > 0.0 {
                 let alpha = (-dt / filter).exp();
                 alpha * state_entry.v3 + (1.0 - alpha) * raw_current
-            } else { raw_current };
+            } else {
+                raw_current
+            };
             state_entry.v3 = current;
             let pickup = element
                 .params
@@ -3727,7 +4889,11 @@ impl Circuit {
                         state_entry.v5 = pending;
                     }
                     state_entry.v4 += dt;
-                    let delay_key = if target == 1.0 { "pickup_delay_s" } else { "dropout_delay_s" };
+                    let delay_key = if target == 1.0 {
+                        "pickup_delay_s"
+                    } else {
+                        "dropout_delay_s"
+                    };
                     let delay = element.params.get(delay_key).copied().unwrap_or(0.0);
                     if !delay.is_finite() || delay < 0.0 {
                         return Err(Diagnostic::InvalidValue {
@@ -3794,6 +4960,254 @@ impl Circuit {
                 let previous = working.elements.entry(id).or_default();
                 change = (new_voltage - previous.v).abs();
                 previous.v = new_voltage;
+            }
+            "ota" => {
+                let plus = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
+                let minus = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
+                let new_voltage = voltages.get(plus).copied().unwrap_or(0.0)
+                    - voltages.get(minus).copied().unwrap_or(0.0);
+                let previous = working.elements.entry(id).or_default();
+                change = (new_voltage - previous.v).abs();
+                previous.v = new_voltage;
+            }
+            "timer_555" => {
+                let pin_voltage = |pin: usize| {
+                    self.node_index
+                        .get(&element.nodes[pin])
+                        .and_then(|node| voltages.get(*node))
+                        .copied()
+                        .unwrap_or(0.0)
+                };
+                let control = pin_voltage(4);
+                let ground = pin_voltage(7);
+                let vcc = pin_voltage(3);
+                let trigger = pin_voltage(1);
+                let threshold = pin_voltage(2);
+                let reset = pin_voltage(6);
+                let previous = working.elements.entry(id).or_default();
+                let was_high = previous.v5 == 1.0;
+                let mut high = pin_voltage(5) > (vcc + ground) * 0.5;
+                if threshold > control {
+                    high = false;
+                }
+                let triggered = (control + ground) * 0.5 > trigger;
+                if triggered || previous.v4 == 1.0 {
+                    high = true;
+                }
+                let mut trigger_suppressed = false;
+                if reset < 0.7 + ground {
+                    high = false;
+                    trigger_suppressed = triggered;
+                }
+                change = if high != was_high {
+                    self.settings.convergence_tolerance_v * 2.0
+                } else {
+                    0.0
+                };
+                previous.v5 = if high { 1.0 } else { 0.0 };
+                previous.v4 = if trigger_suppressed { 1.0 } else { 0.0 };
+            }
+            "monostable" => {
+                let trigger = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
+                let input_high = voltages.get(trigger).copied().unwrap_or(0.0)
+                    > element.params.get("threshold_v").copied().unwrap_or(2.5);
+                let previous = working.elements.entry(id).or_default();
+                let was_active = previous.v2 == 1.0;
+                let retriggerable =
+                    element.params.get("retriggerable").copied().unwrap_or(0.0) == 1.0;
+                if dt > 0.0 && input_high && previous.v != 1.0 && (retriggerable || !was_active) {
+                    previous.v2 = 1.0;
+                    previous.v3 =
+                        self.time_s + element.params.get("delay_s").copied().unwrap_or(0.01);
+                }
+                if dt > 0.0 && previous.v2 == 1.0 && self.time_s + dt > previous.v3 {
+                    previous.v2 = 0.0;
+                }
+                change = if was_active != (previous.v2 == 1.0) {
+                    self.settings.convergence_tolerance_v * 2.0
+                } else {
+                    0.0
+                };
+                previous.v = if input_high { 1.0 } else { 0.0 };
+            }
+            "opamp" | "opamp_powered" => {
+                let out = self.node_index.get(&element.nodes[2]).copied().unwrap_or(0);
+                let output_v = voltages.get(out).copied().unwrap_or(0.0).clamp(-1e9, 1e9);
+                let previous = working.elements.entry(id).or_default();
+                change = (output_v - previous.v4).abs();
+                let gain = element
+                    .params
+                    .get("open_loop_gain")
+                    .copied()
+                    .unwrap_or(100000.0);
+                let gain_bandwidth = element
+                    .params
+                    .get("gain_bandwidth_hz")
+                    .copied()
+                    .unwrap_or(10_000_000.0);
+                let slew_rate = element
+                    .params
+                    .get("slew_rate_v_per_s")
+                    .copied()
+                    .unwrap_or(500_000.0);
+                let output_headroom = element
+                    .params
+                    .get("output_headroom_v")
+                    .copied()
+                    .unwrap_or(1.5);
+                let (plus, minus) =
+                    if element.params.get("invert_inputs").copied().unwrap_or(0.0) == 1.0 {
+                        (1, 0)
+                    } else {
+                        (0, 1)
+                    };
+                let plus_node = self
+                    .node_index
+                    .get(&element.nodes[plus])
+                    .copied()
+                    .unwrap_or(0);
+                let minus_node = self
+                    .node_index
+                    .get(&element.nodes[minus])
+                    .copied()
+                    .unwrap_or(0);
+                let differential = voltages.get(plus_node).copied().unwrap_or(0.0)
+                    - voltages.get(minus_node).copied().unwrap_or(0.0);
+                let alpha = opamp_pole_fraction(gain_bandwidth, gain, dt, dc);
+                let previous_output = previous.v5;
+                let raw_target = (alpha * gain * differential + (1.0 - alpha) * previous_output)
+                    .clamp(-1e9, 1e9);
+                let mut min_v = element.params.get("output_min_v").copied().unwrap_or(-15.0);
+                let mut max_v = element.params.get("output_max_v").copied().unwrap_or(15.0);
+                if element.kind == "opamp_powered" {
+                    let positive_supply =
+                        self.node_index.get(&element.nodes[3]).copied().unwrap_or(0);
+                    let negative_supply =
+                        self.node_index.get(&element.nodes[4]).copied().unwrap_or(0);
+                    min_v = min_v.max(
+                        voltages.get(negative_supply).copied().unwrap_or(0.0) + output_headroom,
+                    );
+                    max_v = max_v.min(
+                        voltages.get(positive_supply).copied().unwrap_or(0.0) - output_headroom,
+                    );
+                    if min_v >= max_v {
+                        previous.v3 = 2.0;
+                        return f64::INFINITY;
+                    }
+                }
+                let rail_limited = raw_target.clamp(min_v, max_v);
+                let max_delta = if dc || dt <= 0.0 {
+                    f64::INFINITY
+                } else {
+                    slew_rate * dt
+                };
+                let limited_target =
+                    rail_limited.clamp(previous_output - max_delta, previous_output + max_delta);
+                let is_limited = (limited_target - raw_target).abs()
+                    > self.settings.convergence_tolerance_v * 0.1;
+                if (previous.v3 == 1.0) != is_limited
+                    || (previous.v2 - limited_target).abs() > self.settings.convergence_tolerance_v
+                {
+                    change = change.max(self.settings.convergence_tolerance_v * 2.0);
+                }
+                previous.v4 = output_v;
+                previous.v2 = limited_target;
+                previous.v3 = if is_limited { 1.0 } else { 0.0 };
+            }
+            "comparator" | "schmitt_trigger" => {
+                let plus = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
+                let minus = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
+                let differential = voltages.get(plus).copied().unwrap_or(0.0)
+                    - voltages.get(minus).copied().unwrap_or(0.0);
+                let threshold = element.params.get("threshold_v").copied().unwrap_or(0.0);
+                let hysteresis = if element.kind == "schmitt_trigger" {
+                    element.params.get("hysteresis_v").copied().unwrap_or(1.0)
+                } else {
+                    0.0
+                };
+                let previous = working.elements.entry(id).or_default();
+                let was_high = previous.v5 == 1.0;
+                let now_high = if was_high {
+                    differential >= threshold - hysteresis * 0.5
+                } else {
+                    differential > threshold + hysteresis * 0.5
+                };
+                previous.v = differential;
+                if now_high != was_high {
+                    previous.v5 = if now_high { 1.0 } else { 0.0 };
+                    change = self.settings.convergence_tolerance_v * 2.0;
+                }
+            }
+            "analog_switch_spst" | "analog_switch_spdt" | "analog_mux_2to1" => {
+                let plus = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
+                let minus = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
+                let control = voltages.get(plus).copied().unwrap_or(0.0)
+                    - voltages.get(minus).copied().unwrap_or(0.0);
+                let on = element.params.get("threshold_on_v").copied().unwrap_or(2.0);
+                let off = element
+                    .params
+                    .get("threshold_off_v")
+                    .copied()
+                    .unwrap_or(0.8);
+                let previous = working.elements.entry(id).or_default();
+                let was_on = previous.v5 == 1.0;
+                let inverted = element.params.get("invert_control").copied().unwrap_or(0.0) == 1.0;
+                let now_on = if inverted {
+                    if was_on {
+                        control <= on
+                    } else {
+                        control <= off
+                    }
+                } else if was_on {
+                    control > off
+                } else {
+                    control >= on
+                };
+                previous.v = control;
+                if now_on != was_on {
+                    previous.v5 = if now_on { 1.0 } else { 0.0 };
+                    change = self.settings.convergence_tolerance_v * 2.0;
+                }
+            }
+            "analog_mux_2to1_single_ended"
+            | "analog_mux_4to1"
+            | "analog_mux_8to1"
+            | "analog_mux_16to1"
+            | "analog_mux_32to1"
+            | "analog_mux_64to1" => {
+                let previous = working.elements.entry(id).or_default();
+                let select_count = match element.kind.as_str() {
+                    "analog_mux_16to1" => 4,
+                    "analog_mux_32to1" => 5,
+                    "analog_mux_64to1" => 6,
+                    "analog_mux_8to1" => 3,
+                    "analog_mux_2to1_single_ended" => 1,
+                    _ => 2,
+                };
+                let input_count = 1 << select_count;
+                let on = element.params.get("threshold_on_v").copied().unwrap_or(2.0);
+                let off = element
+                    .params
+                    .get("threshold_off_v")
+                    .copied()
+                    .unwrap_or(0.8);
+                let select_voltages: Vec<_> = (0..select_count)
+                    .map(|bit| {
+                        let node = self
+                            .node_index
+                            .get(&element.nodes[input_count + bit])
+                            .copied()
+                            .unwrap_or(0);
+                        voltages.get(node).copied().unwrap_or(0.0)
+                    })
+                    .collect();
+                let selected =
+                    analog_mux_selected_input(&select_voltages, previous.v5 as usize, on, off);
+                previous.v = selected as f64;
+                if previous.v5 != selected as f64 {
+                    previous.v5 = selected as f64;
+                    change = self.settings.convergence_tolerance_v * 2.0;
+                }
             }
             "scr" => {
                 let anode = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
@@ -3902,7 +5316,8 @@ impl Circuit {
                 let vb = voltages.get(b).copied().unwrap_or(0.0).clamp(-1e6, 1e6);
                 let previous = working.elements.entry(id.clone()).or_default();
                 let was_on_branch = previous.diac_latched
-                    && previous.diac_polarity * (previous.v - previous.v2) > element.params.get("on_voltage_v").copied().unwrap_or(1.0);
+                    && previous.diac_polarity * (previous.v - previous.v2)
+                        > element.params.get("on_voltage_v").copied().unwrap_or(1.0);
                 let raw_change = (va - previous.v).abs().max((vb - previous.v2).abs());
                 previous.v = va;
                 previous.v2 = vb;
@@ -3911,21 +5326,43 @@ impl Circuit {
                     let voltage = (va - vb).clamp(-1e6, 1e6);
                     let polarity = if voltage >= 0.0 { 1.0 } else { -1.0 };
                     let on_voltage = element.params.get("on_voltage_v").copied().unwrap_or(1.0);
-                    let on_resistance = element.params.get("on_resistance_ohm").copied().unwrap_or(10.0);
-                    let holding_current = element.params.get("holding_current_a").copied().unwrap_or(5e-3);
-                    let off_conductance = element.params.get("off_conductance_s").copied().unwrap_or(1e-9);
-                    let current = if previous.diac_latched && previous.diac_polarity * voltage > on_voltage {
-                        (previous.diac_polarity * voltage - on_voltage) / on_resistance
-                    } else { off_conductance * voltage.abs() };
+                    let on_resistance = element
+                        .params
+                        .get("on_resistance_ohm")
+                        .copied()
+                        .unwrap_or(10.0);
+                    let holding_current = element
+                        .params
+                        .get("holding_current_a")
+                        .copied()
+                        .unwrap_or(5e-3);
+                    let off_conductance = element
+                        .params
+                        .get("off_conductance_s")
+                        .copied()
+                        .unwrap_or(1e-9);
+                    let current =
+                        if previous.diac_latched && previous.diac_polarity * voltage > on_voltage {
+                            (previous.diac_polarity * voltage - on_voltage) / on_resistance
+                        } else {
+                            off_conductance * voltage.abs()
+                        };
                     let transition = if previous.diac_latched {
                         !scr_transitions.contains_key(&id) && current < holding_current
                     } else {
                         !scr_transitions.contains_key(&id)
-                            && voltage.abs() >= element.params.get("breakover_voltage_v").copied().unwrap_or(30.0)
+                            && voltage.abs()
+                                >= element
+                                    .params
+                                    .get("breakover_voltage_v")
+                                    .copied()
+                                    .unwrap_or(30.0)
                     };
                     if transition {
                         previous.diac_latched = !previous.diac_latched;
-                        if previous.diac_latched { previous.diac_polarity = polarity; }
+                        if previous.diac_latched {
+                            previous.diac_polarity = polarity;
+                        }
                         scr_transitions.insert(id.clone(), ScrStepState::Settled);
                         change = change.max(self.settings.convergence_tolerance_v * 2.0);
                     } else if previous.diac_latched && was_on_branch {
@@ -3937,28 +5374,67 @@ impl Circuit {
                 let mt1_idx = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
                 let mt2_idx = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
                 let gate_idx = self.node_index.get(&element.nodes[2]).copied().unwrap_or(0);
-                let mt1 = voltages.get(mt1_idx).copied().unwrap_or(0.0).clamp(-1e6, 1e6);
-                let mt2 = voltages.get(mt2_idx).copied().unwrap_or(0.0).clamp(-1e6, 1e6);
-                let gate = voltages.get(gate_idx).copied().unwrap_or(0.0).clamp(-1e6, 1e6);
+                let mt1 = voltages
+                    .get(mt1_idx)
+                    .copied()
+                    .unwrap_or(0.0)
+                    .clamp(-1e6, 1e6);
+                let mt2 = voltages
+                    .get(mt2_idx)
+                    .copied()
+                    .unwrap_or(0.0)
+                    .clamp(-1e6, 1e6);
+                let gate = voltages
+                    .get(gate_idx)
+                    .copied()
+                    .unwrap_or(0.0)
+                    .clamp(-1e6, 1e6);
                 let previous = working.elements.entry(id.clone()).or_default();
                 let voltage = mt2 - mt1;
                 let was_on_branch = previous.triac_latched
                     && previous.triac_polarity * (previous.v2 - previous.v)
                         > element.params.get("on_voltage_v").copied().unwrap_or(1.0);
-                change = (mt1 - previous.v).abs().max((mt2 - previous.v2).abs()).max((gate - previous.v3).abs());
+                change = (mt1 - previous.v)
+                    .abs()
+                    .max((mt2 - previous.v2).abs())
+                    .max((gate - previous.v3).abs());
                 previous.v = mt1;
                 previous.v2 = mt2;
                 previous.v3 = gate;
                 if !dc {
                     let on_voltage = element.params.get("on_voltage_v").copied().unwrap_or(1.0);
-                    let on_resistance = element.params.get("on_resistance_ohm").copied().unwrap_or(1.0);
-                    let holding_current = element.params.get("holding_current_a").copied().unwrap_or(5e-3);
-                    let gate_drop = element.params.get("gate_forward_voltage_v").copied().unwrap_or(0.6);
-                    let gate_resistance = element.params.get("gate_resistance_ohm").copied().unwrap_or(100.0);
-                    let trigger_current = element.params.get("gate_trigger_current_a").copied().unwrap_or(1e-3);
-                    let main_current = if previous.triac_latched && previous.triac_polarity * voltage > on_voltage {
+                    let on_resistance = element
+                        .params
+                        .get("on_resistance_ohm")
+                        .copied()
+                        .unwrap_or(1.0);
+                    let holding_current = element
+                        .params
+                        .get("holding_current_a")
+                        .copied()
+                        .unwrap_or(5e-3);
+                    let gate_drop = element
+                        .params
+                        .get("gate_forward_voltage_v")
+                        .copied()
+                        .unwrap_or(0.6);
+                    let gate_resistance = element
+                        .params
+                        .get("gate_resistance_ohm")
+                        .copied()
+                        .unwrap_or(100.0);
+                    let trigger_current = element
+                        .params
+                        .get("gate_trigger_current_a")
+                        .copied()
+                        .unwrap_or(1e-3);
+                    let main_current = if previous.triac_latched
+                        && previous.triac_polarity * voltage > on_voltage
+                    {
                         (previous.triac_polarity * voltage - on_voltage) / on_resistance
-                    } else { 0.0 };
+                    } else {
+                        0.0
+                    };
                     let gate_current = ((gate - mt1).abs() - gate_drop).max(0.0) / gate_resistance;
                     let transition = if previous.triac_latched {
                         !scr_transitions.contains_key(&id) && main_current < holding_current
@@ -3970,7 +5446,9 @@ impl Circuit {
                     };
                     if transition {
                         previous.triac_latched = !previous.triac_latched;
-                        if previous.triac_latched { previous.triac_polarity = voltage.signum(); }
+                        if previous.triac_latched {
+                            previous.triac_polarity = voltage.signum();
+                        }
                         scr_transitions.insert(id.clone(), ScrStepState::Settled);
                         change = change.max(self.settings.convergence_tolerance_v * 2.0);
                     } else if previous.triac_latched && was_on_branch {
@@ -3982,26 +5460,64 @@ impl Circuit {
                 let emitter_idx = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
                 let b1_idx = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
                 let b2_idx = self.node_index.get(&element.nodes[2]).copied().unwrap_or(0);
-                let emitter = voltages.get(emitter_idx).copied().unwrap_or(0.0).clamp(-1e6, 1e6);
-                let b1 = voltages.get(b1_idx).copied().unwrap_or(0.0).clamp(-1e6, 1e6);
-                let b2 = voltages.get(b2_idx).copied().unwrap_or(0.0).clamp(-1e6, 1e6);
+                let emitter = voltages
+                    .get(emitter_idx)
+                    .copied()
+                    .unwrap_or(0.0)
+                    .clamp(-1e6, 1e6);
+                let b1 = voltages
+                    .get(b1_idx)
+                    .copied()
+                    .unwrap_or(0.0)
+                    .clamp(-1e6, 1e6);
+                let b2 = voltages
+                    .get(b2_idx)
+                    .copied()
+                    .unwrap_or(0.0)
+                    .clamp(-1e6, 1e6);
                 let previous = working.elements.entry(id.clone()).or_default();
                 let old_emitter = previous.v - previous.v2;
                 let emitter_voltage = emitter - b1;
                 let base_voltage = b2 - b1;
-                change = (emitter - previous.v).abs().max((b1 - previous.v2).abs()).max((b2 - previous.v3).abs());
+                change = (emitter - previous.v)
+                    .abs()
+                    .max((b1 - previous.v2).abs())
+                    .max((b2 - previous.v3).abs());
                 previous.v = emitter;
                 previous.v2 = b1;
                 previous.v3 = b2;
                 if !dc {
-                    let valley_voltage = element.params.get("valley_voltage_v").copied().unwrap_or(1.5);
-                    let on_resistance = element.params.get("on_resistance_ohm").copied().unwrap_or(100.0);
-                    let valley_current = element.params.get("valley_current_a").copied().unwrap_or(1e-3);
-                    let intrinsic_ratio = element.params.get("intrinsic_standoff_ratio").copied().unwrap_or(0.6);
-                    let peak_offset = element.params.get("peak_voltage_offset_v").copied().unwrap_or(0.6);
-                    let branch_current = if previous.unijunction_latched && emitter_voltage > valley_voltage {
-                        (emitter_voltage - valley_voltage) / on_resistance
-                    } else { 0.0 };
+                    let valley_voltage = element
+                        .params
+                        .get("valley_voltage_v")
+                        .copied()
+                        .unwrap_or(1.5);
+                    let on_resistance = element
+                        .params
+                        .get("on_resistance_ohm")
+                        .copied()
+                        .unwrap_or(100.0);
+                    let valley_current = element
+                        .params
+                        .get("valley_current_a")
+                        .copied()
+                        .unwrap_or(1e-3);
+                    let intrinsic_ratio = element
+                        .params
+                        .get("intrinsic_standoff_ratio")
+                        .copied()
+                        .unwrap_or(0.6);
+                    let peak_offset = element
+                        .params
+                        .get("peak_voltage_offset_v")
+                        .copied()
+                        .unwrap_or(0.6);
+                    let branch_current =
+                        if previous.unijunction_latched && emitter_voltage > valley_voltage {
+                            (emitter_voltage - valley_voltage) / on_resistance
+                        } else {
+                            0.0
+                        };
                     let transition = if previous.unijunction_latched {
                         !scr_transitions.contains_key(&id) && branch_current < valley_current
                     } else {
@@ -4027,7 +5543,10 @@ impl Circuit {
                 let plate = voltages.get(plate_idx).copied().unwrap_or(0.0);
                 let cathode = voltages.get(cathode_idx).copied().unwrap_or(0.0);
                 let previous = working.elements.entry(id).or_default();
-                change = (grid - previous.v).abs().max((plate - previous.v2).abs()).max((cathode - previous.v3).abs());
+                change = (grid - previous.v)
+                    .abs()
+                    .max((plate - previous.v2).abs())
+                    .max((cathode - previous.v3).abs());
                 previous.v = grid;
                 previous.v2 = plate;
                 previous.v3 = cathode;
@@ -4060,6 +5579,26 @@ impl Circuit {
                 } else {
                     Self::vactrol_advance_conductance(element, previous.g, target, dt)
                 };
+            }
+            "phototransistor_opto" => {
+                let led_anode = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
+                let led_cathode = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
+                let collector = self.node_index.get(&element.nodes[2]).copied().unwrap_or(0);
+                let emitter = self.node_index.get(&element.nodes[3]).copied().unwrap_or(0);
+                let new_led_voltage = voltages.get(led_anode).copied().unwrap_or(0.0)
+                    - voltages.get(led_cathode).copied().unwrap_or(0.0);
+                let new_vce = voltages.get(collector).copied().unwrap_or(0.0)
+                    - voltages.get(emitter).copied().unwrap_or(0.0);
+                let previous = working.elements.entry(id).or_default();
+                let led_change = (new_led_voltage - previous.v).abs();
+                let limit = self.settings.max_diode_step_v;
+                previous.v = if led_change > limit {
+                    previous.v + (new_led_voltage - previous.v).signum() * limit
+                } else {
+                    new_led_voltage
+                };
+                change = led_change.max((new_vce - previous.v2).abs());
+                previous.v2 = new_vce;
             }
             "bjt" | "darlington" => {
                 let pnp = element.params.get("pnp").copied().unwrap_or(0.0);
@@ -4209,6 +5748,14 @@ impl Circuit {
             None
         };
         let mut working = self.state.clone();
+        for element in &self.elements {
+            if matches!(element.kind.as_str(), "opamp" | "opamp_powered") {
+                let entry = working.elements.entry(element.id.clone()).or_default();
+                entry.v5 = entry.v4;
+                entry.v2 = 0.0;
+                entry.v3 = 0.0;
+            }
+        }
         if let Some(start) = clone_start {
             self.perf.clone_ns += start.elapsed().as_nanos() as u64;
         }
@@ -4234,7 +5781,24 @@ impl Circuit {
                         | "jfet"
                         | "mosfet"
                         | "mosfet_body"
+                        | "ota"
+                        | "timer_555"
+                        | "monostable"
+                        | "opamp"
+                        | "opamp_powered"
+                        | "comparator"
+                        | "schmitt_trigger"
+                        | "analog_switch_spst"
+                        | "analog_switch_spdt"
+                        | "analog_mux_2to1"
+                        | "analog_mux_2to1_single_ended"
+                        | "analog_mux_4to1"
+                        | "analog_mux_8to1"
+                        | "analog_mux_16to1"
+                        | "analog_mux_32to1"
+                        | "analog_mux_64to1"
                         | "vactrol"
+                        | "phototransistor_opto"
                 ) || is_voltage_limited_current(e)
             })
             .map(|(index, _)| index)
@@ -4276,6 +5840,19 @@ impl Circuit {
                     max_change = change;
                 }
             }
+            if let Some(element) = self.elements.iter().find(|element| {
+                element.kind == "opamp_powered"
+                    && working
+                        .elements
+                        .get(&element.id)
+                        .is_some_and(|state| state.v3 == 2.0)
+            }) {
+                self.scratch = matrix;
+                return Err(Diagnostic::InvalidValue {
+                    element_id: element.id.clone(),
+                    parameter: "supply_rails".to_string(),
+                });
+            }
             iterations += 1;
             self.total_iterations += 1;
             if nonlinear_indices.is_empty() || max_change <= self.settings.convergence_tolerance_v {
@@ -4296,6 +5873,14 @@ impl Circuit {
     pub fn solve_dc(&mut self) -> Result<(u32, f64), Diagnostic> {
         self.analyze();
         let mut working = self.state.clone();
+        for element in &self.elements {
+            if matches!(element.kind.as_str(), "opamp" | "opamp_powered") {
+                let entry = working.elements.entry(element.id.clone()).or_default();
+                entry.v5 = entry.v4;
+                entry.v2 = 0.0;
+                entry.v3 = 0.0;
+            }
+        }
         let nonlinear_indices: Vec<usize> = self
             .elements
             .iter()
@@ -4318,7 +5903,24 @@ impl Circuit {
                         | "jfet"
                         | "mosfet"
                         | "mosfet_body"
+                        | "ota"
+                        | "timer_555"
+                        | "monostable"
+                        | "opamp"
+                        | "opamp_powered"
+                        | "comparator"
+                        | "schmitt_trigger"
+                        | "analog_switch_spst"
+                        | "analog_switch_spdt"
+                        | "analog_mux_2to1"
+                        | "analog_mux_2to1_single_ended"
+                        | "analog_mux_4to1"
+                        | "analog_mux_8to1"
+                        | "analog_mux_16to1"
+                        | "analog_mux_32to1"
+                        | "analog_mux_64to1"
                         | "vactrol"
+                        | "phototransistor_opto"
                 ) || is_voltage_limited_current(e)
             })
             .map(|(index, _)| index)
@@ -4344,6 +5946,19 @@ impl Circuit {
                 if change > max_change {
                     max_change = change;
                 }
+            }
+            if let Some(element) = self.elements.iter().find(|element| {
+                element.kind == "opamp_powered"
+                    && working
+                        .elements
+                        .get(&element.id)
+                        .is_some_and(|state| state.v3 == 2.0)
+            }) {
+                self.scratch = matrix;
+                return Err(Diagnostic::InvalidValue {
+                    element_id: element.id.clone(),
+                    parameter: "supply_rails".to_string(),
+                });
             }
             iterations += 1;
             self.total_iterations += 1;
@@ -4411,13 +6026,25 @@ impl Circuit {
             let mut dt = self.current_dt;
             for &index in &self.dpdt_indices {
                 let element = &self.elements[index];
-                if element.params.get("make_before_break") != Some(&1.0) { continue; }
-                let Some(state) = self.state.elements.get(&element.id) else { continue; };
-                if state.v5 != 1.0 { continue; }
+                if element.params.get("make_before_break") != Some(&1.0) {
+                    continue;
+                }
+                let Some(state) = self.state.elements.get(&element.id) else {
+                    continue;
+                };
+                if state.v5 != 1.0 {
+                    continue;
+                }
                 let position = element.params.get("position").copied().unwrap_or(0.0);
                 let remaining = if position != state.g {
-                    element.params.get("overlap_time_s").copied().unwrap_or(0.001)
-                } else { state.v4 };
+                    element
+                        .params
+                        .get("overlap_time_s")
+                        .copied()
+                        .unwrap_or(0.001)
+                } else {
+                    state.v4
+                };
                 if remaining > 0.0 {
                     dt = dt.min(remaining.max(self.settings.min_dt_s));
                 }
@@ -4510,12 +6137,14 @@ mod tests {
 
     fn reverse_be_avalanche(noise: f64) -> Circuit {
         let mut circuit = Circuit::new();
-        circuit.apply_operations(vec![
-            op_add("ground", "ground", &["gnd"]),
-            op_add("supply", "voltage_source", &["supply", "gnd"]),
-            op_add("feed", "resistor", &["supply", "emitter"]),
-            op_add("q1", "bjt", &["gnd", "gnd", "emitter"]),
-        ]).unwrap();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("supply", "voltage_source", &["supply", "gnd"]),
+                op_add("feed", "resistor", &["supply", "emitter"]),
+                op_add("q1", "bjt", &["gnd", "gnd", "emitter"]),
+            ])
+            .unwrap();
         param(&mut circuit, "supply", VOLT, 8.0);
         param(&mut circuit, "feed", OHM, 100_000.0);
         param(&mut circuit, "q1", "avalanche_be_v", 6.0);
@@ -4537,7 +6166,10 @@ mod tests {
             trace_a.push(voltage(&first, "emitter"));
             trace_b.push(voltage(&second, "emitter"));
         }
-        assert!(trace_a.iter().all(|v| (5.8..6.3).contains(v)), "{trace_a:?}");
+        assert!(
+            trace_a.iter().all(|v| (5.8..6.3).contains(v)),
+            "{trace_a:?}"
+        );
         assert_eq!(trace_a, trace_b);
         assert!(trace_a.iter().any(|v| *v != trace_a[0]));
         first.reset();
@@ -4558,12 +6190,18 @@ mod tests {
     #[test]
     fn bjt_avalanche_snapback_latches_and_drops_below_holding_current() {
         let mut circuit = Circuit::new();
-        circuit.apply_operations(vec![
-            op_add("ground", "ground", &["gnd"]),
-            op_add("q1", "bjt", &["b", "c", "e"]),
-        ]).unwrap();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("q1", "bjt", &["b", "c", "e"]),
+            ])
+            .unwrap();
         param(&mut circuit, "q1", "avalanche_be_v", 6.0);
-        let q_index = circuit.elements.iter().position(|element| element.id == "q1").unwrap();
+        let q_index = circuit
+            .elements
+            .iter()
+            .position(|element| element.id == "q1")
+            .unwrap();
         let node_voltages = |circuit: &Circuit, emitter: f64| {
             let mut values = vec![0.0; circuit.node_ids.len()];
             values[circuit.node_index["b"]] = 0.0;
@@ -4573,15 +6211,40 @@ mod tests {
             values
         };
         let mut working = State::default();
-        working.elements.insert("q1".into(), ElementState { v: -8.0, v2: 0.7, ..ElementState::default() });
+        working.elements.insert(
+            "q1".into(),
+            ElementState {
+                v: -8.0,
+                v2: 0.7,
+                ..ElementState::default()
+            },
+        );
         let mut transitions = HashMap::new();
-        circuit.update_nonlinear(q_index, &node_voltages(&circuit, 8.0), &mut working, 5e-6, false, &mut transitions);
+        circuit.update_nonlinear(
+            q_index,
+            &node_voltages(&circuit, 8.0),
+            &mut working,
+            5e-6,
+            false,
+            &mut transitions,
+        );
         assert!(working.elements["q1"].bjt_avalanche_latched);
 
         for _ in 0..50 {
-            circuit.update_nonlinear(q_index, &node_voltages(&circuit, 5.8), &mut working, 5e-6, false, &mut transitions);
+            circuit.update_nonlinear(
+                q_index,
+                &node_voltages(&circuit, 5.8),
+                &mut working,
+                5e-6,
+                false,
+                &mut transitions,
+            );
         }
-        assert!(!working.elements["q1"].bjt_avalanche_latched, "state: {:?}", working.elements["q1"]);
+        assert!(
+            !working.elements["q1"].bjt_avalanche_latched,
+            "state: {:?}",
+            working.elements["q1"]
+        );
     }
 
     fn divider() -> Circuit {
@@ -4722,6 +6385,675 @@ mod tests {
         assert!(!outcome.failed);
         assert!((voltage(&circuit, "n2") - 5.0).abs() < 1e-9);
         assert!((circuit.measurement("r1", "current").unwrap() - 0.005).abs() < 1e-9);
+    }
+
+    #[test]
+    fn controlled_voltage_and_current_sources_obey_signed_gain() {
+        let mut vcvs = Circuit::new();
+        vcvs.apply_operations(vec![
+            op_add("ground", "ground", &["gnd"]),
+            op_add("control", "voltage_source", &["ctrl", "gnd"]),
+            op_add("amp", "vcvs", &["out", "gnd", "ctrl", "gnd"]),
+            op_add("load", "resistor", &["out", "gnd"]),
+        ])
+        .unwrap();
+        param(&mut vcvs, "control", VOLT, 2.0);
+        param(&mut vcvs, "amp", "gain", -3.0);
+        param(&mut vcvs, "amp", "offset_v", 1.5);
+        param(&mut vcvs, "load", OHM, 1000.0);
+        assert!(!vcvs.step(5e-6, 1).failed);
+        assert!((voltage(&vcvs, "out") + 4.5).abs() < 1e-9);
+
+        let mut vccs = Circuit::new();
+        vccs.apply_operations(vec![
+            op_add("ground", "ground", &["gnd"]),
+            op_add("control", "voltage_source", &["ctrl", "gnd"]),
+            op_add("amp", "vccs", &["out", "gnd", "ctrl", "gnd"]),
+            op_add("load", "resistor", &["out", "gnd"]),
+        ])
+        .unwrap();
+        param(&mut vccs, "control", VOLT, 2.0);
+        param(&mut vccs, "amp", "gain", -0.001);
+        param(&mut vccs, "amp", "offset_a", 0.0005);
+        param(&mut vccs, "load", OHM, 1000.0);
+        assert!(!vccs.step(5e-6, 1).failed);
+        assert!((voltage(&vccs, "out") - 2.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn ota_differential_pair_has_analytic_small_signal_gain_and_current_limit() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("input", "voltage_source", &["in", "gnd"]),
+                op_add("ota", "ota", &["in", "gnd", "out"]),
+                op_add("load", "resistor", &["out", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "input", VOLT, 0.001);
+        param(&mut circuit, "ota", "bias_current_a", 0.001);
+        param(&mut circuit, "ota", "thermal_voltage_v", 0.026);
+        param(&mut circuit, "load", OHM, 1000.0);
+
+        let outcome = circuit.step(5e-6, 1);
+        assert!(!outcome.failed, "{:?}", outcome.diagnostics);
+        let expected_current = 0.001 * (0.001_f64 / 0.052).tanh();
+        assert!(
+            (voltage(&circuit, "out") + expected_current * 1000.0).abs() < 5e-6,
+            "out={} expected={}",
+            voltage(&circuit, "out"),
+            -expected_current * 1000.0
+        );
+
+        param(&mut circuit, "input", VOLT, 1.0);
+        let outcome = circuit.step(5e-6, 1);
+        assert!(!outcome.failed, "{:?}", outcome.diagnostics);
+        assert!((voltage(&circuit, "out") + 1.0).abs() < 2e-5);
+    }
+
+    #[test]
+    fn norton_amplifier_converts_signed_input_current_to_output_voltage() {
+        for (source_nodes, expected_output) in [(["gnd", "input"], 0.1), (["input", "gnd"], -0.1)] {
+            let mut circuit = Circuit::new();
+            circuit
+                .apply_operations(vec![
+                    op_add("ground", "ground", &["gnd"]),
+                    op_add("input", "current_source", &source_nodes),
+                    op_add("amp", "norton_amp", &["input", "gnd", "out"]),
+                    op_add("load", "resistor", &["out", "gnd"]),
+                ])
+                .unwrap();
+            param(&mut circuit, "input", "current_a", 1e-6);
+            param(&mut circuit, "amp", "transimpedance_ohm", 100_000.0);
+            param(&mut circuit, "load", OHM, 1000.0);
+
+            let outcome = circuit.step(5e-6, 1);
+            assert!(!outcome.failed, "{:?}", outcome.diagnostics);
+            assert!((voltage(&circuit, "out") - expected_output).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn timer_555_uses_control_threshold_trigger_priority_and_active_low_reset() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("vcc", "voltage_source", &["vcc", "gnd"]),
+                op_add("trigger", "voltage_source", &["trigger", "gnd"]),
+                op_add("threshold", "voltage_source", &["threshold", "gnd"]),
+                op_add("reset", "voltage_source", &["reset", "gnd"]),
+                op_add(
+                    "timer",
+                    "timer_555",
+                    &[
+                        "dis",
+                        "trigger",
+                        "threshold",
+                        "vcc",
+                        "control",
+                        "out",
+                        "reset",
+                        "gnd",
+                    ],
+                ),
+                op_add("discharge_pullup", "resistor", &["vcc", "dis"]),
+                op_add("load", "resistor", &["out", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "vcc", VOLT, 5.0);
+        param(&mut circuit, "trigger", VOLT, 1.0);
+        param(&mut circuit, "threshold", VOLT, 1.0);
+        param(&mut circuit, "reset", VOLT, 5.0);
+        param(&mut circuit, "discharge_pullup", OHM, 1000.0);
+        param(&mut circuit, "load", OHM, 1000.0);
+
+        let step = |circuit: &mut Circuit| {
+            let outcome = circuit.step(5e-6, 1);
+            assert!(!outcome.failed, "{:?}", outcome.diagnostics);
+            voltage(circuit, "out")
+        };
+        assert!(step(&mut circuit) > 4.9, "trigger should set the latch");
+
+        param(&mut circuit, "trigger", VOLT, 3.0);
+        param(&mut circuit, "threshold", VOLT, 4.0);
+        assert!(step(&mut circuit) < 0.1, "threshold should reset the latch");
+        assert!(
+            voltage(&circuit, "dis") < 0.1,
+            "discharge transistor should conduct while low"
+        );
+
+        param(&mut circuit, "trigger", VOLT, 1.0);
+        assert!(
+            step(&mut circuit) > 4.9,
+            "trigger must take priority over threshold"
+        );
+        param(&mut circuit, "reset", VOLT, 0.0);
+        assert!(
+            step(&mut circuit) < 0.1,
+            "active-low reset must override trigger"
+        );
+    }
+
+    #[test]
+    fn timer_555_drives_an_rc_astable_through_repeated_charge_and_discharge_cycles() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("vcc", "voltage_source", &["vcc", "gnd"]),
+                op_add("reset", "voltage_source", &["reset", "gnd"]),
+                op_add(
+                    "timer",
+                    "timer_555",
+                    &[
+                        "dis", "timing", "timing", "vcc", "control", "out", "reset", "gnd",
+                    ],
+                ),
+                op_add("ra", "resistor", &["vcc", "dis"]),
+                op_add("rb", "resistor", &["dis", "timing"]),
+                op_add("cap", "capacitor", &["timing", "gnd"]),
+                op_add("load", "resistor", &["out", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "vcc", VOLT, 5.0);
+        param(&mut circuit, "reset", VOLT, 5.0);
+        param(&mut circuit, "ra", OHM, 100.0);
+        param(&mut circuit, "rb", OHM, 100.0);
+        param(&mut circuit, "cap", "capacitance_f", 10e-6);
+        param(&mut circuit, "load", OHM, 1000.0);
+
+        let mut previous_high = false;
+        let mut transitions = 0;
+        for _ in 0..2000 {
+            let outcome = circuit.step(50e-6, 1);
+            assert!(!outcome.failed, "{:?}", outcome.diagnostics);
+            let high = voltage(&circuit, "out") > 2.5;
+            if high != previous_high {
+                transitions += 1;
+                previous_high = high;
+            }
+        }
+        assert!(
+            transitions >= 4,
+            "only {transitions} transitions; out={}, timing={}, dis={}, ctl={}, state={:?}",
+            voltage(&circuit, "out"),
+            voltage(&circuit, "timing"),
+            voltage(&circuit, "dis"),
+            voltage(&circuit, "control"),
+            circuit.state.elements.get("timer")
+        );
+    }
+
+    #[test]
+    fn current_conveyor_tracks_x_to_y_voltage_and_transfers_signed_current() {
+        for (gain, expected_z) in [(1.0, 0.5), (-1.0, -0.5)] {
+            let mut circuit = Circuit::new();
+            circuit
+                .apply_operations(vec![
+                    op_add("ground", "ground", &["gnd"]),
+                    op_add("input", "current_source", &["gnd", "x"]),
+                    op_add("y_drive", "voltage_source", &["y", "gnd"]),
+                    op_add("x_load", "resistor", &["x", "gnd"]),
+                    op_add("z_load", "resistor", &["z", "gnd"]),
+                    op_add("ccii", "current_conveyor", &["x", "y", "z"]),
+                ])
+                .unwrap();
+            param(&mut circuit, "input", "current_a", 0.5e-3);
+            param(&mut circuit, "y_drive", VOLT, 1.0);
+            param(&mut circuit, "x_load", OHM, 1000.0);
+            param(&mut circuit, "z_load", OHM, 1000.0);
+            param(&mut circuit, "ccii", "gain", gain);
+
+            let outcome = circuit.step(5e-6, 1);
+            assert!(!outcome.failed, "{:?}", outcome.diagnostics);
+            let vx = voltage(&circuit, "x");
+            let vy = voltage(&circuit, "y");
+            let vz = voltage(&circuit, "z");
+            assert!((vx - vy).abs() < 1e-9, "vx={vx}, vy={vy}");
+            assert!((vx - 1.0).abs() < 1e-9, "vx={vx}");
+            assert!((vz - expected_z).abs() < 1e-9, "vz={vz}");
+        }
+    }
+
+    #[test]
+    fn current_controlled_sources_use_referenced_branch_current() {
+        let mut cccs = Circuit::new();
+        cccs.apply_operations(vec![
+            op_add("ground", "ground", &["gnd"]),
+            op_add("drive", "voltage_source", &["ctrl", "gnd"]),
+            op_add("control_load", "resistor", &["ctrl", "gnd"]),
+            op_add("out", "cccs", &["out", "gnd"]),
+            op_add("load", "resistor", &["out", "gnd"]),
+        ])
+        .unwrap();
+        cccs.set_control_element_id("out", "drive".into()).unwrap();
+        param(&mut cccs, "drive", VOLT, 2.0);
+        param(&mut cccs, "control_load", OHM, 1000.0);
+        param(&mut cccs, "out", "gain", 1000.0);
+        param(&mut cccs, "out", "offset_a", 0.25);
+        param(&mut cccs, "load", OHM, 1.0);
+        assert!(!cccs.step(5e-6, 1).failed);
+        assert!((voltage(&cccs, "out") - 2.25).abs() < 1e-9);
+
+        let mut ccvs = Circuit::new();
+        ccvs.apply_operations(vec![
+            op_add("ground", "ground", &["gnd"]),
+            op_add("drive", "voltage_source", &["ctrl", "gnd"]),
+            op_add("control_load", "resistor", &["ctrl", "gnd"]),
+            op_add("out", "ccvs", &["out", "gnd"]),
+            op_add("load", "resistor", &["out", "gnd"]),
+        ])
+        .unwrap();
+        ccvs.set_control_element_id("out", "drive".into()).unwrap();
+        param(&mut ccvs, "drive", VOLT, 2.0);
+        param(&mut ccvs, "control_load", OHM, 1000.0);
+        param(&mut ccvs, "out", "gain", 1000.0);
+        param(&mut ccvs, "out", "offset_v", 1.0);
+        param(&mut ccvs, "load", OHM, 1000.0);
+        assert!(!ccvs.step(5e-6, 1).failed);
+        assert!((voltage(&ccvs, "out") + 1.0).abs() < 1e-9);
+        ccvs.apply_operations(vec![Operation::Remove { id: "drive".into() }])
+            .unwrap();
+        assert!(ccvs.diagnostics.iter().any(|diagnostic| matches!(diagnostic,
+            Diagnostic::InvalidValue { element_id, parameter } if element_id == "out" && parameter == "control_element_id")));
+    }
+
+    #[test]
+    fn ideal_opamp_tracks_feedback_and_limits_its_output() {
+        let mut follower = Circuit::new();
+        follower
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("input", "voltage_source", &["vin", "gnd"]),
+                op_add("amp", "opamp", &["vin", "out", "out"]),
+                op_add("load", "resistor", &["out", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut follower, "input", VOLT, 2.0);
+        param(&mut follower, "load", OHM, 1000.0);
+        let outcome = follower.step(5e-6, 1);
+        assert!(!outcome.failed, "{:?}", outcome.diagnostics);
+        assert!((voltage(&follower, "out") - 2.0).abs() < 0.01);
+
+        let mut limited = Circuit::new();
+        limited
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("input", "voltage_source", &["vin", "gnd"]),
+                op_add("amp", "opamp", &["vin", "gnd", "out"]),
+                op_add("load", "resistor", &["out", "gnd"]),
+            ])
+            .unwrap();
+        limited.settings.max_dt_s = 1e-3;
+        param(&mut limited, "input", VOLT, 2.0);
+        param(&mut limited, "amp", "output_min_v", -5.0);
+        param(&mut limited, "amp", "output_max_v", 5.0);
+        param(&mut limited, "load", OHM, 1000.0);
+        let outcome = limited.step(5e-6, 2);
+        assert!(!outcome.failed, "{:?}", outcome.diagnostics);
+        assert!(voltage(&limited, "out") <= 5.01 && voltage(&limited, "out") >= 4.9);
+    }
+
+    #[test]
+    fn opamp_inverting_amplifier_matches_gain_and_recovers_from_rail_limit() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("input", "voltage_source", &["vin", "gnd"]),
+                op_add("rin", "resistor", &["vin", "sum"]),
+                op_add("amp", "opamp", &["gnd", "sum", "out"]),
+                op_add("rf", "resistor", &["out", "sum"]),
+                op_add("load", "resistor", &["out", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "input", VOLT, 3.0);
+        param(&mut circuit, "rin", OHM, 10_000.0);
+        param(&mut circuit, "rf", OHM, 100_000.0);
+        param(&mut circuit, "load", OHM, 10_000.0);
+        let saturated = circuit.step(5e-6, 8);
+        assert!(!saturated.failed, "{:?}", saturated.diagnostics);
+        assert!((voltage(&circuit, "out") + 15.0).abs() < 0.02);
+
+        param(&mut circuit, "input", VOLT, 0.5);
+        let recovered = circuit.step(5e-6, 20);
+        assert!(!recovered.failed, "{:?}", recovered.diagnostics);
+        assert!(
+            (voltage(&circuit, "out") + 5.0).abs() < 0.02,
+            "out={}",
+            voltage(&circuit, "out")
+        );
+    }
+
+    #[test]
+    fn opamp_bandwidth_and_slew_rate_limit_transient_output() {
+        let mut bandwidth = Circuit::new();
+        bandwidth
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("input", "voltage_source", &["vin", "gnd"]),
+                op_add("amp", "opamp", &["vin", "out", "out"]),
+                op_add("load", "resistor", &["out", "gnd"]),
+            ])
+            .unwrap();
+        bandwidth.settings.max_dt_s = 1e-3;
+        param(&mut bandwidth, "input", VOLT, 5.0);
+        param(&mut bandwidth, "load", OHM, 1000.0);
+        param(&mut bandwidth, "amp", "gain_bandwidth_hz", 100.0);
+        param(&mut bandwidth, "amp", "slew_rate_v_per_s", 1e9);
+        let first = bandwidth.step(1e-3, 1);
+        assert!(!first.failed, "{:?}", first.diagnostics);
+        let first_output = voltage(&bandwidth, "out");
+        assert!((1.7..2.2).contains(&first_output), "{first_output}");
+        assert!(!bandwidth.step(1e-3, 10).failed);
+        assert!(voltage(&bandwidth, "out") > 4.9);
+
+        let mut slew_limited = Circuit::new();
+        slew_limited
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("input", "voltage_source", &["vin", "gnd"]),
+                op_add("amp", "opamp", &["vin", "out", "out"]),
+                op_add("load", "resistor", &["out", "gnd"]),
+            ])
+            .unwrap();
+        slew_limited.settings.max_dt_s = 1e-3;
+        param(&mut slew_limited, "input", VOLT, 5.0);
+        param(&mut slew_limited, "load", OHM, 1000.0);
+        param(&mut slew_limited, "amp", "gain_bandwidth_hz", 1e9);
+        param(&mut slew_limited, "amp", "slew_rate_v_per_s", 1000.0);
+        let first = slew_limited.step(1e-3, 1);
+        assert!(!first.failed, "{:?}", first.diagnostics);
+        assert!((0.99..1.01).contains(&voltage(&slew_limited, "out")));
+        let second = slew_limited.step(1e-3, 1);
+        assert!(!second.failed, "{:?}", second.diagnostics);
+        assert!((1.99..2.01).contains(&voltage(&slew_limited, "out")));
+    }
+
+    #[test]
+    fn powered_opamp_tracks_supply_rails_and_rejects_invalid_headroom() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("input", "voltage_source", &["vin", "gnd"]),
+                op_add("positive", "voltage_source", &["vplus", "gnd"]),
+                op_add("negative", "voltage_source", &["vminus", "gnd"]),
+                op_add(
+                    "amp",
+                    "opamp_powered",
+                    &["vin", "out", "out", "vplus", "vminus"],
+                ),
+                op_add("load", "resistor", &["out", "gnd"]),
+            ])
+            .unwrap();
+        circuit.settings.max_dt_s = 1e-3;
+        param(&mut circuit, "input", VOLT, 10.0);
+        param(&mut circuit, "positive", VOLT, 5.0);
+        param(&mut circuit, "negative", VOLT, -5.0);
+        param(&mut circuit, "load", OHM, 1000.0);
+        param(&mut circuit, "amp", "gain_bandwidth_hz", 1e9);
+        param(&mut circuit, "amp", "slew_rate_v_per_s", 1e9);
+
+        let outcome = circuit.step(5e-6, 4);
+        assert!(!outcome.failed, "{:?}", outcome.diagnostics);
+        assert!((voltage(&circuit, "out") - 3.5).abs() < 0.02);
+
+        param(&mut circuit, "positive", VOLT, 2.0);
+        let outcome = circuit.step(5e-6, 4);
+        assert!(!outcome.failed, "{:?}", outcome.diagnostics);
+        assert!((voltage(&circuit, "out") - 0.5).abs() < 0.02);
+
+        param(&mut circuit, "positive", VOLT, 1.0);
+        param(&mut circuit, "negative", VOLT, 0.0);
+        let outcome = circuit.step(5e-6, 1);
+        assert!(outcome.failed);
+        assert!(outcome.diagnostics.iter().any(|diagnostic| matches!(
+            diagnostic,
+            Diagnostic::InvalidValue { element_id, parameter }
+                if element_id == "amp" && parameter == "supply_rails"
+        )));
+    }
+
+    #[test]
+    fn delayed_buffer_delays_stable_edges_and_rejects_short_pulses() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("input", "voltage_source", &["in", "gnd"]),
+                op_add("buffer", "delay_buffer", &["in", "out"]),
+                op_add("load", "resistor", &["out", "gnd"]),
+            ])
+            .unwrap();
+        circuit.settings.max_dt_s = 1e-3;
+        param(&mut circuit, "input", VOLT, 5.0);
+        param(&mut circuit, "buffer", "delay_s", 10e-6);
+        param(&mut circuit, "buffer", "threshold_v", 2.5);
+        param(&mut circuit, "buffer", "high_voltage_v", 3.3);
+        param(&mut circuit, "load", OHM, 1000.0);
+
+        for _ in 0..2 {
+            let outcome = circuit.step(5e-6, 1);
+            assert!(!outcome.failed, "{:?}", outcome.diagnostics);
+            assert!(voltage(&circuit, "out").abs() < 1e-9);
+        }
+        let outcome = circuit.step(5e-6, 1);
+        assert!(!outcome.failed, "{:?}", outcome.diagnostics);
+        assert!(voltage(&circuit, "out").abs() < 1e-9);
+        let outcome = circuit.step(5e-6, 1);
+        assert!(!outcome.failed, "{:?}", outcome.diagnostics);
+        assert!(
+            (voltage(&circuit, "out") - 3.3).abs() < 1e-9,
+            "out={} state={:?}",
+            voltage(&circuit, "out"),
+            circuit.state.elements.get("buffer")
+        );
+
+        param(&mut circuit, "input", VOLT, 0.0);
+        let outcome = circuit.step(5e-6, 1);
+        assert!(!outcome.failed, "{:?}", outcome.diagnostics);
+        param(&mut circuit, "input", VOLT, 5.0);
+        let outcome = circuit.step(5e-6, 1);
+        assert!(!outcome.failed, "{:?}", outcome.diagnostics);
+        assert!((voltage(&circuit, "out") - 3.3).abs() < 1e-9);
+
+        param(&mut circuit, "input", VOLT, 0.0);
+        for _ in 0..4 {
+            let outcome = circuit.step(5e-6, 1);
+            assert!(!outcome.failed, "{:?}", outcome.diagnostics);
+        }
+        assert!(voltage(&circuit, "out").abs() < 1e-9);
+    }
+
+    #[test]
+    fn monostable_generates_a_fixed_pulse_and_retriggering_extends_it() {
+        let build = |retriggerable| {
+            let mut circuit = Circuit::new();
+            circuit
+                .apply_operations(vec![
+                    op_add("ground", "ground", &["gnd"]),
+                    op_add("input", "voltage_source", &["trigger", "gnd"]),
+                    op_add("mono", "monostable", &["trigger", "q", "qbar"]),
+                    op_add("q_load", "resistor", &["q", "gnd"]),
+                    op_add("qbar_load", "resistor", &["qbar", "gnd"]),
+                ])
+                .unwrap();
+            circuit.settings.max_dt_s = 1e-3;
+            param(&mut circuit, "input", VOLT, 5.0);
+            param(&mut circuit, "input", VOLT, 0.0);
+            param(&mut circuit, "mono", "delay_s", 5e-3);
+            param(&mut circuit, "mono", "retriggerable", retriggerable);
+            param(&mut circuit, "q_load", OHM, 1000.0);
+            param(&mut circuit, "qbar_load", OHM, 1000.0);
+            circuit
+        };
+
+        let mut fixed = build(0.0);
+        param(&mut fixed, "input", VOLT, 5.0);
+        assert!(!fixed.step(1e-3, 1).failed);
+        assert!(voltage(&fixed, "q") > 4.9);
+        assert!(voltage(&fixed, "qbar") < 0.1);
+        param(&mut fixed, "input", VOLT, 0.0);
+        assert!(!fixed.step(1e-3, 4).failed);
+        assert!(
+            voltage(&fixed, "q") > 4.9,
+            "pulse ended before its duration"
+        );
+        assert!(!fixed.step(1e-3, 2).failed);
+        assert!(
+            voltage(&fixed, "q") < 0.1,
+            "pulse did not end after its duration"
+        );
+        assert!(voltage(&fixed, "qbar") > 4.9);
+
+        let mut retriggerable = build(1.0);
+        param(&mut retriggerable, "input", VOLT, 5.0);
+        assert!(!retriggerable.step(1e-3, 1).failed);
+        param(&mut retriggerable, "input", VOLT, 0.0);
+        assert!(!retriggerable.step(1e-3, 1).failed);
+        param(&mut retriggerable, "input", VOLT, 5.0);
+        assert!(!retriggerable.step(1e-3, 1).failed);
+        param(&mut retriggerable, "input", VOLT, 0.0);
+        assert!(!retriggerable.step(1e-3, 3).failed);
+        assert!(
+            voltage(&retriggerable, "q") > 4.9,
+            "retrigger did not extend the pulse"
+        );
+        assert!(!retriggerable.step(1e-3, 3).failed);
+        assert!(
+            voltage(&retriggerable, "q") < 0.1,
+            "retriggered pulse did not expire"
+        );
+    }
+
+    #[test]
+    fn phototransistor_optocoupler_transfers_led_current_to_collector_load() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("supply", "voltage_source", &["vcc", "gnd"]),
+                op_add("led_drive", "voltage_source", &["drive", "gnd"]),
+                op_add("led_resistor", "resistor", &["drive", "ledp"]),
+                op_add(
+                    "opto",
+                    "phototransistor_opto",
+                    &["ledp", "gnd", "collector", "gnd"],
+                ),
+                op_add("pullup", "resistor", &["vcc", "collector"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "supply", VOLT, 5.0);
+        param(&mut circuit, "led_drive", VOLT, 0.0);
+        param(&mut circuit, "led_resistor", OHM, 330.0);
+        param(&mut circuit, "pullup", OHM, 10_000.0);
+        param(&mut circuit, "opto", "current_transfer_ratio", 1.0);
+        param(&mut circuit, "opto", "max_collector_current_a", 1e-4);
+        let dark = circuit.step(5e-6, 4);
+        assert!(!dark.failed, "{:?}", dark.diagnostics);
+        assert!(
+            (voltage(&circuit, "collector") - 5.0).abs() < 0.02,
+            "collector={} state={:?}",
+            voltage(&circuit, "collector"),
+            circuit.state.elements.get("opto")
+        );
+        assert!(
+            circuit
+                .measurement("opto", "collector_current")
+                .unwrap()
+                .abs()
+                < 1e-7
+        );
+
+        param(&mut circuit, "led_drive", VOLT, 5.0);
+        let illuminated = circuit.step(5e-6, 12);
+        assert!(!illuminated.failed, "{:?}", illuminated.diagnostics);
+        let collector_voltage = voltage(&circuit, "collector");
+        let collector_current = circuit.measurement("opto", "collector_current").unwrap();
+        assert!(
+            (4.5..4.7).contains(&collector_voltage),
+            "{collector_voltage}"
+        );
+        assert!(
+            (35e-6..45e-6).contains(&collector_current),
+            "{collector_current}"
+        );
+        assert!(circuit.measurement("opto", "led_current").unwrap() > 5e-3);
+
+        param(&mut circuit, "led_drive", VOLT, 0.0);
+        let dark_again = circuit.step(5e-6, 12);
+        assert!(!dark_again.failed, "{:?}", dark_again.diagnostics);
+        assert!((voltage(&circuit, "collector") - 5.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn comparator_threshold_and_schmitt_hysteresis_switch_output_levels() {
+        let mut schmitt = Circuit::new();
+        schmitt
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("input", "voltage_source", &["vin", "gnd"]),
+                op_add("cmp", "schmitt_trigger", &["vin", "gnd", "out"]),
+                op_add("load", "resistor", &["out", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut schmitt, "input", VOLT, -2.0);
+        param(&mut schmitt, "load", OHM, 100_000.0);
+        assert!(!schmitt.step(5e-6, 1).failed);
+        assert!(voltage(&schmitt, "out") < 0.01);
+        param(&mut schmitt, "input", VOLT, 0.6);
+        assert!(!schmitt.step(5e-6, 1).failed);
+        assert!((voltage(&schmitt, "out") - 5.0).abs() < 0.01);
+        param(&mut schmitt, "input", VOLT, 0.0);
+        assert!(!schmitt.step(5e-6, 1).failed);
+        assert!((voltage(&schmitt, "out") - 5.0).abs() < 0.01);
+        param(&mut schmitt, "input", VOLT, -0.6);
+        assert!(!schmitt.step(5e-6, 1).failed);
+        assert!(voltage(&schmitt, "out") < 0.01);
+
+        let mut comparator = Circuit::new();
+        comparator
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("input", "voltage_source", &["vin", "gnd"]),
+                op_add("cmp", "comparator", &["vin", "gnd", "out"]),
+                op_add("load", "resistor", &["out", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut comparator, "input", VOLT, -0.01);
+        param(&mut comparator, "load", OHM, 100_000.0);
+        assert!(!comparator.step(5e-6, 1).failed);
+        assert!(voltage(&comparator, "out") < 0.01);
+        param(&mut comparator, "input", VOLT, 0.01);
+        assert!(!comparator.step(5e-6, 1).failed);
+        assert!((voltage(&comparator, "out") - 5.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn open_output_comparator_releases_high_state_for_external_pullup() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("input", "voltage_source", &["vin", "gnd"]),
+                op_add("pullup_supply", "voltage_source", &["vcc", "gnd"]),
+                op_add("pullup", "resistor", &["vcc", "out"]),
+                op_add("cmp", "comparator", &["vin", "gnd", "out"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "input", VOLT, -1.0);
+        param(&mut circuit, "pullup_supply", VOLT, 5.0);
+        param(&mut circuit, "pullup", OHM, 10_000.0);
+        param(&mut circuit, "cmp", "open_output", 1.0);
+        assert!(!circuit.step(1e-6, 4).failed);
+        assert!(voltage(&circuit, "out") < 0.02);
+
+        param(&mut circuit, "input", VOLT, 1.0);
+        assert!(!circuit.step(1e-6, 4).failed);
+        assert!((voltage(&circuit, "out") - 5.0).abs() < 0.02);
     }
 
     #[test]
@@ -5118,11 +7450,18 @@ mod tests {
         param(&mut circuit, "r1", OHM, 1000.0);
         param(&mut circuit, "d1", "breakdown_v", 5.6);
         let outcome = circuit.step(5e-6, 400);
-        assert!(!outcome.failed, "custom diode breakdown failed: {:?}", outcome.diagnostics);
+        assert!(
+            !outcome.failed,
+            "custom diode breakdown failed: {:?}",
+            outcome.diagnostics
+        );
         let clamped = voltage(&circuit, "n2");
         let current = circuit.measurement("d1", "current").unwrap();
         assert!((clamped - 5.6).abs() < 0.4, "clamped voltage {clamped}");
-        assert!(current < -0.003 && current > -0.006, "breakdown current {current}");
+        assert!(
+            current < -0.003 && current > -0.006,
+            "breakdown current {current}"
+        );
     }
 
     #[test]
@@ -5159,7 +7498,8 @@ mod tests {
         assert!(zero > one && one > five, "{zero} > {one} > {five}");
         let delta = 1e-5;
         let numerical = (Circuit::varactor_charge(-1.0 + delta, c0, vj, grading)
-            - Circuit::varactor_charge(-1.0 - delta, c0, vj, grading)) / (2.0 * delta);
+            - Circuit::varactor_charge(-1.0 - delta, c0, vj, grading))
+            / (2.0 * delta);
         assert!((numerical - one).abs() / one < 1e-8, "{numerical} vs {one}");
     }
 
@@ -5183,11 +7523,13 @@ mod tests {
     fn tunnel_diode_solver_reports_decreasing_current_after_the_peak() {
         let current_at = |supply| {
             let mut circuit = Circuit::new();
-            circuit.apply_operations(vec![
-                op_add("ground", "ground", &["gnd"]),
-                op_add("source", "voltage_source", &["n1", "gnd"]),
-                op_add("tunnel", "tunnel_diode", &["n1", "gnd"]),
-            ]).unwrap();
+            circuit
+                .apply_operations(vec![
+                    op_add("ground", "ground", &["gnd"]),
+                    op_add("source", "voltage_source", &["n1", "gnd"]),
+                    op_add("tunnel", "tunnel_diode", &["n1", "gnd"]),
+                ])
+                .unwrap();
             param(&mut circuit, "source", VOLT, supply);
             let (_, residual) = circuit.solve_dc().expect("tunnel diode DC point");
             assert!(residual < 1e-6, "residual {residual}");
@@ -6112,11 +8454,13 @@ mod tests {
     fn inductor_integration_modes_and_saturation_follow_provisional_numeric_fixture() {
         fn run(mode: f64, saturation: f64) -> f64 {
             let mut circuit = Circuit::new();
-            circuit.apply_operations(vec![
-                op_add("gnd", "ground", &["gnd"]),
-                op_add("l", "inductor", &["n", "gnd"]),
-                op_add("r", "resistor", &["n", "gnd"]),
-            ]).unwrap();
+            circuit
+                .apply_operations(vec![
+                    op_add("gnd", "ground", &["gnd"]),
+                    op_add("l", "inductor", &["n", "gnd"]),
+                    op_add("r", "resistor", &["n", "gnd"]),
+                ])
+                .unwrap();
             param(&mut circuit, "l", IND, 0.1);
             param(&mut circuit, "l", "initial_current_a", 0.5);
             param(&mut circuit, "l", "integration_mode", mode);
@@ -6133,9 +8477,15 @@ mod tests {
         let trapezoidal = run(0.0, 0.0);
         let backward_euler = run(1.0, 0.0);
         assert!(trapezoidal.is_finite() && backward_euler.is_finite());
-        assert!((trapezoidal - backward_euler).abs() > 0.01, "integration modes were indistinguishable: trap={trapezoidal}, BE={backward_euler}");
+        assert!(
+            (trapezoidal - backward_euler).abs() > 0.01,
+            "integration modes were indistinguishable: trap={trapezoidal}, BE={backward_euler}"
+        );
         let saturated = run(1.0, 0.5);
-        assert!(saturated < backward_euler, "saturated current {saturated} should decay faster than {backward_euler}");
+        assert!(
+            saturated < backward_euler,
+            "saturated current {saturated} should decay faster than {backward_euler}"
+        );
     }
 
     #[test]
@@ -6280,19 +8630,23 @@ mod tests {
     #[test]
     fn dpdt_switch_keeps_pole_order_and_timed_make_before_break() {
         let mut circuit = Circuit::new();
-        circuit.apply_operations(vec![
-            op_add("gnd", "ground", &["gnd"]),
-            op_add("va", "voltage_source", &["ca", "gnd"]),
-            op_add("vb", "voltage_source", &["cb", "gnd"]),
-            op_add("sw", "switch_dpdt", &["ca", "a1", "b1", "cb", "a2", "b2"]),
-            op_add("ra1", "resistor", &["a1", "gnd"]),
-            op_add("rb1", "resistor", &["b1", "gnd"]),
-            op_add("ra2", "resistor", &["a2", "gnd"]),
-            op_add("rb2", "resistor", &["b2", "gnd"]),
-        ]).unwrap();
+        circuit
+            .apply_operations(vec![
+                op_add("gnd", "ground", &["gnd"]),
+                op_add("va", "voltage_source", &["ca", "gnd"]),
+                op_add("vb", "voltage_source", &["cb", "gnd"]),
+                op_add("sw", "switch_dpdt", &["ca", "a1", "b1", "cb", "a2", "b2"]),
+                op_add("ra1", "resistor", &["a1", "gnd"]),
+                op_add("rb1", "resistor", &["b1", "gnd"]),
+                op_add("ra2", "resistor", &["a2", "gnd"]),
+                op_add("rb2", "resistor", &["b2", "gnd"]),
+            ])
+            .unwrap();
         param(&mut circuit, "va", VOLT, 10.0);
         param(&mut circuit, "vb", VOLT, 5.0);
-        for id in ["ra1", "rb1", "ra2", "rb2"] { param(&mut circuit, id, OHM, 1000.0); }
+        for id in ["ra1", "rb1", "ra2", "rb2"] {
+            param(&mut circuit, id, OHM, 1000.0);
+        }
         let result = circuit.step(1e-6, 1);
         assert!(!result.failed, "{:?}", result.diagnostics);
         assert!((voltage(&circuit, "a1") - 10.0).abs() < 2e-5);
@@ -6320,15 +8674,25 @@ mod tests {
         assert!((voltage(&circuit, "b2") - 5.0).abs() < 2e-5);
         assert!((circuit.state.elements["sw"].v4 - 2e-6).abs() < 1e-15);
         // Force an invalid stamp to verify retries cannot consume overlap time.
-        circuit.elements.iter_mut().find(|e| e.id == "sw").unwrap()
-            .params.insert("resistance_ohm".to_string(), -1.0);
+        circuit
+            .elements
+            .iter_mut()
+            .find(|e| e.id == "sw")
+            .unwrap()
+            .params
+            .insert("resistance_ohm".to_string(), -1.0);
         let saved_time = circuit.time_s();
         let result = circuit.step(1e-6, 1);
         assert!(result.failed);
         assert_eq!(circuit.time_s(), saved_time);
         assert!((circuit.state.elements["sw"].v4 - 2e-6).abs() < 1e-15);
-        circuit.elements.iter_mut().find(|e| e.id == "sw").unwrap()
-            .params.insert("resistance_ohm".to_string(), 1e-3);
+        circuit
+            .elements
+            .iter_mut()
+            .find(|e| e.id == "sw")
+            .unwrap()
+            .params
+            .insert("resistance_ohm".to_string(), 1e-3);
         let result = circuit.step(1e-6, 5);
         assert!(!result.failed, "{:?}", result.diagnostics);
         assert!((voltage(&circuit, "a1") - 10.0).abs() < 2e-5);
@@ -6341,7 +8705,10 @@ mod tests {
         param(&mut circuit, "sw", "position", 1.0);
         let result = circuit.step(1e-3, 1);
         assert!(!result.failed, "{:?}", result.diagnostics);
-        assert!((result.advanced_s - 3e-6).abs() < 1e-15, "overlap boundary must cap a large requested step");
+        assert!(
+            (result.advanced_s - 3e-6).abs() < 1e-15,
+            "overlap boundary must cap a large requested step"
+        );
         let result = circuit.step(1e-3, 1);
         assert!(!result.failed, "{:?}", result.diagnostics);
         assert!(voltage(&circuit, "a1").abs() < 1e-9);
@@ -6351,14 +8718,20 @@ mod tests {
     #[test]
     fn filtered_relay_pickup_and_dropout_match_exponential_threshold_timing() {
         let mut circuit = Circuit::new();
-        circuit.apply_operations(vec![
-            op_add("gnd", "ground", &["gnd"]),
-            op_add("drive", "voltage_source", &["drive", "gnd"]),
-            op_add("supply", "voltage_source", &["common", "gnd"]),
-            op_add("relay", "relay_spdt", &["drive", "gnd", "common", "no", "nc"]),
-            op_add("no-load", "resistor", &["no", "gnd"]),
-            op_add("nc-load", "resistor", &["nc", "gnd"]),
-        ]).unwrap();
+        circuit
+            .apply_operations(vec![
+                op_add("gnd", "ground", &["gnd"]),
+                op_add("drive", "voltage_source", &["drive", "gnd"]),
+                op_add("supply", "voltage_source", &["common", "gnd"]),
+                op_add(
+                    "relay",
+                    "relay_spdt",
+                    &["drive", "gnd", "common", "no", "nc"],
+                ),
+                op_add("no-load", "resistor", &["no", "gnd"]),
+                op_add("nc-load", "resistor", &["nc", "gnd"]),
+            ])
+            .unwrap();
         param(&mut circuit, "drive", VOLT, 12.0);
         param(&mut circuit, "supply", VOLT, 5.0);
         param(&mut circuit, "relay", "resistance_ohm", 100.0);
@@ -6429,20 +8802,27 @@ mod tests {
         circuit.settings.adaptive = false;
         let result = circuit.step(5e-6, 1);
         assert!(!result.failed, "{:?}", result.diagnostics);
-        let expected_average = (1.0 - (-result.advanced_s / 0.001).exp()) * circuit.state.elements["relay"].i.abs();
+        let expected_average =
+            (1.0 - (-result.advanced_s / 0.001).exp()) * circuit.state.elements["relay"].i.abs();
         assert!((circuit.state.elements["relay"].v3 - expected_average).abs() < 1e-14);
         let result = circuit.step(5e-6, 999);
         assert!(!result.failed, "{:?}", result.diagnostics);
         let current = circuit.measurement("relay", "current").unwrap();
         assert!(current > 0.05, "coil current {current}");
-        assert_eq!(circuit.state.elements["relay"].g, 0.0, "pickup delay should hold contacts released");
+        assert_eq!(
+            circuit.state.elements["relay"].g, 0.0,
+            "pickup delay should hold contacts released"
+        );
         assert!(voltage(&circuit, "no") < 0.1);
         assert!(voltage(&circuit, "nc") > 4.9);
         // A pending pickup must continue when current enters the hysteresis band.
         param(&mut circuit, "coil_supply", VOLT, 3.0);
         let result = circuit.step(5e-6, 1500);
         assert!(!result.failed, "{:?}", result.diagnostics);
-        assert_eq!(circuit.state.elements["relay"].g, 1.0, "relay should pick up after its delay");
+        assert_eq!(
+            circuit.state.elements["relay"].g, 1.0,
+            "relay should pick up after its delay"
+        );
         assert!(voltage(&circuit, "no") > 4.9);
 
         param(&mut circuit, "coil_supply", VOLT, 3.0);
@@ -6457,7 +8837,10 @@ mod tests {
         let result = circuit.step(5e-6, 1000);
         assert!(!result.failed, "{:?}", result.diagnostics);
         assert!(circuit.state.elements["relay"].i.abs() < 0.02);
-        assert_eq!(circuit.state.elements["relay"].g, 1.0, "dropout delay must retain energized contacts");
+        assert_eq!(
+            circuit.state.elements["relay"].g, 1.0,
+            "dropout delay must retain energized contacts"
+        );
         assert!(voltage(&circuit, "no") > 4.9);
         let result = circuit.step(5e-6, 1500);
         assert!(!result.failed, "{:?}", result.diagnostics);
@@ -6465,8 +8848,24 @@ mod tests {
         assert_eq!(circuit.state.elements["relay"].g, 0.0);
         assert!(voltage(&circuit, "nc") > 4.9);
         circuit.reset();
-        assert_eq!(circuit.state.elements.get("relay").map(|state| state.v4).unwrap_or(0.0), 0.0);
-        assert_eq!(circuit.state.elements.get("relay").map(|state| state.v5).unwrap_or(0.0), 0.0);
+        assert_eq!(
+            circuit
+                .state
+                .elements
+                .get("relay")
+                .map(|state| state.v4)
+                .unwrap_or(0.0),
+            0.0
+        );
+        assert_eq!(
+            circuit
+                .state
+                .elements
+                .get("relay")
+                .map(|state| state.v5)
+                .unwrap_or(0.0),
+            0.0
+        );
         assert_eq!(
             circuit
                 .state
@@ -6661,12 +9060,409 @@ mod tests {
     }
 
     #[test]
+    fn voltage_controlled_spst_switches_with_hysteresis_and_finite_off_resistance() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("control", "voltage_source", &["ctrl", "gnd"]),
+                op_add("drive", "voltage_source", &["src", "gnd"]),
+                op_add("series", "resistor", &["src", "out"]),
+                op_add("sw", "analog_switch_spst", &["ctrl", "gnd", "out", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "control", VOLT, 3.0);
+        param(&mut circuit, "drive", VOLT, 5.0);
+        param(&mut circuit, "series", OHM, 1000.0);
+        param(&mut circuit, "sw", "on_resistance_ohm", 10.0);
+        param(&mut circuit, "sw", "off_resistance_ohm", 1e9);
+        assert!(!circuit.step(1e-6, 8).failed);
+        assert_eq!(circuit.state.elements["sw"].v5, 1.0);
+        assert!(voltage(&circuit, "out") < 0.1);
+
+        param(&mut circuit, "control", VOLT, 1.5);
+        assert!(!circuit.step(1e-6, 8).failed);
+        assert_eq!(circuit.state.elements["sw"].v5, 1.0);
+        param(&mut circuit, "control", VOLT, 0.5);
+        assert!(!circuit.step(1e-6, 8).failed);
+        assert_eq!(circuit.state.elements["sw"].v5, 0.0);
+        assert!(voltage(&circuit, "out") > 4.9);
+    }
+
+    #[test]
+    fn voltage_controlled_spdt_routes_to_selected_throw() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("control", "voltage_source", &["ctrl", "gnd"]),
+                op_add("drive", "voltage_source", &["src", "gnd"]),
+                op_add("series", "resistor", &["src", "common"]),
+                op_add(
+                    "sw",
+                    "analog_switch_spdt",
+                    &["ctrl", "gnd", "common", "a", "b"],
+                ),
+                op_add("load_a", "resistor", &["a", "gnd"]),
+                op_add("load_b", "resistor", &["b", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "control", VOLT, 0.0);
+        param(&mut circuit, "drive", VOLT, 5.0);
+        param(&mut circuit, "series", OHM, 1000.0);
+        param(&mut circuit, "load_a", OHM, 1000.0);
+        param(&mut circuit, "load_b", OHM, 1000.0);
+        assert!(!circuit.step(1e-6, 8).failed);
+        assert!(voltage(&circuit, "a") > 2.4);
+        assert!(voltage(&circuit, "b") < 0.01);
+
+        param(&mut circuit, "control", VOLT, 3.0);
+        assert!(!circuit.step(1e-6, 8).failed);
+        assert!(voltage(&circuit, "b") > 2.4);
+        assert!(voltage(&circuit, "a") < 0.01);
+    }
+
+    #[test]
+    fn analog_mux_selects_each_input_and_retains_selection_inside_hysteresis_band() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("control", "voltage_source", &["ctrl", "gnd"]),
+                op_add("source_a", "voltage_source", &["input_a", "gnd"]),
+                op_add("source_b", "voltage_source", &["input_b", "gnd"]),
+                op_add(
+                    "mux",
+                    "analog_mux_2to1",
+                    &["ctrl", "gnd", "input_a", "input_b", "out"],
+                ),
+                op_add("load", "resistor", &["out", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "control", VOLT, 0.0);
+        param(&mut circuit, "source_a", VOLT, 2.0);
+        param(&mut circuit, "source_b", VOLT, 4.0);
+        param(&mut circuit, "load", OHM, 1000.0);
+        param(&mut circuit, "mux", "on_resistance_ohm", 10.0);
+        assert!(!circuit.step(1e-6, 8).failed);
+        assert!((voltage(&circuit, "out") - 2.0).abs() < 0.03);
+        assert_eq!(circuit.state.elements["mux"].v5, 0.0);
+
+        param(&mut circuit, "control", VOLT, 3.0);
+        assert!(!circuit.step(1e-6, 8).failed);
+        assert!((voltage(&circuit, "out") - 4.0).abs() < 0.05);
+        assert_eq!(circuit.state.elements["mux"].v5, 1.0);
+        param(&mut circuit, "control", VOLT, 1.5);
+        assert!(!circuit.step(1e-6, 8).failed);
+        assert_eq!(circuit.state.elements["mux"].v5, 1.0);
+        param(&mut circuit, "control", VOLT, 0.5);
+        assert!(!circuit.step(1e-6, 8).failed);
+        assert_eq!(circuit.state.elements["mux"].v5, 0.0);
+        assert!((voltage(&circuit, "out") - 2.0).abs() < 0.03);
+    }
+
+    #[test]
+    fn single_ended_analog_mux_selects_both_inputs_from_one_control_pin() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("select", "voltage_source", &["sel", "gnd"]),
+                op_add("source0", "voltage_source", &["input0", "gnd"]),
+                op_add("source1", "voltage_source", &["input1", "gnd"]),
+                op_add(
+                    "mux",
+                    "analog_mux_2to1_single_ended",
+                    &["input0", "input1", "sel", "out"],
+                ),
+                op_add("load", "resistor", &["out", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "select", VOLT, 0.0);
+        param(&mut circuit, "source0", VOLT, 1.0);
+        param(&mut circuit, "source1", VOLT, 5.0);
+        param(&mut circuit, "load", OHM, 1000.0);
+        param(&mut circuit, "mux", "on_resistance_ohm", 10.0);
+        assert!(!circuit.step(1e-6, 8).failed);
+        assert_eq!(circuit.state.elements["mux"].v5, 0.0);
+        assert!((voltage(&circuit, "out") - 1.0).abs() < 0.03);
+
+        param(&mut circuit, "select", VOLT, 3.0);
+        assert!(!circuit.step(1e-6, 8).failed);
+        assert_eq!(circuit.state.elements["mux"].v5, 1.0);
+        assert!((voltage(&circuit, "out") - 5.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn analog_mux_4to1_selects_all_four_inputs_with_binary_select_order() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("sel0", "voltage_source", &["s0", "gnd"]),
+                op_add("sel1", "voltage_source", &["s1", "gnd"]),
+                op_add("src0", "voltage_source", &["i0", "gnd"]),
+                op_add("src1", "voltage_source", &["i1", "gnd"]),
+                op_add("src2", "voltage_source", &["i2", "gnd"]),
+                op_add("src3", "voltage_source", &["i3", "gnd"]),
+                op_add(
+                    "mux",
+                    "analog_mux_4to1",
+                    &["i0", "i1", "i2", "i3", "s0", "s1", "out"],
+                ),
+                op_add("load", "resistor", &["out", "gnd"]),
+            ])
+            .unwrap();
+        for (id, value) in [("src0", 1.0), ("src1", 2.0), ("src2", 3.0), ("src3", 4.0)] {
+            param(&mut circuit, id, VOLT, value);
+        }
+        param(&mut circuit, "load", OHM, 1000.0);
+        param(&mut circuit, "mux", "on_resistance_ohm", 10.0);
+        param(&mut circuit, "sel0", VOLT, 0.0);
+        param(&mut circuit, "sel1", VOLT, 0.0);
+        assert!(!circuit.step(1e-6, 8).failed);
+        assert_eq!(circuit.state.elements["mux"].v5, 0.0);
+        assert!((voltage(&circuit, "out") - 1.0).abs() < 0.03);
+
+        for (s0, s1, index) in [(3.0, 0.0, 1.0), (0.0, 3.0, 2.0), (3.0, 3.0, 3.0)] {
+            param(&mut circuit, "sel0", VOLT, s0);
+            param(&mut circuit, "sel1", VOLT, s1);
+            assert!(!circuit.step(1e-6, 8).failed);
+            assert_eq!(circuit.state.elements["mux"].v5, index);
+            assert!((voltage(&circuit, "out") - (index + 1.0)).abs() < 0.05);
+        }
+    }
+
+    #[test]
+    fn analog_mux_8to1_selects_all_eight_inputs_with_three_binary_bits() {
+        let mut circuit = Circuit::new();
+        let mut operations = vec![
+            op_add("ground", "ground", &["gnd"]),
+            op_add("sel0", "voltage_source", &["s0", "gnd"]),
+            op_add("sel1", "voltage_source", &["s1", "gnd"]),
+            op_add("sel2", "voltage_source", &["s2", "gnd"]),
+        ];
+        for input in 0..8 {
+            operations.push(op_add(
+                &format!("src{input}"),
+                "voltage_source",
+                &[&format!("i{input}"), "gnd"],
+            ));
+        }
+        let mux_nodes: Vec<_> = (0..8)
+            .map(|input| format!("i{input}"))
+            .chain(["s0".into(), "s1".into(), "s2".into(), "out".into()])
+            .collect();
+        let mux_refs: Vec<_> = mux_nodes.iter().map(String::as_str).collect();
+        operations.push(op_add("mux", "analog_mux_8to1", &mux_refs));
+        operations.push(op_add("load", "resistor", &["out", "gnd"]));
+        circuit.apply_operations(operations).unwrap();
+
+        for input in 0..8 {
+            param(
+                &mut circuit,
+                &format!("src{input}"),
+                VOLT,
+                (input + 1) as f64,
+            );
+        }
+        param(&mut circuit, "load", OHM, 1000.0);
+        param(&mut circuit, "mux", "on_resistance_ohm", 10.0);
+        for index in 0..8 {
+            for bit in 0..3 {
+                param(
+                    &mut circuit,
+                    &format!("sel{bit}"),
+                    VOLT,
+                    if index & (1 << bit) != 0 { 3.0 } else { 0.0 },
+                );
+            }
+            assert!(!circuit.step(1e-6, 8).failed);
+            assert_eq!(circuit.state.elements["mux"].v5, index as f64);
+            assert!((voltage(&circuit, "out") - (index + 1) as f64).abs() < 0.08);
+        }
+    }
+
+    #[test]
+    fn analog_mux_16to1_selects_all_inputs_across_four_select_bits() {
+        let mut circuit = Circuit::new();
+        let mut operations = vec![
+            op_add("ground", "ground", &["gnd"]),
+            op_add("sel0", "voltage_source", &["s0", "gnd"]),
+            op_add("sel1", "voltage_source", &["s1", "gnd"]),
+            op_add("sel2", "voltage_source", &["s2", "gnd"]),
+            op_add("sel3", "voltage_source", &["s3", "gnd"]),
+        ];
+        for input in 0..16 {
+            operations.push(op_add(
+                &format!("src{input}"),
+                "voltage_source",
+                &[&format!("i{input}"), "gnd"],
+            ));
+        }
+        let mux_nodes: Vec<_> = (0..16)
+            .map(|input| format!("i{input}"))
+            .chain((0..4).map(|bit| format!("s{bit}")))
+            .chain(["out".into()])
+            .collect();
+        let mux_refs: Vec<_> = mux_nodes.iter().map(String::as_str).collect();
+        operations.push(op_add("mux", "analog_mux_16to1", &mux_refs));
+        operations.push(op_add("load", "resistor", &["out", "gnd"]));
+        circuit.apply_operations(operations).unwrap();
+        for input in 0..16 {
+            param(
+                &mut circuit,
+                &format!("src{input}"),
+                VOLT,
+                (input + 1) as f64,
+            );
+        }
+        param(&mut circuit, "load", OHM, 1000.0);
+        param(&mut circuit, "mux", "on_resistance_ohm", 10.0);
+        for index in 0..16 {
+            for bit in 0..4 {
+                param(
+                    &mut circuit,
+                    &format!("sel{bit}"),
+                    VOLT,
+                    if index & (1 << bit) != 0 { 3.0 } else { 0.0 },
+                );
+            }
+            assert!(!circuit.step(1e-6, 8).failed);
+            assert_eq!(circuit.state.elements["mux"].v5, index as f64);
+            assert!((voltage(&circuit, "out") - (index + 1) as f64).abs() < 0.2);
+        }
+    }
+
+    #[test]
+    fn analog_mux_32to1_selects_all_inputs_across_five_select_bits() {
+        let mut circuit = Circuit::new();
+        let mut operations = vec![op_add("ground", "ground", &["gnd"])];
+        for bit in 0..5 {
+            operations.push(op_add(
+                &format!("sel{bit}"),
+                "voltage_source",
+                &[&format!("s{bit}"), "gnd"],
+            ));
+        }
+        for input in 0..32 {
+            operations.push(op_add(
+                &format!("src{input}"),
+                "voltage_source",
+                &[&format!("i{input}"), "gnd"],
+            ));
+        }
+        let mux_nodes: Vec<_> = (0..32)
+            .map(|input| format!("i{input}"))
+            .chain((0..5).map(|bit| format!("s{bit}")))
+            .chain(["out".into()])
+            .collect();
+        let mux_refs: Vec<_> = mux_nodes.iter().map(String::as_str).collect();
+        operations.push(op_add("mux", "analog_mux_32to1", &mux_refs));
+        operations.push(op_add("load", "resistor", &["out", "gnd"]));
+        circuit.apply_operations(operations).unwrap();
+        for input in 0..32 {
+            param(
+                &mut circuit,
+                &format!("src{input}"),
+                VOLT,
+                (input + 1) as f64,
+            );
+        }
+        param(&mut circuit, "load", OHM, 1000.0);
+        param(&mut circuit, "mux", "on_resistance_ohm", 10.0);
+        for index in 0..32 {
+            for bit in 0..5 {
+                param(
+                    &mut circuit,
+                    &format!("sel{bit}"),
+                    VOLT,
+                    if index & (1 << bit) != 0 { 3.0 } else { 0.0 },
+                );
+            }
+            assert!(!circuit.step(1e-6, 8).failed);
+            assert_eq!(circuit.state.elements["mux"].v5, index as f64);
+            assert!((voltage(&circuit, "out") - (index + 1) as f64).abs() < 0.5);
+        }
+    }
+
+    #[test]
+    fn analog_mux_64to1_decodes_all_six_bit_select_values() {
+        let mut previous = 0;
+        for expected in 0..64 {
+            let controls: Vec<_> = (0..6)
+                .map(|bit| if expected & (1 << bit) != 0 { 3.0 } else { 0.0 })
+                .collect();
+            let selected = analog_mux_selected_input(&controls, previous, 2.0, 0.8);
+            assert_eq!(selected, expected);
+            previous = selected;
+        }
+    }
+
+    #[test]
+    fn analog_mux_64to1_solves_representative_low_middle_and_high_inputs() {
+        let mut circuit = Circuit::new();
+        let mut operations = vec![
+            op_add("ground", "ground", &["gnd"]),
+            op_add("rail", "voltage_source", &["top", "gnd"]),
+        ];
+        for segment in 0..65 {
+            let a = if segment == 0 {
+                "top".to_string()
+            } else {
+                format!("l{segment}")
+            };
+            let b = if segment == 64 {
+                "gnd".to_string()
+            } else {
+                format!("l{}", segment + 1)
+            };
+            operations.push(op_add(&format!("ladder{segment}"), "resistor", &[&a, &b]));
+        }
+        for bit in 0..6 {
+            operations.push(op_add(
+                &format!("sel{bit}"),
+                "voltage_source",
+                &[&format!("s{bit}"), "gnd"],
+            ));
+        }
+        let mux_nodes: Vec<_> = (0..64)
+            .map(|input| format!("l{}", input + 1))
+            .chain((0..6).map(|bit| format!("s{bit}")))
+            .chain(["out".into()])
+            .collect();
+        let mux_refs: Vec<_> = mux_nodes.iter().map(String::as_str).collect();
+        operations.push(op_add("mux", "analog_mux_64to1", &mux_refs));
+        operations.push(op_add("load", "resistor", &["out", "gnd"]));
+        circuit.apply_operations(operations).unwrap();
+        param(&mut circuit, "rail", VOLT, 65.0);
+        param(&mut circuit, "load", OHM, 1e12);
+        param(&mut circuit, "mux", "on_resistance_ohm", 10.0);
+        param(&mut circuit, "mux", "off_resistance_ohm", 1e18);
+        for index in [0, 1, 7, 8, 15, 16, 31, 32, 47, 48, 63] {
+            for bit in 0..6 {
+                param(
+                    &mut circuit,
+                    &format!("sel{bit}"),
+                    VOLT,
+                    if index & (1 << bit) != 0 { 3.0 } else { 0.0 },
+                );
+            }
+            assert!(!circuit.step(1e-6, 1).failed);
+            assert_eq!(circuit.state.elements["mux"].v5, index as f64);
+            assert!((voltage(&circuit, "out") - (64 - index) as f64).abs() < 0.1);
+        }
+    }
+
+    #[test]
     fn reset_releases_momentary_switch_and_preserves_latching_switch() {
         let mut circuit = Circuit::new();
-        circuit.apply_operations(vec![
-            op_add("button", "switch", &["n1", "gnd"]),
-            op_add("latch", "switch", &["n2", "gnd"]),
-        ]).unwrap();
+        circuit
+            .apply_operations(vec![
+                op_add("button", "switch", &["n1", "gnd"]),
+                op_add("latch", "switch", &["n2", "gnd"]),
+            ])
+            .unwrap();
         param(&mut circuit, "button", "momentary", 1.0);
         param(&mut circuit, "button", "closed", 1.0);
         param(&mut circuit, "latch", "closed", 1.0);
@@ -6878,13 +9674,15 @@ mod tests {
 
     fn triode_test_circuit(grid_voltage: f64) -> Circuit {
         let mut circuit = Circuit::new();
-        circuit.apply_operations(vec![
-            op_add("ground", "ground", &["gnd"]),
-            op_add("supply", "voltage_source", &["supply", "gnd"]),
-            op_add("feed", "resistor", &["supply", "plate"]),
-            op_add("grid_drive", "voltage_source", &["grid", "gnd"]),
-            op_add("tube", "triode", &["grid", "plate", "gnd"]),
-        ]).unwrap();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("supply", "voltage_source", &["supply", "gnd"]),
+                op_add("feed", "resistor", &["supply", "plate"]),
+                op_add("grid_drive", "voltage_source", &["grid", "gnd"]),
+                op_add("tube", "triode", &["grid", "plate", "gnd"]),
+            ])
+            .unwrap();
         param(&mut circuit, "supply", VOLT, 100.0);
         param(&mut circuit, "feed", OHM, 10000.0);
         param(&mut circuit, "grid_drive", VOLT, grid_voltage);
@@ -6916,13 +9714,15 @@ mod tests {
 
     fn unijunction_test_circuit(emitter_supply: f64) -> Circuit {
         let mut circuit = Circuit::new();
-        circuit.apply_operations(vec![
-            op_add("ground", "ground", &["gnd"]),
-            op_add("base_supply", "voltage_source", &["b2", "gnd"]),
-            op_add("emitter_supply", "voltage_source", &["es", "gnd"]),
-            op_add("feed", "resistor", &["es", "emitter"]),
-            op_add("ujt", "unijunction", &["emitter", "gnd", "b2"]),
-        ]).unwrap();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("base_supply", "voltage_source", &["b2", "gnd"]),
+                op_add("emitter_supply", "voltage_source", &["es", "gnd"]),
+                op_add("feed", "resistor", &["es", "emitter"]),
+                op_add("ujt", "unijunction", &["emitter", "gnd", "b2"]),
+            ])
+            .unwrap();
         param(&mut circuit, "base_supply", VOLT, 10.0);
         param(&mut circuit, "emitter_supply", VOLT, emitter_supply);
         param(&mut circuit, "feed", OHM, 1000.0);
@@ -6938,7 +9738,11 @@ mod tests {
     fn unijunction_blocks_triggers_into_valley_region_and_drops_below_valley_current() {
         let mut blocked = unijunction_test_circuit(5.0);
         assert!(!blocked.step(5e-6, 1).failed);
-        assert!(!blocked.state.elements.get("ujt").is_some_and(|s| s.unijunction_latched));
+        assert!(!blocked
+            .state
+            .elements
+            .get("ujt")
+            .is_some_and(|s| s.unijunction_latched));
         assert!(voltage(&blocked, "emitter") > 4.9);
 
         let mut fired = unijunction_test_circuit(8.0);
@@ -6954,13 +9758,15 @@ mod tests {
 
     fn triac_test_circuit(supply_voltage: f64, gate_voltage: f64) -> Circuit {
         let mut circuit = Circuit::new();
-        circuit.apply_operations(vec![
-            op_add("ground", "ground", &["gnd"]),
-            op_add("supply", "voltage_source", &["supply", "gnd"]),
-            op_add("feed", "resistor", &["supply", "mt2"]),
-            op_add("gate_drive", "voltage_source", &["gate", "gnd"]),
-            op_add("triac", "triac", &["gnd", "mt2", "gate"]),
-        ]).unwrap();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("supply", "voltage_source", &["supply", "gnd"]),
+                op_add("feed", "resistor", &["supply", "mt2"]),
+                op_add("gate_drive", "voltage_source", &["gate", "gnd"]),
+                op_add("triac", "triac", &["gnd", "mt2", "gate"]),
+            ])
+            .unwrap();
         param(&mut circuit, "supply", VOLT, supply_voltage);
         param(&mut circuit, "feed", OHM, 100.0);
         param(&mut circuit, "gate_drive", VOLT, gate_voltage);
@@ -6978,7 +9784,11 @@ mod tests {
         for polarity in [1.0, -1.0] {
             let mut circuit = triac_test_circuit(5.0 * polarity, 1.0);
             let outcome = circuit.step(5e-6, 100);
-            assert!(!outcome.failed, "polarity {polarity}: {:?}", outcome.diagnostics);
+            assert!(
+                !outcome.failed,
+                "polarity {polarity}: {:?}",
+                outcome.diagnostics
+            );
             let state = circuit.state.elements.get("triac").unwrap();
             assert!(state.triac_latched, "state {state:?}");
             assert_eq!(state.triac_polarity, polarity);
@@ -6994,18 +9804,24 @@ mod tests {
             assert!(!circuit.step(5e-6, 1).failed);
             assert!(circuit.state.elements.get("triac").unwrap().triac_latched);
             circuit.reset();
-            assert!(!circuit.state.elements.get("triac").is_some_and(|s| s.triac_latched));
+            assert!(!circuit
+                .state
+                .elements
+                .get("triac")
+                .is_some_and(|s| s.triac_latched));
         }
     }
 
     fn diac_test_circuit(supply_voltage: f64) -> Circuit {
         let mut circuit = Circuit::new();
-        circuit.apply_operations(vec![
-            op_add("ground", "ground", &["gnd"]),
-            op_add("supply", "voltage_source", &["supply", "gnd"]),
-            op_add("feed", "resistor", &["supply", "a1"]),
-            op_add("diac", "diac", &["a1", "gnd"]),
-        ]).unwrap();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("supply", "voltage_source", &["supply", "gnd"]),
+                op_add("feed", "resistor", &["supply", "a1"]),
+                op_add("diac", "diac", &["a1", "gnd"]),
+            ])
+            .unwrap();
         param(&mut circuit, "supply", VOLT, supply_voltage);
         param(&mut circuit, "feed", OHM, 1000.0);
         param(&mut circuit, "diac", "breakover_voltage_v", 30.0);
@@ -7020,13 +9836,21 @@ mod tests {
         let mut blocked = diac_test_circuit(20.0);
         let blocked_outcome = blocked.step(5e-6, 100);
         assert!(!blocked_outcome.failed, "{:?}", blocked_outcome.diagnostics);
-        assert!(!blocked.state.elements.get("diac").is_some_and(|s| s.diac_latched));
+        assert!(!blocked
+            .state
+            .elements
+            .get("diac")
+            .is_some_and(|s| s.diac_latched));
         assert!(voltage(&blocked, "a1") > 19.9);
 
         for polarity in [1.0, -1.0] {
             let mut fired = diac_test_circuit(40.0 * polarity);
             let outcome = fired.step(5e-6, 100);
-            assert!(!outcome.failed, "DIAC polarity {polarity}: {:?}", outcome.diagnostics);
+            assert!(
+                !outcome.failed,
+                "DIAC polarity {polarity}: {:?}",
+                outcome.diagnostics
+            );
             let state = fired.state.elements.get("diac").unwrap();
             assert!(state.diac_latched, "state {state:?}");
             assert_eq!(state.diac_polarity, polarity);
@@ -7035,7 +9859,11 @@ mod tests {
             param(&mut fired, "supply", VOLT, 0.5 * polarity);
             let dropout = fired.step(5e-6, 1);
             assert!(!dropout.failed, "dropout: {:?}", dropout.diagnostics);
-            assert!(!fired.state.elements.get("diac").is_some_and(|s| s.diac_latched));
+            assert!(!fired
+                .state
+                .elements
+                .get("diac")
+                .is_some_and(|s| s.diac_latched));
         }
     }
 

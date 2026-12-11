@@ -243,7 +243,7 @@ async function main() {
     JSON.stringify(scopeWorkspace)));
 
   const paletteLabels = await evaluate("[...document.querySelectorAll('#palette button')].map(b => b.textContent.trim())");
-  const expectedPalette = ["NPN", "PNP", "NMOS", "PMOS", "Vactrol", "SCR", "DIAC", "TRIAC", "Varactor", "Unijunction transistor", "Triode", "Tunnel diode", "Resistor", "Sweep source", "Diode", "LED", "Zener", "Switch", "Potentiometer", "Momentary push-button", "DPDT switch (provisional)", "Ground"];
+  const expectedPalette = ["NPN", "PNP", "NMOS", "PMOS", "Vactrol", "Phototransistor optocoupler", "SCR", "DIAC", "TRIAC", "Varactor", "Unijunction transistor", "Triode", "Tunnel diode", "Ideal op-amp", "Monostable", "Resistor", "Sweep source", "Diode", "LED", "Zener", "Switch", "Potentiometer", "Momentary push-button", "DPDT switch (provisional)", "Ground"];
   const palette = paletteLabels.length;
   results.push(report("palette renders NPN/PNP/NMOS/PMOS/Vactrol/SCR and existing components",
     expectedPalette.every((label) => paletteLabels.includes(label)), paletteLabels.join("|")));
@@ -513,6 +513,278 @@ async function main() {
     JSON.stringify(diodeModelProperties)
   ));
 
+  const controlledSourceEditor = await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    await e.newCircuit();
+    const d = e.document;
+    d.add("voltage_source", 100, 100, 100, 200, "task20-control", { voltage_v: 2 }, ["ctrl", "gnd"]);
+    d.add("resistor", 120, 100, 120, 200, "task20-control-load", { resistance_ohm: 1000 }, ["ctrl", "gnd"]);
+    d.add("cccs", 300, 100, 300, 200, "task20-cccs", { gain: 1000 }, ["out", "gnd"]);
+    d.add("resistor", 320, 100, 320, 200, "task20-load", { resistance_ohm: 1 }, ["out", "gnd"]);
+    await e.sync();
+    e.selected = "task20-cccs"; e.view.selected = "task20-cccs"; e.openProperties();
+    const select = [...document.querySelectorAll("#properties-panel .prop-input")]
+      .find((field) => field.dataset.key === "control_element_id");
+    const options = [...select.options].map((option) => option.value);
+    select.value = "task20-control";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await e.sync();
+    const run = await window.__electrow.transport.send("step", { dt_s: 0.000005, steps: 1 });
+    const snapshot = await window.__electrow.transport.send("snapshot", {});
+    return { options, linked: e.document.find("task20-cccs").control_element_id,
+      voltage: snapshot.result?.nodes?.find((node) => node.id === "out")?.voltage_v,
+      runOk: run.ok };
+  })()`);
+  await evaluate("document.getElementById('file-name').value = 'task20-controlled-source'");
+  await click("btn-save-file");
+  await wait(400);
+  await evaluate("window.__electrow.editor.newCircuit()");
+  await wait(250);
+  await evaluate("document.getElementById('file-name').value = 'task20-controlled-source'");
+  await click("btn-load-file");
+  await wait(500);
+  const controlledSourceReopened = (await exportElements()).find((item) => item.id === "task20-cccs");
+  results.push(report(
+    "CCCS Properties selects a controlling voltage source, solves with signed gain and saves the reference",
+    controlledSourceEditor.options.includes("task20-control") && controlledSourceEditor.linked === "task20-control" &&
+      controlledSourceEditor.runOk && Math.abs(controlledSourceEditor.voltage - 2) < 0.02 &&
+      controlledSourceReopened?.control_element_id === "task20-control",
+    JSON.stringify({ controlledSourceEditor, reopened: controlledSourceReopened?.control_element_id })
+  ));
+  await evaluate("window.__electrow.editor.newCircuit()");
+  await wait(250);
+  await placeOnCanvas("CCII+");
+  await placeOnCanvas("CCII−", 120, 80);
+  const conveyorEditor = await evaluate(`(() => {
+    const e = window.__electrow.editor;
+    const items = e.document.elements.filter((item) => item.kind === "current_conveyor");
+    const terminals = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((node) => node.textContent);
+    const fields = [...document.querySelectorAll("#properties-panel .prop-input")].map((field) => field.dataset.key);
+    return { gains: items.map((item) => item.params.gain), terminalCount: items[0]?.nodes?.length, terminals, fields };
+  })()`);
+  results.push(report(
+    "CCII+ and CCII− place with named X/Y/Z pins and editable current gain",
+    conveyorEditor.gains.length === 2 && conveyorEditor.gains[0] === 1 && conveyorEditor.gains[1] === -1 &&
+      conveyorEditor.terminalCount === 3 && ["X:", "Y:", "Z:"].every((prefix) => conveyorEditor.terminals.some((pin) => pin.startsWith(prefix))) &&
+      conveyorEditor.fields.includes("gain"),
+    JSON.stringify(conveyorEditor)
+  ));
+  await evaluate("window.__electrow.editor.newCircuit()");
+  await wait(250);
+  await placeOnCanvas("OTA");
+  const otaEditor = await evaluate(`(() => {
+    const item = window.__electrow.editor.document.elements.find((candidate) => candidate.kind === "ota");
+    const terminals = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((node) => node.textContent);
+    const keys = [...document.querySelectorAll("#properties-panel .prop-input")].map((field) => field.dataset.key);
+    return { kind: item?.kind, terminals, keys };
+  })()`);
+  results.push(report(
+    "OTA palette placement exposes differential inputs, output and bias-transfer properties",
+    otaEditor.kind === "ota" && ["plus:", "minus:", "out:"].every((prefix) => otaEditor.terminals.some((pin) => pin.startsWith(prefix))) &&
+      ["bias_current_a", "thermal_voltage_v", "output_resistance_ohm"].every((key) => otaEditor.keys.includes(key)),
+    JSON.stringify(otaEditor)
+  ));
+
+  await evaluate("window.__electrow.editor.newCircuit()");
+  await wait(250);
+  await placeOnCanvas("Norton amplifier");
+  const nortonEditor = await evaluate(`(async () => {
+    const item = window.__electrow.editor.document.elements.find((candidate) => candidate.kind === "norton_amp");
+    const terminals = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((node) => node.textContent);
+    const fields = [...document.querySelectorAll("#properties-panel .prop-input")];
+    const keys = fields.map((field) => field.dataset.key);
+    const gain = fields.find((field) => field.dataset.key === "transimpedance_ohm");
+    gain.value = "250000";
+    gain.dispatchEvent(new Event("change", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    return { kind: item?.kind, terminals, keys };
+  })()`);
+  const nortonSaved = (await exportElements()).find((item) => item.kind === "norton_amp");
+  results.push(report(
+    "Norton amplifier palette placement exposes current inputs, output and transimpedance",
+    nortonEditor.kind === "norton_amp" && ["in+:", "in-:", "out:"].every((prefix) => nortonEditor.terminals.some((pin) => pin.startsWith(prefix))) &&
+      nortonEditor.keys.includes("transimpedance_ohm") && nortonSaved?.params?.transimpedance_ohm === 250000,
+    JSON.stringify({ ...nortonEditor, transimpedance: nortonSaved?.params?.transimpedance_ohm })
+  ));
+
+  await evaluate("window.__electrow.editor.newCircuit()");
+  await wait(250);
+  await placeOnCanvas("555 timer");
+  const timerEditor = await evaluate(`(() => {
+    const item = window.__electrow.editor.document.elements.find((candidate) => candidate.kind === "timer_555");
+    const terminals = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((node) => node.textContent);
+    return { kind: item?.kind, count: item?.nodes?.length, terminals };
+  })()`);
+  results.push(report(
+    "555 timer palette placement exposes all eight named pins",
+    timerEditor.kind === "timer_555" && timerEditor.count === 8 &&
+      ["discharge:", "trigger:", "threshold:", "vcc:", "control:", "out:", "reset:", "gnd:"].every((prefix) => timerEditor.terminals.some((pin) => pin.startsWith(prefix))),
+    JSON.stringify(timerEditor)
+  ));
+
+  await evaluate("window.__electrow.editor.newCircuit()");
+  await wait(250);
+  await placeOnCanvas("Monostable");
+  const monostableEditor = await evaluate(`(() => {
+    const item = window.__electrow.editor.document.elements.find((candidate) => candidate.kind === "monostable");
+    const terminals = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((node) => node.textContent);
+    const keys = [...document.querySelectorAll("#properties-panel .prop-input")].map((field) => field.dataset.key);
+    return { kind: item?.kind, nodes: item?.nodes?.length, terminals, keys };
+  })()`);
+  results.push(report(
+    "monostable palette placement exposes trigger, complementary outputs and timing controls",
+    monostableEditor.kind === "monostable" && monostableEditor.nodes === 3 &&
+      ["trigger:", "q:", "qbar:"].every((prefix) => monostableEditor.terminals.some((pin) => pin.startsWith(prefix))) &&
+      ["delay_s", "retriggerable", "threshold_v", "high_voltage_v"].every((key) => monostableEditor.keys.includes(key)),
+    JSON.stringify(monostableEditor)
+  ));
+
+  await evaluate("window.__electrow.editor.newCircuit()");
+  await wait(250);
+  await placeOnCanvas("Ideal op-amp");
+  const opampEditor = await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    const item = e.document.elements.find((candidate) => candidate.kind === "opamp");
+    const terminals = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((node) => node.textContent);
+    const fields = [...document.querySelectorAll("#properties-panel .prop-input")];
+    const keys = fields.map((field) => field.dataset.key);
+    for (const [key, value] of [["output_min_v", "-8"], ["output_max_v", "8"], ["invert_inputs", "1"]]) {
+      const field = fields.find((candidate) => candidate.dataset.key === key);
+      field.value = value;
+      field.dispatchEvent(new Event("change", { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    return { kind: item?.kind, terminals, keys };
+  })()`);
+  await wait(350);
+  const opampSaved = (await exportElements()).find((item) => item.kind === "opamp");
+  results.push(report(
+    "ideal op-amp palette placement exposes named inputs, orientation and editable output limits",
+    opampEditor.kind === "opamp" && opampEditor.terminals.some((pin) => pin.startsWith("plus:")) &&
+      opampEditor.terminals.some((pin) => pin.startsWith("minus:")) && opampEditor.terminals.some((pin) => pin.startsWith("out:")) &&
+      ["open_loop_gain", "output_min_v", "output_max_v", "output_resistance_ohm", "invert_inputs"].every((key) => opampEditor.keys.includes(key)) &&
+      opampSaved?.params?.output_min_v === -8 && opampSaved?.params?.output_max_v === 8 && opampSaved?.params?.invert_inputs === 1,
+    JSON.stringify({ opampEditor, params: opampSaved?.params })
+  ));
+
+  await evaluate("window.__electrow.editor.newCircuit()");
+  await wait(250);
+  await placeOnCanvas("Powered op-amp");
+  const poweredOpampEditor = await evaluate(`(() => {
+    const item = window.__electrow.editor.document.elements.find((candidate) => candidate.kind === "opamp_powered");
+    const terminals = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((node) => node.textContent);
+    const keys = [...document.querySelectorAll("#properties-panel .prop-input")].map((field) => field.dataset.key);
+    return { kind: item?.kind, terminals, terminalCount: item?.nodes?.length, keys };
+  })()`);
+  const poweredOpampSaved = (await exportElements()).find((item) => item.kind === "opamp_powered");
+  results.push(report(
+    "powered op-amp exposes five named terminals and editable output headroom",
+    poweredOpampEditor.kind === "opamp_powered" && poweredOpampEditor.terminalCount === 5 &&
+      ["plus:", "minus:", "out:", "v+:", "v-:"].every((prefix) => poweredOpampEditor.terminals.some((pin) => pin.startsWith(prefix))) &&
+      poweredOpampEditor.keys.includes("output_headroom_v") && poweredOpampSaved?.params?.output_headroom_v === 1.5,
+    JSON.stringify({ poweredOpampEditor, headroom: poweredOpampSaved?.params?.output_headroom_v })
+  ));
+
+  await evaluate("window.__electrow.editor.newCircuit()");
+  await wait(250);
+  await placeOnCanvas("Delayed buffer");
+  const delayBufferEditor = await evaluate(`(() => {
+    const item = window.__electrow.editor.document.elements.find((candidate) => candidate.kind === "delay_buffer");
+    const terminals = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((node) => node.textContent);
+    const keys = [...document.querySelectorAll("#properties-panel .prop-input")].map((field) => field.dataset.key);
+    return { kind: item?.kind, terminalCount: item?.nodes?.length, terminals, keys };
+  })()`);
+  const delayBufferSaved = (await exportElements()).find((item) => item.kind === "delay_buffer");
+  results.push(report(
+    "delayed buffer exposes named input/output pins and delay/logic-level properties",
+    delayBufferEditor.kind === "delay_buffer" && delayBufferEditor.terminalCount === 2 &&
+      delayBufferEditor.terminals.some((pin) => pin.startsWith("in:")) &&
+      delayBufferEditor.terminals.some((pin) => pin.startsWith("out:")) &&
+      ["delay_s", "threshold_v", "high_voltage_v"].every((key) => delayBufferEditor.keys.includes(key)) &&
+      delayBufferSaved?.params?.delay_s === 0.001 && delayBufferSaved?.params?.threshold_v === 2.5 &&
+      delayBufferSaved?.params?.high_voltage_v === 5,
+    JSON.stringify({ delayBufferEditor, params: delayBufferSaved?.params })
+  ));
+
+  await evaluate("window.__electrow.editor.newCircuit()");
+  await wait(250);
+  await placeOnCanvas("Comparator");
+  await placeOnCanvas("Schmitt trigger", 120, 80);
+  const comparatorEditor = await evaluate(`(() => {
+    const e = window.__electrow.editor;
+    const comparators = e.document.elements.filter((item) => item.kind === "comparator" || item.kind === "schmitt_trigger");
+    const pins = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((node) => node.textContent);
+    const fields = [...document.querySelectorAll("#properties-panel .prop-input")].map((field) => field.dataset.key);
+    return { kinds: comparators.map((item) => item.kind), hysteresis: comparators.find((item) => item.kind === "schmitt_trigger")?.params.hysteresis_v, pins, fields };
+  })()`);
+  results.push(report(
+    "comparator and Schmitt trigger place through the palette with named differential inputs and editable hysteresis",
+    comparatorEditor.kinds.includes("comparator") && comparatorEditor.kinds.includes("schmitt_trigger") &&
+      comparatorEditor.hysteresis === 1 && comparatorEditor.pins.some((pin) => pin.startsWith("plus:")) &&
+      comparatorEditor.pins.some((pin) => pin.startsWith("minus:")) && comparatorEditor.pins.some((pin) => pin.startsWith("out:")) &&
+      ["open_output", "threshold_v", "hysteresis_v", "low_output_v", "high_output_v", "output_resistance_ohm"].every((key) => comparatorEditor.fields.includes(key)),
+    JSON.stringify(comparatorEditor)
+  ));
+
+  await evaluate("window.__electrow.editor.newCircuit()");
+  await wait(250);
+  await placeOnCanvas("Analog switch (SPST)");
+  await placeOnCanvas("Analog switch (SPDT)", 120, 80);
+  await placeOnCanvas("Analog multiplexer (2:1)", 240, 160);
+  await placeOnCanvas("Analog multiplexer (4:1)", 360, 240);
+  await placeOnCanvas("Analog multiplexer (8:1)", 500, 320);
+  await placeOnCanvas("Analog multiplexer (16:1)", -300, -100);
+  await placeOnCanvas("Analog multiplexer (32:1)", 200, -200);
+  await placeOnCanvas("Analog multiplexer (64:1)", 400, -300);
+  const analogSwitchEditor = await evaluate(`(() => {
+    const e = window.__electrow.editor;
+    const switches = e.document.elements.filter((item) => item.kind.startsWith("analog_switch_") || item.kind.startsWith("analog_mux_"));
+    const selected = e.document.elements.find((item) => item.kind === "analog_switch_spdt");
+    const mux = e.document.elements.find((item) => item.kind === "analog_mux_2to1");
+    const mux4 = e.document.elements.find((item) => item.kind === "analog_mux_4to1");
+    const mux8 = e.document.elements.find((item) => item.kind === "analog_mux_8to1");
+    const mux16 = e.document.elements.find((item) => item.kind === "analog_mux_16to1");
+    const mux32 = e.document.elements.find((item) => item.kind === "analog_mux_32to1");
+    const mux64 = e.document.elements.find((item) => item.kind === "analog_mux_64to1");
+    e.selected = selected?.id || null;
+    e.refreshPropertiesPanel();
+    const terminals = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((node) => node.textContent);
+    e.selected = mux?.id || null;
+    e.refreshPropertiesPanel();
+    const fields = [...document.querySelectorAll("#properties-panel .prop-input")].map((field) => field.dataset.key);
+    const muxPins = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((node) => node.textContent);
+    e.selected = mux4?.id || null;
+    e.refreshPropertiesPanel();
+    const mux4Pins = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((node) => node.textContent);
+    e.selected = mux8?.id || null;
+    e.refreshPropertiesPanel();
+    const mux8Pins = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((node) => node.textContent);
+    e.selected = mux16?.id || null;
+    e.refreshPropertiesPanel();
+    const mux16Pins = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((node) => node.textContent);
+    e.selected = mux32?.id || null;
+    e.refreshPropertiesPanel();
+    const mux32Pins = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((node) => node.textContent);
+    e.selected = mux64?.id || null;
+    e.refreshPropertiesPanel();
+    const mux64Pins = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((node) => node.textContent);
+    return { kinds: switches.map((item) => item.kind), params: selected?.params, terminals, fields, muxPins, mux4Pins, mux8Pins, mux16Pins, mux32Pins, mux64Pins };
+  })()`);
+  results.push(report(
+    "voltage-controlled analog switches and 2:1 through 64:1 muxes place with named pins and editable thresholds/resistances",
+    analogSwitchEditor.kinds.includes("analog_switch_spst") && analogSwitchEditor.kinds.includes("analog_switch_spdt") && analogSwitchEditor.kinds.includes("analog_mux_2to1") && analogSwitchEditor.kinds.includes("analog_mux_4to1") && analogSwitchEditor.kinds.includes("analog_mux_8to1") && analogSwitchEditor.kinds.includes("analog_mux_16to1") && analogSwitchEditor.kinds.includes("analog_mux_32to1") && analogSwitchEditor.kinds.includes("analog_mux_64to1") &&
+      ["control+:", "control-:", "common:", "pole_a:", "pole_b:"].every((prefix) => analogSwitchEditor.terminals.some((pin) => pin.startsWith(prefix))) &&
+      ["select+:", "select-:", "input_a:", "input_b:", "out:"].every((prefix) => analogSwitchEditor.muxPins.some((pin) => pin.startsWith(prefix))) &&
+      ["input_0:", "input_1:", "input_2:", "input_3:", "select_0:", "select_1:", "out:"].every((prefix) => analogSwitchEditor.mux4Pins.some((pin) => pin.startsWith(prefix))) &&
+      ["input_0:", "input_1:", "input_2:", "input_3:", "input_4:", "input_5:", "input_6:", "input_7:", "select_0:", "select_1:", "select_2:", "out:"].every((prefix) => analogSwitchEditor.mux8Pins.some((pin) => pin.startsWith(prefix))) &&
+      [...Array.from({ length: 16 }, (_, index) => `input_${index}:`), "select_0:", "select_1:", "select_2:", "select_3:", "out:"].every((prefix) => analogSwitchEditor.mux16Pins.some((pin) => pin.startsWith(prefix))) &&
+      analogSwitchEditor.mux32Pins.length === 38 && ["input_0:", "input_31:", "select_4:", "out:"].every((prefix) => analogSwitchEditor.mux32Pins.some((pin) => pin.startsWith(prefix))) &&
+      analogSwitchEditor.mux64Pins.length === 71 && ["input_0:", "input_63:", "select_5:", "out:"].every((prefix) => analogSwitchEditor.mux64Pins.some((pin) => pin.startsWith(prefix))) &&
+      ["threshold_on_v", "threshold_off_v", "on_resistance_ohm", "off_resistance_ohm"].every((key) => analogSwitchEditor.fields.includes(key)),
+    JSON.stringify(analogSwitchEditor)
+  ));
+
   await evaluate(`(() => {
     document.querySelector('[aria-controls="menu-circuits"]').click();
     const search = document.getElementById('circuit-search');
@@ -607,6 +879,7 @@ async function main() {
   });
   const dividerStart = dividerScreenPoint(dividerPostHit.wire.x, dividerPostHit.wire.y);
   const dividerDrop = dividerScreenPoint(dividerPostHit.wire.x + 40, dividerPostHit.wire.y + 40);
+  await evaluate("window.__electrow.editor.setTool('select')");
   await evaluate(`(() => {
     const view = window.__electrow.view;
     view.__originalDrawTerminals = view.drawTerminals;
@@ -618,15 +891,23 @@ async function main() {
       return this.__originalDrawTerminals.call(this, ctx, element, voltages);
     };
   })()`);
+  await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: dividerStart.x, y: dividerStart.y, buttons: 0, pointerType: "mouse" });
+  await wait(120);
   await send("Input.dispatchMouseEvent", { type: "mousePressed", x: dividerStart.x, y: dividerStart.y, button: "left", buttons: 1, pointerType: "mouse" });
-  await wait(50);
+  await wait(120);
   await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: dividerDrop.x, y: dividerDrop.y, buttons: 1, pointerType: "mouse" });
-  await wait(100);
+  await wait(200);
   const livePostPreview = await evaluate("window.__electrow.view.__postPreviewProbe");
+  const dividerDragState = await evaluate(`(() => {
+    const view = window.__electrow.view;
+    return { pointer: view.pointer, postPreview: view.postPreview,
+      worldAtStart: view.toWorld(${dividerStart.x}, ${dividerStart.y}),
+      worldAtDrop: view.toWorld(${dividerDrop.x}, ${dividerDrop.y}) };
+  })()`);
   results.push(report("terminal drag redraws the component before release",
     livePostPreview?.x === dividerPostHit.wire.x + 40 &&
       livePostPreview?.y === dividerPostHit.wire.y + 40,
-    JSON.stringify(livePostPreview)));
+    JSON.stringify({ livePostPreview, dividerDragState })));
   await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: dividerDrop.x, y: dividerDrop.y, button: "left", buttons: 0, pointerType: "mouse" });
   await wait(600);
   await evaluate(`(() => {
@@ -1068,6 +1349,35 @@ async function main() {
   const xmlResponse = await text("response");
   results.push(report("CircuitJS XML imports tapped/custom transformers and transmission line", xmlImported === 3 && !xmlResponse.includes("invalid"), `${xmlImported} elements`));
 
+  const singleSelectMuxXml =
+    '<circuit f="0" ts="5.0E-6" vr="10">' +
+    '<AnalogMux x="100 100 164 100" f="0" sb="1" ron="20" rof="10000000000" thr="2.5"/>' +
+    '</circuit>';
+  await evaluate(`document.getElementById('dump-input').value = ${JSON.stringify(singleSelectMuxXml)}`);
+  await click("btn-load-dump");
+  let singleSelectMux = null;
+  for (let attempt = 0; attempt < 40; attempt++) {
+    singleSelectMux = await evaluate(`(() => {
+      const element = window.__electrow.editor.document.elements[0];
+      return {
+        kind: element?.kind || null,
+        nodeCount: element?.nodes?.length || 0,
+        discardVisible: !document.getElementById("discard-warning").hidden,
+        reportVisible: !document.getElementById("import-report").hidden,
+        report: document.getElementById("import-report").textContent,
+      };
+    })()`);
+    if (singleSelectMux.kind === "analog_mux_2to1_single_ended") break;
+    if (singleSelectMux.discardVisible) await evaluate("document.getElementById('btn-discard-confirm').click()");
+    else if (singleSelectMux.reportVisible) await evaluate("document.getElementById('btn-import-confirm').click()");
+    await wait(100);
+  }
+  results.push(report(
+    "CircuitJS XML imports and displays a single-ended 2:1 analog mux",
+    singleSelectMux.kind === "analog_mux_2to1_single_ended" && singleSelectMux.nodeCount === 4,
+    JSON.stringify(singleSelectMux)
+  ));
+
   const beforeMenu = await exportCount();
   await evaluate(`(() => {
     const trigger = [...document.querySelectorAll('#topbar-menus .menu-trigger')].find(button => button.textContent.trim() === 'Components');
@@ -1098,6 +1408,19 @@ async function main() {
   results.push(report("PNP/PMOS/four-post Vactrol terminals assigned",
     pnp?.nodes?.length === 3 && pmos?.nodes?.length === 3 && vact?.nodes?.length === 4,
     vact?.nodes?.join(",")));
+  await evaluate("window.__electrow.editor.newCircuit()"); await wait(300);
+  await placeOnCanvas("Phototransistor optocoupler");
+  const photoOpto = await evaluate(`(() => {
+    const item = window.__electrow.editor.document.elements.find((candidate) => candidate.kind === "phototransistor_opto");
+    const terminals = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((node) => node.textContent);
+    const keys = [...document.querySelectorAll("#properties-panel .prop-input")].map((field) => field.dataset.key);
+    return { kind: item?.kind, nodes: item?.nodes?.length, terminals, keys };
+  })()`);
+  results.push(report("phototransistor optocoupler exposes four LED/collector/emitter pins and transfer properties",
+    photoOpto.kind === "phototransistor_opto" && photoOpto.nodes === 4 &&
+      ["led_anode:", "led_cathode:", "collector:", "emitter:"].every((prefix) => photoOpto.terminals.some((pin) => pin.startsWith(prefix))) &&
+      ["current_transfer_ratio", "max_collector_current_a", "saturation_voltage_v", "dark_current_a"].every((key) => photoOpto.keys.includes(key)),
+    JSON.stringify(photoOpto)));
 
   // Task 12: properties editor — engineering notation, rejection, save/reload
   await evaluate("window.__electrow.editor.newCircuit()"); await wait(500);
@@ -3276,7 +3599,11 @@ async function main() {
   await evaluate(`document.querySelector('#menu-circuits [data-menu-action="demo-momentary-switch"]').click()`);
   await wait(1000);
   await send("Page.reload", { ignoreCache: true });
-  await wait(1200);
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const ready = await evaluate("Boolean(window.__electrow?.documentModel?.elements)");
+    if (ready) break;
+    await wait(100);
+  }
   const archivedDraft = await evaluate(`(async () => {
     const dialog = document.getElementById("draft-archive");
     const archiveAction = document.querySelector('#menu-file [data-menu-action="archive"]');

@@ -15,7 +15,10 @@
 use crate::circuit_doc::{
     CircuitDocument, CircuitElement, CircuitOptions, DocDiagnostic, Geometry, UnsupportedRecord,
 };
-use crate::import_common::{assign_nodes, ImportedBjtModel, ImportedDiodeModel, ImportedMosfetModel, PendingRecord};
+use crate::falstad::RawElement;
+use crate::import_common::{
+    assign_nodes, ImportedBjtModel, ImportedDiodeModel, ImportedMosfetModel, PendingRecord,
+};
 use std::collections::HashMap;
 
 const MAX_XML_BYTES: usize = 4 * 1024 * 1024;
@@ -346,6 +349,7 @@ fn make_element(
         geometry: Some(geometry),
         winding_description: None,
         relay_id: None,
+        control_element_id: None,
     }
 }
 
@@ -644,7 +648,14 @@ fn process_element(
                 params.insert("turns_ratio".to_string(), ratio);
                 params.insert("coupling_coefficient".to_string(), coupling);
                 params.insert("initial_primary_current_a".to_string(), primary_current);
-                params.insert("initial_secondary_current_a".to_string(), if flags & 4 != 0 { -secondary_current } else { secondary_current });
+                params.insert(
+                    "initial_secondary_current_a".to_string(),
+                    if flags & 4 != 0 {
+                        -secondary_current
+                    } else {
+                        secondary_current
+                    },
+                );
                 params.insert(
                     "reverse_polarity".to_string(),
                     if flags & 4 != 0 { 1.0 } else { 0.0 },
@@ -918,22 +929,33 @@ fn process_element(
             }
             "pt" => {
                 if node.attr_i64("li").unwrap_or(0) != 0 {
-                    return unsupported(index, tag, "linked potentiometer sliders are not imported");
+                    return unsupported(
+                        index,
+                        tag,
+                        "linked potentiometer sliders are not imported",
+                    );
                 }
                 let resistance = node.attr_f64("ma").unwrap_or(0.0);
                 let position = node.attr_f64("po").unwrap_or(0.5);
-                if resistance <= 0.0 || !resistance.is_finite() || !(0.0..=1.0).contains(&position) {
+                if resistance <= 0.0 || !resistance.is_finite() || !(0.0..=1.0).contains(&position)
+                {
                     return unsupported(index, tag, "invalid potentiometer resistance/position");
                 }
-                let offset = match crate::import_common::potentiometer_geometry(&mut geometry, grid_size) {
-                    Ok(offset) => offset,
-                    Err(reason) => return unsupported(index, tag, reason),
-                };
+                let offset =
+                    match crate::import_common::potentiometer_geometry(&mut geometry, grid_size) {
+                        Ok(offset) => offset,
+                        Err(reason) => return unsupported(index, tag, reason),
+                    };
                 params.insert("resistance_ohm".to_string(), resistance);
-                params.insert("wiper_ratio".to_string(), crate::import_common::potentiometer_wiper_ratio(position));
+                params.insert(
+                    "wiper_ratio".to_string(),
+                    crate::import_common::potentiometer_wiper_ratio(position),
+                );
                 params.insert("wiper_pin_offset".to_string(), offset);
                 if node.attr("sl").is_some() {
-                    warnings.push(format!("element {index}: potentiometer slider label is not imported"));
+                    warnings.push(format!(
+                        "element {index}: potentiometer slider label is not imported"
+                    ));
                 }
                 Ok(make_element(tag, "potentiometer", geometry, params))
             }
@@ -942,12 +964,17 @@ fn process_element(
                     return unsupported(index, tag, "missing inductance attribute");
                 };
                 params.insert("inductance_h".to_string(), inductance);
-                params.insert("integration_mode".to_string(), if flags & 2 != 0 { 1.0 } else { 0.0 });
+                params.insert(
+                    "integration_mode".to_string(),
+                    if flags & 2 != 0 { 1.0 } else { 0.0 },
+                );
                 if let Some(initial) = node.attr_f64("ic") {
                     params.insert("initial_current_a".to_string(), initial);
                 }
                 if let Some(saturation) = node.attr_f64("isat") {
-                    if !saturation.is_finite() || saturation < 0.0 { return unsupported(index, tag, "invalid saturation current"); }
+                    if !saturation.is_finite() || saturation < 0.0 {
+                        return unsupported(index, tag, "invalid saturation current");
+                    }
                     params.insert("saturation_current_a".to_string(), saturation);
                 }
                 let mut anything = false;
@@ -963,10 +990,10 @@ fn process_element(
                         "element {index}: inductor initial state is not imported"
                     ));
                 }
-                if ["flags", "be", "backwardEuler"]
-                    .iter()
-                    .any(|attribute| node.attr(attribute).is_some_and(|value| value != "0" && value != "false"))
-                {
+                if ["flags", "be", "backwardEuler"].iter().any(|attribute| {
+                    node.attr(attribute)
+                        .is_some_and(|value| value != "0" && value != "false")
+                }) {
                     warnings.push(format!(
                         "element {index}: inductor saturation/integration settings are not imported"
                     ));
@@ -1007,7 +1034,11 @@ fn process_element(
                         params.insert(key.to_string(), *value);
                     }
                 } else {
-                    return unsupported(index, tag, format!("diode model {name:?} is not supported"));
+                    return unsupported(
+                        index,
+                        tag,
+                        format!("diode model {name:?} is not supported"),
+                    );
                 }
                 if kind == "zener" {
                     if let Some(voltage) = node.attr_f64("zvoltage") {
@@ -1025,7 +1056,11 @@ fn process_element(
                     ] {
                         let value = number_attr(attribute, default)?;
                         if !(0.0..=1.0).contains(&value) {
-                            return unsupported(index, tag, format!("LED {attribute} must be in [0, 1]"));
+                            return unsupported(
+                                index,
+                                tag,
+                                format!("LED {attribute} must be in [0, 1]"),
+                            );
                         }
                         params.insert(key.to_string(), value);
                     }
@@ -1038,9 +1073,169 @@ fn process_element(
                 Ok(make_element(tag, kind, geometry, params))
             }
             "TunnelDiode" => Ok(make_element(tag, "tunnel_diode", geometry, params)),
+            "as" | "as2" => {
+                let ron = number_attr("ron", 20.0)?;
+                let roff = number_attr("roff", 1e10)?;
+                let threshold = number_attr("th", 2.5)?;
+                if !ron.is_finite()
+                    || ron <= 0.0
+                    || !roff.is_finite()
+                    || roff <= 0.0
+                    || !threshold.is_finite()
+                {
+                    return unsupported(
+                        index,
+                        tag,
+                        "invalid analog-switch resistance or threshold",
+                    );
+                }
+                params.insert("on_resistance_ohm".to_string(), ron);
+                params.insert("off_resistance_ohm".to_string(), roff);
+                params.insert("threshold_on_v".to_string(), threshold);
+                params.insert("threshold_off_v".to_string(), threshold);
+                params.insert(
+                    "invert_control".to_string(),
+                    if geometry.flags & 1 != 0 { 1.0 } else { 0.0 },
+                );
+                params.insert(
+                    "pulldown".to_string(),
+                    if geometry.flags & 2 != 0 { 1.0 } else { 0.0 },
+                );
+                if tag == "as2" {
+                    params.insert("swap_poles".to_string(), 1.0);
+                }
+                Ok(make_element(
+                    tag,
+                    if tag == "as" {
+                        "analog_switch_spst"
+                    } else {
+                        "analog_switch_spdt"
+                    },
+                    geometry,
+                    params,
+                ))
+            }
+            "Timer" => Ok(make_element(tag, "timer_555", geometry, params)),
+            "OpAmp" => {
+                let max_output = number_attr("ma", 15.0)?;
+                let min_output = number_attr("mi", -15.0)?;
+                let gain = number_attr("ga", 100_000.0)?;
+                if min_output >= max_output || gain <= 0.0 || gain > 1e6 {
+                    return unsupported(index, tag, "invalid op-amp limits or gain");
+                }
+                params.insert("output_max_v".to_string(), max_output);
+                params.insert("output_min_v".to_string(), min_output);
+                params.insert("open_loop_gain".to_string(), gain);
+                warnings.push(format!(
+                    "element {index}: CircuitJS op-amp dynamics are approximated by Electrow's finite-bandwidth model"
+                ));
+                Ok(make_element(tag, "opamp", geometry, params))
+            }
+            "OpAmpReal" => {
+                let slew_v_per_us = number_attr("slr", 0.6)?;
+                let current_limit = number_attr("cl", 0.0231)?;
+                let model_type = integer_attr("mt", 0)?;
+                if !slew_v_per_us.is_finite()
+                    || !current_limit.is_finite()
+                    || slew_v_per_us <= 0.0
+                    || current_limit <= 0.0
+                {
+                    return unsupported(index, tag, "invalid real op-amp settings");
+                }
+                if model_type != 0 {
+                    return unsupported(
+                        index,
+                        tag,
+                        "only the LM741 real op-amp composite is supported",
+                    );
+                }
+                params.insert("slew_rate_v_per_s".to_string(), slew_v_per_us * 1e6);
+                if (current_limit - 0.0231).abs() > 1e-9 {
+                    warnings.push(format!(
+                        "element {index}: real op-amp output current limit is not represented by Electrow's powered-op-amp approximation"
+                    ));
+                }
+                if node
+                    .attr("vd")
+                    .is_some_and(|value| value != "0" && value != "0.0")
+                {
+                    warnings.push(format!(
+                        "element {index}: real op-amp internal capacitor state is not imported"
+                    ));
+                }
+                warnings.push(format!(
+                    "element {index}: transistor-level op-amp behavior is approximated by Electrow's powered-op-amp model"
+                ));
+                Ok(make_element(tag, "opamp_powered", geometry, params))
+            }
+            "CC2" | "CC2Neg" | "CCII" => {
+                let default_gain = if tag == "CC2Neg" { -1.0 } else { 1.0 };
+                let gain = number_attr("ga", default_gain)?;
+                if gain.abs() > 1e6 {
+                    return unsupported(index, tag, "current-conveyor gain magnitude exceeds 1e6");
+                }
+                params.insert("gain".to_string(), gain);
+                Ok(make_element(tag, "current_conveyor", geometry, params))
+            }
+            "AnalogMux" => {
+                let select_bits = integer_attr("sb", 2)?;
+                let kind = match select_bits {
+                    1 => "analog_mux_2to1_single_ended",
+                    2 => "analog_mux_4to1",
+                    3 => "analog_mux_8to1",
+                    4 => "analog_mux_16to1",
+                    5 => "analog_mux_32to1",
+                    6 => "analog_mux_64to1",
+                    _ => {
+                        return unsupported(
+                            index,
+                            tag,
+                            "CircuitJS analog muxes with one to six select bits are supported",
+                        );
+                    }
+                };
+                let ron = number_attr("ron", 20.0)?;
+                let roff = number_attr("rof", 1e10)?;
+                let threshold = number_attr("thr", 2.5)?;
+                if !ron.is_finite()
+                    || ron <= 0.0
+                    || !roff.is_finite()
+                    || roff <= 0.0
+                    || !threshold.is_finite()
+                {
+                    return unsupported(index, tag, "invalid analog-mux resistance or threshold");
+                }
+                params.insert("on_resistance_ohm".to_string(), ron);
+                params.insert("off_resistance_ohm".to_string(), roff);
+                params.insert("threshold_on_v".to_string(), threshold);
+                params.insert("threshold_off_v".to_string(), threshold);
+                Ok(make_element(tag, kind, geometry, params))
+            }
+            "Optocoupler" => {
+                let ctr = number_attr("ctr", 1.0)?;
+                if ctr <= 0.0 {
+                    return unsupported(index, tag, "optocoupler CTR must be positive");
+                }
+                params.insert("current_transfer_ratio".to_string(), ctr);
+                Ok(make_element(tag, "phototransistor_opto", geometry, params))
+            }
+            "DelayBuffer" => {
+                let delay = number_attr("dl", 0.001)?;
+                let threshold = number_attr("th", 2.5)?;
+                let high_voltage = number_attr("hv", 5.0)?;
+                if delay < 0.0 || high_voltage < 0.0 {
+                    return unsupported(index, tag, "delay and high voltage must be nonnegative");
+                }
+                params.insert("delay_s".to_string(), delay);
+                params.insert("threshold_v".to_string(), threshold);
+                params.insert("high_voltage_v".to_string(), high_voltage);
+                Ok(make_element(tag, "delay_buffer", geometry, params))
+            }
             "s" => {
                 let position = node.attr_i64("p").unwrap_or(0);
-                if !matches!(position, 0 | 1) { return unsupported(index, tag, "unsupported SPST switch position"); }
+                if !matches!(position, 0 | 1) {
+                    return unsupported(index, tag, "unsupported SPST switch position");
+                }
                 params.insert("closed".to_string(), if position == 0 { 1.0 } else { 0.0 });
                 if let Some(resistance) = node.attr_f64("r") {
                     if resistance.is_finite() && resistance > 0.0 {
@@ -1053,8 +1248,12 @@ fn process_element(
                 }
                 if let Some(momentary) = node.attr("mm") {
                     match momentary {
-                        "true" => { params.insert("momentary".to_string(), 1.0); }
-                        "false" => { params.insert("momentary".to_string(), 0.0); }
+                        "true" => {
+                            params.insert("momentary".to_string(), 1.0);
+                        }
+                        "false" => {
+                            params.insert("momentary".to_string(), 0.0);
+                        }
                         _ => return unsupported(index, tag, "invalid switch momentary flag"),
                     }
                 }
@@ -1064,6 +1263,46 @@ fn process_element(
                     ));
                 }
                 Ok(make_element("s", "switch", geometry, params))
+            }
+            "VCVS" | "VCCS" | "CCVS" | "CCCS" => {
+                let kind = match tag {
+                    "VCVS" => "vcvs",
+                    "VCCS" => "vccs",
+                    "CCVS" => "ccvs",
+                    _ => "cccs",
+                };
+                let input_count = integer_attr("ic", 2)?;
+                if !(0..=4096).contains(&input_count) {
+                    return unsupported(index, tag, "invalid controlled-source input count");
+                }
+                let default_expression = if matches!(kind, "ccvs" | "cccs") {
+                    "2*a"
+                } else {
+                    ".1*(a-b)"
+                };
+                let expression = node.attr("ex").unwrap_or(default_expression);
+                let raw = RawElement {
+                    line: index,
+                    type_token: tag.to_string(),
+                    x1: geometry.x1,
+                    y1: geometry.y1,
+                    x2: geometry.x2,
+                    y2: geometry.y2,
+                    flags: geometry.flags,
+                    tokens: vec![input_count.to_string(), expression.to_string()],
+                };
+                let (gain, offset) = crate::falstad::controlled_source_parameters(&raw, kind)?;
+                params.insert("gain".to_string(), gain);
+                params.insert(
+                    if matches!(kind, "vcvs" | "ccvs") {
+                        "offset_v"
+                    } else {
+                        "offset_a"
+                    }
+                    .to_string(),
+                    offset,
+                );
+                Ok(make_element(tag, kind, geometry, params))
             }
             "t" => {
                 let pnp = node.attr_i64("pn").unwrap_or(1);
@@ -1080,13 +1319,21 @@ fn process_element(
                 if let Some(name) = node.attr("mo") {
                     if name != "default" {
                         let Some(model) = bjt_models.get(name) else {
-                            return unsupported(index, tag, format!("custom BJT model {name:?} has no supported definition"));
+                            return unsupported(
+                                index,
+                                tag,
+                                format!("custom BJT model {name:?} has no supported definition"),
+                            );
                         };
                         model.apply_to(&mut params);
                         if model.flags != 0 {
-                            warnings.push(format!("element {index}: BJT model flags are not imported"));
+                            warnings
+                                .push(format!("element {index}: BJT model flags are not imported"));
                         }
-                        if model.unsupported_fields || model.emission_reverse != model.emission_forward || model.beta_reverse != 1.0 {
+                        if model.unsupported_fields
+                            || model.emission_reverse != model.emission_forward
+                            || model.beta_reverse != 1.0
+                        {
                             warnings.push(format!("element {index}: BJT model reverse gain, leakage, Early effect and other unsupported model-card fields are not simulated"));
                         }
                     }
@@ -1145,12 +1392,20 @@ fn process_element(
                     }
                     Some(name) => {
                         let Some(model) = mosfet_models.get(name) else {
-                            return unsupported(index, tag, format!("custom MOSFET model {name:?} has no supported definition"));
+                            return unsupported(
+                                index,
+                                tag,
+                                format!("custom MOSFET model {name:?} has no supported definition"),
+                            );
                         };
                         model.apply_to(&mut params);
-                        if model.body_terminal { kind = "mosfet_body"; }
+                        if model.body_terminal {
+                            kind = "mosfet_body";
+                        }
                         if model.flags != 0 {
-                            warnings.push(format!("element {index}: custom MOSFET model flags are not imported"));
+                            warnings.push(format!(
+                                "element {index}: custom MOSFET model flags are not imported"
+                            ));
                         }
                         if model.unsupported_fields {
                             warnings.push(format!("element {index}: MOSFET channel-length modulation, gate capacitances and display options are not simulated"));
@@ -1241,16 +1496,30 @@ pub fn parse_xml_import(text: &str) -> Result<XmlImport, DocDiagnostic> {
     let mut diode_models = std::collections::HashMap::<String, ImportedDiodeModel>::new();
     let mut bjt_models = std::collections::HashMap::<String, ImportedBjtModel>::new();
     let mut mosfet_models = std::collections::HashMap::<String, ImportedMosfetModel>::new();
-    for (index, child) in root.children.iter().enumerate().filter(|(_, child)| child.tag == "dm") {
+    for (index, child) in root
+        .children
+        .iter()
+        .enumerate()
+        .filter(|(_, child)| child.tag == "dm")
+    {
         let parse_number = |attribute: &str, default: Option<f64>| -> Result<f64, String> {
             match child.attr(attribute) {
-                Some(value) => value.parse::<f64>().map_err(|_| format!("invalid {attribute} attribute {value:?}")),
+                Some(value) => value
+                    .parse::<f64>()
+                    .map_err(|_| format!("invalid {attribute} attribute {value:?}")),
                 None => default.ok_or_else(|| format!("missing {attribute} attribute")),
             }
         };
         let parsed = (|| -> Result<ImportedDiodeModel, String> {
-            let name = child.attr("nm").ok_or_else(|| "missing nm attribute".to_string())?.to_string();
-            let flags = child.attr("f").unwrap_or("0").parse::<u32>().map_err(|_| "invalid f attribute".to_string())?;
+            let name = child
+                .attr("nm")
+                .ok_or_else(|| "missing nm attribute".to_string())?
+                .to_string();
+            let flags = child
+                .attr("f")
+                .unwrap_or("0")
+                .parse::<u32>()
+                .map_err(|_| "invalid f attribute".to_string())?;
             let model = ImportedDiodeModel {
                 name,
                 flags,
@@ -1286,18 +1555,33 @@ pub fn parse_xml_import(text: &str) -> Result<XmlImport, DocDiagnostic> {
         }
     }
 
-    for (index, child) in root.children.iter().enumerate().filter(|(_, child)| child.tag == "tm") {
+    for (index, child) in root
+        .children
+        .iter()
+        .enumerate()
+        .filter(|(_, child)| child.tag == "tm")
+    {
         let attr_number = |attribute: &str, default: f64| -> Result<f64, String> {
             match child.attr(attribute) {
-                Some(value) => value.parse::<f64>().map_err(|_| format!("invalid {attribute} attribute {value:?}")),
+                Some(value) => value
+                    .parse::<f64>()
+                    .map_err(|_| format!("invalid {attribute} attribute {value:?}")),
                 None => Ok(default),
             }
         };
         let parsed = (|| -> Result<ImportedBjtModel, String> {
-            let name = child.attr("nm").ok_or_else(|| "missing nm attribute".to_string())?.to_string();
-            let flags = child.attr("f").unwrap_or("0").parse::<u32>().map_err(|_| "invalid f attribute".to_string())?;
+            let name = child
+                .attr("nm")
+                .ok_or_else(|| "missing nm attribute".to_string())?
+                .to_string();
+            let flags = child
+                .attr("f")
+                .unwrap_or("0")
+                .parse::<u32>()
+                .map_err(|_| "invalid f attribute".to_string())?;
             let unsupported_fields = ["ikf", "ise", "ne", "ikr", "isc", "nc", "vaf", "var"]
-                .iter().any(|key| child.attr_f64(key).unwrap_or(0.0) != 0.0);
+                .iter()
+                .any(|key| child.attr_f64(key).unwrap_or(0.0) != 0.0);
             let model = ImportedBjtModel {
                 name,
                 flags,
@@ -1307,43 +1591,75 @@ pub fn parse_xml_import(text: &str) -> Result<XmlImport, DocDiagnostic> {
                 beta_reverse: attr_number("br", 1.0)?,
                 unsupported_fields,
             };
-            if !child.children.is_empty() { return Err("nested content in custom BJT model".to_string()); }
+            if !child.children.is_empty() {
+                return Err("nested content in custom BJT model".to_string());
+            }
             model.validate()?;
             Ok(model)
         })();
         match parsed {
-            Ok(model) if bjt_models.contains_key(&model.name) => unsupported.push(UnsupportedRecord {
-                line: index + 1, type_token: "tm".to_string(), reason: "duplicate custom BJT model name".to_string(),
+            Ok(model) if bjt_models.contains_key(&model.name) => {
+                unsupported.push(UnsupportedRecord {
+                    line: index + 1,
+                    type_token: "tm".to_string(),
+                    reason: "duplicate custom BJT model name".to_string(),
+                })
+            }
+            Ok(model) => {
+                bjt_models.insert(model.name.clone(), model);
+            }
+            Err(reason) => unsupported.push(UnsupportedRecord {
+                line: index + 1,
+                type_token: "tm".to_string(),
+                reason,
             }),
-            Ok(model) => { bjt_models.insert(model.name.clone(), model); }
-            Err(reason) => unsupported.push(UnsupportedRecord { line: index + 1, type_token: "tm".to_string(), reason }),
         }
     }
 
-    for (index, child) in root.children.iter().enumerate().filter(|(_, child)| child.tag == "mm") {
+    for (index, child) in root
+        .children
+        .iter()
+        .enumerate()
+        .filter(|(_, child)| child.tag == "mm")
+    {
         let attr_number = |attribute: &str, default: f64| -> Result<f64, String> {
             match child.attr(attribute) {
-                Some(value) => value.parse::<f64>().map_err(|_| format!("invalid {attribute} attribute {value:?}")),
+                Some(value) => value
+                    .parse::<f64>()
+                    .map_err(|_| format!("invalid {attribute} attribute {value:?}")),
                 None => Ok(default),
             }
         };
         let attr_bool = |attribute: &str, default: bool| -> Result<bool, String> {
             match child.attr(attribute) {
-                Some("0") => Ok(false), Some("1") => Ok(true),
+                Some("0") => Ok(false),
+                Some("1") => Ok(true),
                 Some(value) => Err(format!("invalid {attribute} boolean attribute {value:?}")),
                 None => Ok(default),
             }
         };
         let parsed = (|| -> Result<ImportedMosfetModel, String> {
-            let name = child.attr("nm").ok_or_else(|| "missing nm attribute".to_string())?.to_string();
-            let flags = child.attr("f").unwrap_or("0").parse::<u32>().map_err(|_| "invalid f attribute".to_string())?;
+            let name = child
+                .attr("nm")
+                .ok_or_else(|| "missing nm attribute".to_string())?
+                .to_string();
+            let flags = child
+                .attr("f")
+                .unwrap_or("0")
+                .parse::<u32>()
+                .map_err(|_| "invalid f attribute".to_string())?;
             let lambda = attr_number("la", 0.0)?;
             let cap_gs = attr_number("cgs", 0.0)?;
             let cap_gd = attr_number("cgd", 0.0)?;
-            if [lambda, cap_gs, cap_gd].iter().any(|value| !value.is_finite()) {
+            if [lambda, cap_gs, cap_gd]
+                .iter()
+                .any(|value| !value.is_finite())
+            {
                 return Err("MOSFET model lambda and capacitances must be finite".to_string());
             }
-            let known_attributes = ["nm", "f", "vt", "be", "la", "cgs", "cgd", "sb", "dsy", "bd", "bt", "sbd"];
+            let known_attributes = [
+                "nm", "f", "vt", "be", "la", "cgs", "cgd", "sb", "dsy", "bd", "bt", "sbd",
+            ];
             let model = ImportedMosfetModel {
                 name,
                 flags,
@@ -1352,20 +1668,38 @@ pub fn parse_xml_import(text: &str) -> Result<XmlImport, DocDiagnostic> {
                 show_bulk: attr_bool("sb", true)?,
                 body_diode: attr_bool("bd", true)?,
                 body_terminal: attr_bool("bt", false)?,
-                unsupported_fields: lambda != 0.0 || cap_gs != 0.0 || cap_gd != 0.0
-                    || attr_bool("dsy", false)? || attr_bool("sbd", false)?
-                    || child.attrs.iter().any(|(key, _)| !known_attributes.contains(&key.as_str())),
+                unsupported_fields: lambda != 0.0
+                    || cap_gs != 0.0
+                    || cap_gd != 0.0
+                    || attr_bool("dsy", false)?
+                    || attr_bool("sbd", false)?
+                    || child
+                        .attrs
+                        .iter()
+                        .any(|(key, _)| !known_attributes.contains(&key.as_str())),
             };
-            if !child.children.is_empty() { return Err("nested content in custom MOSFET model".to_string()); }
+            if !child.children.is_empty() {
+                return Err("nested content in custom MOSFET model".to_string());
+            }
             model.validate()?;
             Ok(model)
         })();
         match parsed {
-            Ok(model) if mosfet_models.contains_key(&model.name) => unsupported.push(UnsupportedRecord {
-                line: index + 1, type_token: "mm".to_string(), reason: "duplicate custom MOSFET model name".to_string(),
+            Ok(model) if mosfet_models.contains_key(&model.name) => {
+                unsupported.push(UnsupportedRecord {
+                    line: index + 1,
+                    type_token: "mm".to_string(),
+                    reason: "duplicate custom MOSFET model name".to_string(),
+                })
+            }
+            Ok(model) => {
+                mosfet_models.insert(model.name.clone(), model);
+            }
+            Err(reason) => unsupported.push(UnsupportedRecord {
+                line: index + 1,
+                type_token: "mm".to_string(),
+                reason,
             }),
-            Ok(model) => { mosfet_models.insert(model.name.clone(), model); }
-            Err(reason) => unsupported.push(UnsupportedRecord { line: index + 1, type_token: "mm".to_string(), reason }),
         }
     }
 
@@ -1469,6 +1803,386 @@ w 112 368 240 368 0
             import.document.elements[2].params.get("resistance_ohm"),
             Some(&10000.0)
         );
+    }
+
+    #[test]
+    fn delay_buffer_xml_preserves_delay_threshold_and_output_level() {
+        let xml = r#"<circuit f="0" ts="0.000005" vr="10">
+  <DelayBuffer x="100 100 180 100" f="0" dl="0.002" th="1.8" hv="3.3"/>
+</circuit>"#;
+        let import = parse_xml_import(xml).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        let buffer = &import.document.elements[0];
+        assert_eq!(buffer.kind, "delay_buffer");
+        assert_eq!(buffer.params.get("delay_s"), Some(&0.002));
+        assert_eq!(buffer.params.get("threshold_v"), Some(&1.8));
+        assert_eq!(buffer.params.get("high_voltage_v"), Some(&3.3));
+
+        let exported = crate::xml_export::export_xml(&import.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported.text.contains("<DelayBuffer "));
+        assert!(exported.text.contains("dl=\"0.002\""));
+        assert!(exported.text.contains("th=\"1.8\""));
+        assert!(exported.text.contains("hv=\"3.3\""));
+        let reparsed = parse_xml_import(&exported.text).unwrap();
+        assert_eq!(reparsed.document.elements[0].params, buffer.params);
+    }
+
+    #[test]
+    fn optocoupler_xml_import_preserves_ctr_scale() {
+        let xml = r#"<circuit f="0" ts="0.000005" vr="10">
+  <Optocoupler x="100 100 180 100" f="0" ctr="0.72"/>
+</circuit>"#;
+        let import = parse_xml_import(xml).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        let opto = &import.document.elements[0];
+        assert_eq!(opto.kind, "phototransistor_opto");
+        assert_eq!(opto.nodes.len(), 4);
+        assert_eq!(opto.params.get("current_transfer_ratio"), Some(&0.72));
+
+        let exported = crate::xml_export::export_xml(&import.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported.text.contains("<Optocoupler "));
+        assert!(exported.text.contains("ctr=\"0.72\""));
+        let reparsed = parse_xml_import(&exported.text).unwrap();
+        assert_eq!(
+            reparsed.document.elements[0]
+                .params
+                .get("current_transfer_ratio"),
+            Some(&0.72)
+        );
+    }
+
+    #[test]
+    fn ccii_xml_round_trip_preserves_pin_order_and_signed_gain() {
+        let xml = r#"<circuit f="0" ts="0.000005" vr="10">
+  <CC2 x="100 100 196 132" f="0" ga="-1"/>
+</circuit>"#;
+        let import = parse_xml_import(xml).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        let ccii = &import.document.elements[0];
+        assert_eq!(ccii.kind, "current_conveyor");
+        assert_eq!(ccii.nodes.len(), 3);
+        assert_eq!(ccii.params.get("gain"), Some(&-1.0));
+        let geometry = ccii.geometry.clone().expect("imported CCII geometry");
+        assert_eq!(
+            (
+                geometry.x1,
+                geometry.y1,
+                geometry.x2,
+                geometry.y2,
+                geometry.flags
+            ),
+            (100, 100, 196, 132, 0)
+        );
+
+        let exported = crate::xml_export::export_xml(&import.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported.text.contains("<CC2 "));
+        assert!(exported.text.contains("ga=\"-1"));
+        let reparsed = parse_xml_import(&exported.text).unwrap();
+        assert_eq!(reparsed.document.elements[0].nodes, ccii.nodes);
+        assert_eq!(reparsed.document.elements[0].params["gain"], -1.0);
+        assert_eq!(reparsed.document.elements[0].geometry, ccii.geometry);
+    }
+
+    #[test]
+    fn analog_mux_xml_round_trip_preserves_chip_posts_and_settings() {
+        let xml = r#"<circuit f="0" ts="0.000005" vr="10">
+  <AnalogMux x="100 100 196 100" f="0" sb="2" ron="20" rof="10000000000" thr="2.5"/>
+</circuit>"#;
+        let imported = parse_xml_import(xml).unwrap();
+        assert!(
+            imported.unsupported.is_empty(),
+            "{:?}",
+            imported.unsupported
+        );
+        let mux = &imported.document.elements[0];
+        assert_eq!(mux.kind, "analog_mux_4to1");
+        assert_eq!(mux.nodes.len(), 7);
+        assert_eq!(mux.params["on_resistance_ohm"], 20.0);
+        assert_eq!(mux.params["off_resistance_ohm"], 1e10);
+        assert_eq!(
+            crate::import_common::post_points(mux).unwrap(),
+            vec![
+                (100, 100),
+                (100, 132),
+                (100, 164),
+                (100, 196),
+                (164, 260),
+                (196, 260),
+                (228, 100),
+            ]
+        );
+        let exported = crate::xml_export::export_xml(&imported.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported.text.contains("<AnalogMux "));
+        let reparsed = parse_xml_import(&exported.text).unwrap();
+        assert_eq!(reparsed.document.elements[0].nodes, mux.nodes);
+        assert_eq!(reparsed.document.elements[0].params, mux.params);
+        assert_eq!(reparsed.document.elements[0].geometry, mux.geometry);
+    }
+
+    #[test]
+    fn analog_mux_2to1_single_ended_xml_round_trip_preserves_posts_and_settings() {
+        let xml = r#"<circuit f="0" ts="0.000005" vr="10">
+  <AnalogMux x="100 100 164 100" f="0" sb="1" ron="20" rof="10000000000" thr="2.5"/>
+</circuit>"#;
+        let imported = parse_xml_import(xml).unwrap();
+        assert!(
+            imported.unsupported.is_empty(),
+            "{:?}",
+            imported.unsupported
+        );
+        let mux = &imported.document.elements[0];
+        assert_eq!(mux.kind, "analog_mux_2to1_single_ended");
+        assert_eq!(mux.nodes.len(), 4);
+        assert_eq!(
+            crate::import_common::post_points(mux).unwrap(),
+            vec![(100, 100), (100, 132), (164, 196), (196, 100)]
+        );
+        let exported = crate::xml_export::export_xml(&imported.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported.text.contains("sb=\"1\""));
+        let reparsed = parse_xml_import(&exported.text).unwrap();
+        assert_eq!(reparsed.document.elements[0].kind, mux.kind);
+        assert_eq!(reparsed.document.elements[0].nodes, mux.nodes);
+        assert_eq!(reparsed.document.elements[0].params, mux.params);
+        assert_eq!(reparsed.document.elements[0].geometry, mux.geometry);
+    }
+
+    #[test]
+    fn analog_mux_8to1_xml_round_trip_preserves_chip_posts_and_select_count() {
+        let xml = r#"<circuit f="0" ts="0.000005" vr="10">
+  <AnalogMux x="100 100 196 100" f="0" sb="3" ron="20" rof="10000000000" thr="2.5"/>
+</circuit>"#;
+        let imported = parse_xml_import(xml).unwrap();
+        assert!(
+            imported.unsupported.is_empty(),
+            "{:?}",
+            imported.unsupported
+        );
+        let mux = &imported.document.elements[0];
+        assert_eq!(mux.kind, "analog_mux_8to1");
+        assert_eq!(mux.nodes.len(), 12);
+        assert_eq!(
+            crate::import_common::post_points(mux).unwrap(),
+            vec![
+                (100, 100),
+                (100, 132),
+                (100, 164),
+                (100, 196),
+                (100, 228),
+                (100, 260),
+                (100, 292),
+                (100, 324),
+                (164, 388),
+                (196, 388),
+                (228, 388),
+                (260, 100),
+            ]
+        );
+        let exported = crate::xml_export::export_xml(&imported.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported.text.contains("sb=\"3\""));
+        let reparsed = parse_xml_import(&exported.text).unwrap();
+        assert_eq!(reparsed.document.elements[0].kind, "analog_mux_8to1");
+        assert_eq!(reparsed.document.elements[0].nodes, mux.nodes);
+        assert_eq!(reparsed.document.elements[0].geometry, mux.geometry);
+    }
+
+    #[test]
+    fn analog_mux_16to1_xml_round_trip_preserves_chip_posts_and_select_count() {
+        let xml = r#"<circuit f="0" ts="0.000005" vr="10">
+  <AnalogMux x="100 100 196 100" f="0" sb="4" ron="20" rof="10000000000" thr="2.5"/>
+</circuit>"#;
+        let imported = parse_xml_import(xml).unwrap();
+        assert!(
+            imported.unsupported.is_empty(),
+            "{:?}",
+            imported.unsupported
+        );
+        let mux = &imported.document.elements[0];
+        assert_eq!(mux.kind, "analog_mux_16to1");
+        assert_eq!(mux.nodes.len(), 21);
+        assert_eq!(
+            crate::import_common::post_points(mux).unwrap(),
+            vec![
+                (100, 100),
+                (100, 132),
+                (100, 164),
+                (100, 196),
+                (100, 228),
+                (100, 260),
+                (100, 292),
+                (100, 324),
+                (100, 356),
+                (100, 388),
+                (100, 420),
+                (100, 452),
+                (100, 484),
+                (100, 516),
+                (100, 548),
+                (100, 580),
+                (164, 644),
+                (196, 644),
+                (228, 644),
+                (260, 644),
+                (292, 100),
+            ]
+        );
+        let exported = crate::xml_export::export_xml(&imported.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported.text.contains("sb=\"4\""));
+        let reparsed = parse_xml_import(&exported.text).unwrap();
+        assert_eq!(reparsed.document.elements[0].kind, "analog_mux_16to1");
+        assert_eq!(reparsed.document.elements[0].nodes, mux.nodes);
+        assert_eq!(reparsed.document.elements[0].geometry, mux.geometry);
+    }
+
+    #[test]
+    fn analog_mux_32to1_xml_round_trip_preserves_chip_posts_and_select_count() {
+        let xml = r#"<circuit f="0" ts="0.000005" vr="10">
+  <AnalogMux x="100 100 292 100" f="0" sb="5" ron="20" rof="10000000000" thr="2.5"/>
+</circuit>"#;
+        let imported = parse_xml_import(xml).unwrap();
+        assert!(
+            imported.unsupported.is_empty(),
+            "{:?}",
+            imported.unsupported
+        );
+        let mux = &imported.document.elements[0];
+        assert_eq!(mux.kind, "analog_mux_32to1");
+        assert_eq!(mux.nodes.len(), 38);
+        let posts = crate::import_common::post_points(mux).unwrap();
+        assert_eq!(posts.len(), 38);
+        assert_eq!(&posts[..3], &[(100, 100), (100, 132), (100, 164)]);
+        assert_eq!(
+            &posts[32..37],
+            &[
+                (164, 1156),
+                (196, 1156),
+                (228, 1156),
+                (260, 1156),
+                (292, 1156)
+            ]
+        );
+        assert_eq!(posts[37], (324, 100));
+        let exported = crate::xml_export::export_xml(&imported.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported.text.contains("sb=\"5\""));
+        let reparsed = parse_xml_import(&exported.text).unwrap();
+        assert_eq!(reparsed.document.elements[0].kind, mux.kind);
+        assert_eq!(reparsed.document.elements[0].nodes, mux.nodes);
+        assert_eq!(reparsed.document.elements[0].params, mux.params);
+        assert_eq!(reparsed.document.elements[0].geometry, mux.geometry);
+    }
+
+    #[test]
+    fn analog_mux_64to1_xml_round_trip_preserves_chip_posts_and_select_count() {
+        let xml = r#"<circuit f="0" ts="0.000005" vr="10">
+  <AnalogMux x="100 100 324 100" f="0" sb="6" ron="20" rof="10000000000" thr="2.5"/>
+</circuit>"#;
+        let imported = parse_xml_import(xml).unwrap();
+        assert!(
+            imported.unsupported.is_empty(),
+            "{:?}",
+            imported.unsupported
+        );
+        let mux = &imported.document.elements[0];
+        assert_eq!(mux.kind, "analog_mux_64to1");
+        assert_eq!(mux.nodes.len(), 71);
+        let posts = crate::import_common::post_points(mux).unwrap();
+        assert_eq!(posts.len(), 71);
+        assert_eq!(&posts[..3], &[(100, 100), (100, 132), (100, 164)]);
+        assert_eq!(
+            &posts[64..70],
+            &[
+                (164, 2180),
+                (196, 2180),
+                (228, 2180),
+                (260, 2180),
+                (292, 2180),
+                (324, 2180),
+            ]
+        );
+        assert_eq!(posts[70], (356, 100));
+        let exported = crate::xml_export::export_xml(&imported.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported.text.contains("sb=\"6\""));
+        let reparsed = parse_xml_import(&exported.text).unwrap();
+        assert_eq!(reparsed.document.elements[0].kind, mux.kind);
+        assert_eq!(reparsed.document.elements[0].nodes, mux.nodes);
+        assert_eq!(reparsed.document.elements[0].params, mux.params);
+        assert_eq!(reparsed.document.elements[0].geometry, mux.geometry);
+    }
+
+    #[test]
+    fn timer_xml_round_trip_preserves_flags_and_all_terminals() {
+        let xml = r#"<circuit f="0" ts="0.000005" vr="10">
+  <Timer x="100 100 196 260" f="6"/>
+</circuit>"#;
+        let import = parse_xml_import(xml).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        let timer = &import.document.elements[0];
+        assert_eq!(timer.kind, "timer_555");
+        assert_eq!(timer.nodes.len(), 8);
+        let exported = crate::xml_export::export_xml(&import.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported.text.contains("<Timer "));
+        let reparsed = parse_xml_import(&exported.text).unwrap();
+        assert_eq!(reparsed.document.elements[0].nodes, timer.nodes);
+        assert_eq!(reparsed.document.elements[0].geometry, timer.geometry);
+    }
+
+    #[test]
+    fn opamp_xml_round_trip_preserves_gain_limits_flags_and_pin_polarity() {
+        let xml = r#"<circuit f="0" ts="0.000005" vr="10">
+  <OpAmp x="100 100 300 100" f="8" ma="12" mi="-9" ga="50000"/>
+</circuit>"#;
+        let import = parse_xml_import(xml).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        let opamp = &import.document.elements[0];
+        assert_eq!(opamp.kind, "opamp");
+        assert_eq!(opamp.nodes.len(), 3);
+        assert_eq!(opamp.params["open_loop_gain"], 50_000.0);
+        assert_eq!(opamp.params["output_max_v"], 12.0);
+        assert_eq!(opamp.params["output_min_v"], -9.0);
+        let exported = crate::xml_export::export_xml(&import.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported.text.contains("<OpAmp "));
+        let reparsed = parse_xml_import(&exported.text).unwrap();
+        assert_eq!(reparsed.document.elements[0].nodes, opamp.nodes);
+        assert_eq!(reparsed.document.elements[0].geometry, opamp.geometry);
+        assert_eq!(reparsed.document.elements[0].params, opamp.params);
+    }
+
+    #[test]
+    fn real_opamp_xml_imports_supply_pins_and_slew_rate() {
+        let xml = r#"<circuit f="0" ts="0.000005" vr="10">
+  <OpAmpReal x="304 368 432 368" f="0" slr="0.6" cl="0.0231" mt="0"/>
+</circuit>"#;
+        let import = parse_xml_import(xml).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        assert!(import
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("transistor-level")));
+        let opamp = &import.document.elements[0];
+        assert_eq!(opamp.kind, "opamp_powered");
+        assert_eq!(opamp.nodes.len(), 5);
+        assert_eq!(opamp.params["slew_rate_v_per_s"], 600_000.0);
+        assert_eq!(
+            crate::import_common::post_points(opamp).unwrap(),
+            vec![(304, 384), (304, 352), (432, 368), (368, 336), (368, 400)]
+        );
+
+        let unsupported = parse_xml_import(
+            r#"<circuit f="0"><OpAmpReal x="304 368 432 368" f="0" mt="1"/></circuit>"#,
+        )
+        .unwrap();
+        assert_eq!(unsupported.unsupported.len(), 1);
+        assert!(unsupported.unsupported[0].reason.contains("only the LM741"));
     }
 
     #[test]
@@ -1820,11 +2534,23 @@ w 112 368 240 368 0
     fn xml_inductor_reports_unimported_saved_state_and_saturation_settings() {
         let xml = include_str!("../../tests/fixtures/17-inductor-unsupported-state-xml.xml");
         let imported = parse_xml_import(xml).unwrap();
-        assert!(imported.unsupported.is_empty(), "{:?}", imported.unsupported);
+        assert!(
+            imported.unsupported.is_empty(),
+            "{:?}",
+            imported.unsupported
+        );
         assert_eq!(imported.document.elements.len(), 1);
         assert_eq!(imported.document.elements[0].kind, "inductor");
-        assert_eq!(imported.document.elements[0].params.get("initial_current_a"), Some(&0.2));
-        assert!(imported.warnings.iter().any(|warning| warning.contains("saturation/integration settings are not imported")));
+        assert_eq!(
+            imported.document.elements[0]
+                .params
+                .get("initial_current_a"),
+            Some(&0.2)
+        );
+        assert!(imported
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("saturation/integration settings are not imported")));
     }
 
     #[test]
@@ -1931,5 +2657,56 @@ w 112 368 240 368 0
         let switch = &import.document.elements[0];
         assert_eq!(switch.params.get("closed"), Some(&0.0));
         assert_eq!(switch.params.get("resistance_ohm"), Some(&0.05));
+    }
+
+    #[test]
+    fn xml_imports_linear_controlled_source_chips_and_source_link() {
+        let xml = r#"<circuit f="0" ts="5.0E-6" vr="10">
+  <v x="100 100 100 132" f="0" wf="0" maxv="1"/>
+  <VCVS x="200 100 264 100" f="0" ic="2" ex=".1*(a-b)+2"/>
+  <VCCS x="300 100 364 100" f="0" ic="2" ex="-.1*(a-b)+.02"/>
+  <CCVS x="100 100 164 100" f="2" ic="2" ex="2*a+3"/>
+  <CCCS x="100 100 164 100" f="2" ic="2" ex="-2*a+4"/>
+</circuit>"#;
+        let imported = parse_xml_import(xml).unwrap();
+        assert!(
+            imported.unsupported.is_empty(),
+            "{:?}",
+            imported.unsupported
+        );
+        let vcvs = imported
+            .document
+            .elements
+            .iter()
+            .find(|element| element.kind == "vcvs")
+            .unwrap();
+        assert!((vcvs.params["gain"] - 0.1).abs() < 1e-12);
+        assert_eq!(vcvs.params["offset_v"], 2.0);
+        let vccs = imported
+            .document
+            .elements
+            .iter()
+            .find(|element| element.kind == "vccs")
+            .unwrap();
+        assert_eq!(vccs.params["gain"], 0.1);
+        assert_eq!(vccs.params["offset_a"], -0.02);
+        let ccvs = imported
+            .document
+            .elements
+            .iter()
+            .find(|element| element.kind == "ccvs")
+            .unwrap();
+        assert_eq!(ccvs.params["gain"], 2.0);
+        assert_eq!(ccvs.params["offset_v"], 3.0);
+        assert_eq!(ccvs.control_element_id.as_deref(), Some("e1"));
+        let cccs = imported
+            .document
+            .elements
+            .iter()
+            .find(|element| element.kind == "cccs")
+            .unwrap();
+        assert_eq!(cccs.params["gain"], 2.0);
+        assert_eq!(cccs.params["offset_a"], -4.0);
+        assert_eq!(cccs.control_element_id.as_deref(), Some("e1"));
     }
 }

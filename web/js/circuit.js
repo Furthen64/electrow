@@ -26,6 +26,13 @@ export const TERMINALS = {
   fm_source: 1,
   noise_source: 1,
   current_source: 2,
+  current_conveyor: 3,
+  ota: 3,
+  norton_amp: 3,
+  timer_555: 8,
+  monostable: 3,
+  opamp_powered: 5,
+  delay_buffer: 2,
   capacitor: 2,
   inductor: 2,
   potentiometer: 3,
@@ -38,6 +45,15 @@ export const TERMINALS = {
   switch: 2,
   switch_spdt: 3,
   switch_dpdt: 6,
+  analog_switch_spst: 4,
+  analog_switch_spdt: 5,
+  analog_mux_2to1: 5,
+  analog_mux_2to1_single_ended: 4,
+  analog_mux_4to1: 7,
+  analog_mux_8to1: 12,
+  analog_mux_16to1: 21,
+  analog_mux_32to1: 38,
+  analog_mux_64to1: 71,
   relay_coil: 2,
   relay_contact: 3,
   relay_spdt: 5,
@@ -51,6 +67,7 @@ export const TERMINALS = {
   mosfet: 3,
   mosfet_body: 4,
   vactrol: 4,
+  phototransistor_opto: 4,
   transformer: 4,
   tapped_transformer: 5,
   custom_transformer: 4,
@@ -190,9 +207,53 @@ export function transmissionLinePosts(element) {
   ];
 }
 
+function currentConveyorPosts(element) {
+  const flags = element.geometry?.flags ?? element.flags ?? 0;
+  const small = (flags & 1) !== 0;
+  const spacing = small ? 16 : 32;
+  const sizeX = (flags & (1 << 12)) !== 0 ? 3 : 2;
+  const sizeY = (flags & (1 << 12)) !== 0 ? 2 : 3;
+  const width = sizeX * spacing;
+  const height = sizeY * spacing;
+  const flippedXY = (flags & (1 << 12)) !== 0;
+  const x0 = element.x + spacing;
+  const y0 = element.y;
+  const pin = (position, initialSide) => {
+    let side = initialSide;
+    if (flippedXY) side = [2, 3, 0, 1][side];
+    let [dx, dy, dax, day, sx, sy] = side === 0
+      ? [1, 0, 0, -1, 0, 0]
+      : side === 1
+        ? [1, 0, 0, 1, 0, height - spacing]
+        : side === 2
+          ? [0, 1, -1, 0, 0, 0]
+          : [0, 1, 1, 0, width - spacing, 0];
+    let px = x0;
+    let py = y0;
+    if ((flags & (1 << 10)) !== 0) {
+      dx = -dx;
+      dax = -dax;
+      px += spacing * (sizeX - 1);
+      sx = -sx;
+    }
+    if ((flags & (1 << 11)) !== 0) {
+      dy = -dy;
+      day = -day;
+      py += spacing * (sizeY - 1);
+      sy = -sy;
+    }
+    return { x: px + spacing * dx * position + sx + dax * spacing,
+      y: py + spacing * dy * position + sy + day * spacing };
+  };
+  return [pin(0, 2), pin(2, 2), pin(1, 3)];
+}
+
 export function terminalPoints(element) {
   const { kind, x, y, x2, y2 } = element;
   if (kind === "ground") return [{ x, y }];
+  if (kind === "current_conveyor") {
+    return currentConveyorPosts(element);
+  }
   if (kind === "potentiometer") {
     // The control moves along the symbol; the electrical post stays fixed.
     const offset = Number(element.params?.wiper_pin_offset ?? 0);
@@ -208,6 +269,56 @@ export function terminalPoints(element) {
   if (kind === "switch_spdt") return [
     { x, y }, { x: x2, y: y2 - GRID }, { x: x2, y: y2 + GRID },
   ];
+  if (kind === "analog_switch_spst" || kind === "analog_switch_spdt") {
+    const dx = x2 - x;
+    const dy = y2 - y;
+    const distance = Math.hypot(dx, dy);
+    if (!distance) return [];
+    const roundRef = (value) => Math.floor(value + 0.48);
+    const interp = (fraction) => ({
+      x: roundRef(x + dx * fraction), y: roundRef(y + dy * fraction),
+    });
+    let lead1 = distance < 32 ? { x, y } : interp((distance - 32) / (2 * distance));
+    let lead2 = distance < 32 ? { x: x2, y: y2 } : interp((distance + 32) / (2 * distance));
+    const flags = Number(element.flags ?? 0);
+    const adjust = (coord, flipped) => ((coord + (flipped ? 1 : -1) + 8) & ~15) - coord;
+    const midX = Math.trunc((x + x2) / 2);
+    const midY = Math.trunc((y + y2) / 2);
+    const ax = adjust(midX, (flags & 4) !== 0);
+    const ay = adjust(midY, (flags & 8) !== 0);
+    lead1 = { x: lead1.x + ax, y: lead1.y + ay };
+    lead2 = { x: lead2.x + ax, y: lead2.y + ay };
+    const openhs = (((flags & 4) !== 0) !== ((flags & 8) !== 0)) !== ((flags & 16) !== 0) ? -16 : 16;
+    const interp2 = (a, b, fraction, offset) => {
+      const vx = b.x - a.x;
+      const vy = b.y - a.y;
+      const scale = offset / (Math.hypot(vx, vy) || 1);
+      return {
+        x: roundRef(a.x * (1 - fraction) + b.x * fraction + scale * vy),
+        y: roundRef(a.y * (1 - fraction) + b.y * fraction - scale * vx),
+      };
+    };
+    const control = interp2(lead1, lead2, 0.5, kind === "analog_switch_spst" ? -openhs : openhs);
+    const dxGround = dy === 0 ? 16 : 0;
+    const dyGround = dy === 0 ? 0 : 16;
+    const controlMinus = { x: control.x + dxGround, y: control.y + dyGround };
+    if (kind === "analog_switch_spst") return [control, controlMinus, { x, y }, { x: x2, y: y2 }];
+    const [poleA, poleB] = [
+      interp2({ x, y }, { x: x2, y: y2 }, 1, openhs),
+      interp2({ x, y }, { x: x2, y: y2 }, 1, -openhs),
+    ];
+    return [control, controlMinus, { x, y }, poleA, poleB];
+  }
+  if (kind === "analog_mux_2to1") return [
+    { x, y: y - GRID }, { x, y: y + GRID }, { x: x2, y: y2 - GRID },
+    { x: x2, y: y2 + GRID }, { x: (x + x2) / 2, y: y2 },
+  ];
+  if (kind === "analog_mux_2to1_single_ended") return analogMuxPosts(element, 1);
+  if (kind === "analog_mux_4to1") return analogMuxPosts(element, 2);
+  if (kind === "analog_mux_8to1") return analogMuxPosts(element, 3);
+  if (kind === "analog_mux_16to1") return analogMuxPosts(element, 4);
+  if (kind === "analog_mux_32to1") return analogMuxPosts(element, 5);
+  if (kind === "analog_mux_64to1") return analogMuxPosts(element, 6);
   if (kind === "switch_dpdt") return [
     { x, y: y - GRID }, { x: x + GRID * 2, y: y - GRID * 2 }, { x: x + GRID * 2, y },
     { x: x2, y: y + GRID }, { x: x2 - GRID * 2, y: y }, { x: x2 - GRID * 2, y: y + GRID * 2 },
@@ -216,6 +327,114 @@ export function terminalPoints(element) {
     { x, y }, { x, y: y + GRID * 2 }, { x: x2, y: y2 },
     { x: x2, y: y2 - GRID }, { x: x2, y: y2 + GRID },
   ];
+  if (kind === "opamp") {
+    const flags = element.flags ?? element.geometry?.flags ?? 0;
+    const dx = x2 - x;
+    const dy = y2 - y;
+    const length = Math.hypot(dx, dy) || 1;
+    let offset = 8 * ((flags & 2) !== 0 ? 1 : 2) * (dy === 0 ? Math.sign(dx) : Math.sign(dy));
+    if ((flags & 1) !== 0) offset = -offset;
+    const negative = { x: Math.floor(x + offset * dy / length + 0.48), y: Math.floor(y - offset * dx / length + 0.48) };
+    const positive = { x: Math.floor(x - offset * dy / length + 0.48), y: Math.floor(y + offset * dx / length + 0.48) };
+    return [positive, negative, { x: x2, y: y2 }];
+  }
+  if (kind === "comparator" || kind === "schmitt_trigger") {
+    return [{ x, y }, { x, y: y + GRID * 2 }, { x: x2, y: y2 }];
+  }
+  if (kind === "ota") return [{ x, y }, { x, y: y + GRID * 2 }, { x: x2, y: y2 }];
+  if (kind === "norton_amp") return [{ x, y }, { x, y: y + GRID * 2 }, { x: x2, y: y2 }];
+  if (kind === "monostable") return [{ x, y }, { x: x2, y: y2 }, { x: x2, y: y2 + GRID }];
+  if (kind === "timer_555") {
+    const flags = element.flags ?? element.geometry?.flags ?? 6;
+    const spacing = (flags & 1) !== 0 ? 16 : 32;
+    const flipX = (flags & (1 << 10)) !== 0;
+    const flipY = (flags & (1 << 11)) !== 0;
+    const flipXY = (flags & (1 << 12)) !== 0;
+    const sizeX = flipXY ? 5 : 3;
+    const sizeY = flipXY ? 3 : 5;
+    const width = sizeX * spacing;
+    const height = sizeY * spacing;
+    const pin = (position, initialSide) => {
+      const side = flipXY ? [2, 3, 0, 1][initialSide] : initialSide;
+      let [dx, dy, dax, day, sx, sy] = [
+        [1, 0, 0, -1, 0, 0], [1, 0, 0, 1, 0, height - spacing],
+        [0, 1, -1, 0, 0, 0], [0, 1, 1, 0, width - spacing, 0],
+      ][side];
+      let px = x + spacing;
+      let py = y;
+      if (flipX) { dx = -dx; dax = -dax; px += spacing * (sizeX - 1); sx = -sx; }
+      if (flipY) { dy = -dy; day = -day; py += spacing * (sizeY - 1); sy = -sy; }
+      return { x: px + spacing * dx * position + sx + dax * spacing, y: py + spacing * dy * position + sy + day * spacing };
+    };
+    const posts = [pin(1, 2), pin(3, 2), pin(4, 2), pin(1, 0), pin(1, 1), pin(2, 3)];
+    const hasReset = (flags & 2) !== 0 || (flags & 4) !== 0;
+    const hasGround = (flags & 4) !== 0;
+    posts.push(hasReset ? pin(1, 3) : posts[3]);
+    posts.push(hasGround ? pin(2, 1) : posts[3]);
+    return posts;
+  }
+  if (kind === "opamp_powered") {
+    const flags = element.flags ?? element.geometry?.flags ?? 0;
+    const dx = x2 - x;
+    const dy = y2 - y;
+    const distance = Math.hypot(dx, dy) || 1;
+    const roundRef = (value) => Math.floor(value + 0.48);
+    const sign = dy === 0 ? Math.sign(dx) : Math.sign(dy);
+    const offset = 16 * sign * ((flags & 2) !== 0 ? -1 : 1);
+    const negative = { x: roundRef(x + offset * dy / distance), y: roundRef(y - offset * dx / distance) };
+    const positive = { x: roundRef(x - offset * dy / distance), y: roundRef(y + offset * dx / distance) };
+    const opWidth = Math.floor(Math.min(32, distance / 2));
+    const leadLength = opWidth * 2;
+    const interp = (fraction) => ({ x: roundRef(x + dx * fraction), y: roundRef(y + dy * fraction) });
+    let lead1 = distance < leadLength || leadLength === 0 ? { x, y } : interp((distance - leadLength) / (2 * distance));
+    let lead2 = distance < leadLength || leadLength === 0 ? { x: x2, y: y2 } : interp((distance + leadLength) / (2 * distance));
+    const adjust = (coord, flipped) => {
+      const round = flipped ? 1 : -1;
+      return ((coord + round + 8) & ~15) - coord;
+    };
+    const adjX = adjust(Math.trunc((x + x2) / 2), (flags & 4) !== 0);
+    const adjY = adjust(Math.trunc((y + y2) / 2), (flags & 8) !== 0);
+    lead1 = { x: lead1.x + adjX, y: lead1.y + adjY };
+    lead2 = { x: lead2.x + adjX, y: lead2.y + adjY };
+    const railPosition = 0.5 - ((distance / 2) % 16) / Math.max(leadLength, 1);
+    const rail = (g) => {
+      const lineDx = lead2.x - lead1.x;
+      const lineDy = lead2.y - lead1.y;
+      const lineLength = Math.hypot(lineDx, lineDy) || 1;
+      const scale = g / lineLength;
+      return {
+        x: roundRef(lead1.x * (1 - railPosition) + lead2.x * railPosition + scale * lineDy),
+        y: roundRef(lead1.y * (1 - railPosition) + lead2.y * railPosition - scale * lineDx),
+      };
+    };
+    return [positive, negative, { x: x2, y: y2 }, rail(offset * 2), rail(-offset * 2)];
+  }
+  if (kind === "analog_mux_2to1_single_ended" || kind === "analog_mux_4to1" || kind === "analog_mux_8to1" || kind === "analog_mux_16to1" || kind === "analog_mux_32to1" || kind === "analog_mux_64to1") {
+    const current = terminalPoints(element)[postIndex];
+    const dx = nx - current.x;
+    const dy = ny - current.y;
+    element.x += dx;
+    element.y += dy;
+    element.x2 += dx;
+    element.y2 += dy;
+    return;
+  }
+  if (kind === "current_conveyor") {
+    const current = terminalPoints(element)[postIndex];
+    element.x += nx - current.x;
+    element.y += ny - current.y;
+    return;
+  }
+  if (kind === "monostable") {
+    const current = terminalPoints(element)[postIndex];
+    const dx = nx - current.x;
+    const dy = ny - current.y;
+    element.x += dx;
+    element.y += dy;
+    element.x2 += dx;
+    element.y2 += dy;
+    return;
+  }
   if (
     kind === "voltage_rail" || kind === "variable_rail" || kind === "clock_source" ||
     kind === "sweep_source" || kind === "am_source" || kind === "fm_source" || kind === "noise_source"
@@ -234,7 +453,7 @@ export function terminalPoints(element) {
       { x: x2 + GRID, y: y2 + GRID },
     ];
   }
-  if (kind === "vactrol") {
+  if (kind === "vactrol" || kind === "phototransistor_opto") {
     return [
       { x, y },
       { x, y: y + GRID * 2 },
@@ -247,6 +466,41 @@ export function terminalPoints(element) {
   if (kind === "custom_transformer") return customTransformerPosts(element);
   if (kind === "transmission_line") return transmissionLinePosts(element);
   return [{ x, y }, { x: x2, y: y2 }];
+}
+
+function analogMuxPosts(element, selectBits) {
+  const { x, y } = element;
+  const flags = Number(element.geometry?.flags ?? element.flags ?? 0);
+  const small = (flags & 1) !== 0;
+  const spacing = small ? 16 : 32;
+  const flipX = (flags & (1 << 10)) !== 0;
+  const flipY = (flags & (1 << 11)) !== 0;
+  const flipXY = (flags & (1 << 12)) !== 0;
+  const inputCount = 1 << selectBits;
+  const sizeX = flipXY ? inputCount + 1 : selectBits + 1;
+  const sizeY = flipXY ? selectBits + 1 : inputCount + 1;
+  const width = sizeX * spacing;
+  const height = sizeY * spacing;
+  const pinPost = (position, initialSide) => {
+    const side = flipXY ? [2, 3, 0, 1][initialSide] : initialSide;
+    let [dx, dy, dax, day, sx, sy] = [
+      [1, 0, 0, -1, 0, 0], [1, 0, 0, 1, 0, height - spacing],
+      [0, 1, -1, 0, 0, 0], [0, 1, 1, 0, width - spacing, 0],
+    ][side];
+    let px = x + spacing;
+    let py = y;
+    if (flipX) { dx = -dx; dax = -dax; px += spacing * (sizeX - 1); sx = -sx; }
+    if (flipY) { dy = -dy; day = -day; py += spacing * (sizeY - 1); sy = -sy; }
+    return {
+      x: px + spacing * dx * position + sx + dax * spacing,
+      y: py + spacing * dy * position + sy + day * spacing,
+    };
+  };
+  return [
+    ...Array.from({ length: inputCount }, (_, position) => pinPost(position, 2)),
+    ...Array.from({ length: selectBits }, (_, bit) => pinPost(bit + 1, 1)),
+    pinPost(0, 3),
+  ];
 }
 
 export const ENGINEERING_MULTIPLIERS = {
@@ -324,6 +578,21 @@ export const DEFAULT_PARAMS = {
   ground: {},
   resistor: { resistance_ohm: 1000 },
   voltage_source: { voltage_v: 5 },
+  opamp_powered: {
+    open_loop_gain: 100000,
+    output_min_v: -15,
+    output_max_v: 15,
+    output_resistance_ohm: 0.01,
+    gain_bandwidth_hz: 10000000,
+    slew_rate_v_per_s: 500000,
+    output_headroom_v: 1.5,
+    invert_inputs: 0,
+  },
+  ota: { bias_current_a: 0.001, thermal_voltage_v: 0.026, output_resistance_ohm: 1e9 },
+  norton_amp: { transimpedance_ohm: 1e6 },
+  timer_555: {},
+  delay_buffer: { delay_s: 0.001, threshold_v: 2.5, high_voltage_v: 5 },
+  monostable: { delay_s: 0.01, retriggerable: 0, threshold_v: 2.5, high_voltage_v: 5, output_resistance_ohm: 1 },
   voltage_rail: { voltage_v: 5 },
   variable_rail: { min_voltage_v: 0, max_voltage_v: 5, voltage_v: 5 },
   clock_source: { amplitude_v: 2.5, frequency_hz: 100, bias_v: 2.5, phase_rad: 0, duty_cycle: 0.5 },
@@ -347,6 +616,15 @@ export const DEFAULT_PARAMS = {
   varactor: { capacitance_f: 1e-10, junction_voltage_v: 0.7, grading_coefficient: 0.5, initial_voltage_v: 0 },
   switch: { closed: 1, resistance_ohm: 1e-3 },
   switch_spdt: { position: 0, resistance_ohm: 1e-3 },
+  analog_switch_spst: { threshold_on_v: 2, threshold_off_v: 0.8, on_resistance_ohm: 1, off_resistance_ohm: 1e9 },
+  analog_switch_spdt: { threshold_on_v: 2, threshold_off_v: 0.8, on_resistance_ohm: 1, off_resistance_ohm: 1e9 },
+  analog_mux_2to1: { threshold_on_v: 2, threshold_off_v: 0.8, on_resistance_ohm: 1, off_resistance_ohm: 1e9 },
+  analog_mux_2to1_single_ended: { threshold_on_v: 2, threshold_off_v: 0.8, on_resistance_ohm: 1, off_resistance_ohm: 1e9 },
+  analog_mux_4to1: { threshold_on_v: 2, threshold_off_v: 0.8, on_resistance_ohm: 1, off_resistance_ohm: 1e9 },
+  analog_mux_8to1: { threshold_on_v: 2, threshold_off_v: 0.8, on_resistance_ohm: 1, off_resistance_ohm: 1e9 },
+  analog_mux_16to1: { threshold_on_v: 2, threshold_off_v: 0.8, on_resistance_ohm: 1, off_resistance_ohm: 1e9 },
+  analog_mux_32to1: { threshold_on_v: 2, threshold_off_v: 0.8, on_resistance_ohm: 1, off_resistance_ohm: 1e9 },
+  analog_mux_64to1: { threshold_on_v: 2, threshold_off_v: 0.8, on_resistance_ohm: 1, off_resistance_ohm: 1e9 },
   switch_dpdt: { position: 0, resistance_ohm: 1e-3, make_before_break: 0 },
   relay_coil: { resistance_ohm: 1000, inductance_h: 0.1, pickup_current_a: 0.02, dropout_current_a: 0.01 },
   relay_contact: { resistance_ohm: 1e-3 },
@@ -416,6 +694,12 @@ export const DEFAULT_PARAMS = {
     minimum_resistance_ohm: 1.5e3,
     turn_on_s: 2.5e-3,
     turn_off_s: 8.403422185645153e-3,
+  },
+  phototransistor_opto: {
+    current_transfer_ratio: 1,
+    max_collector_current_a: 1e-4,
+    saturation_voltage_v: 0.2,
+    dark_current_a: 0,
   },
 };
 
@@ -497,7 +781,8 @@ export function elementBox(element) {
 }
 
 function geometryOf(element) {
-  return { x1: element.x, y1: element.y, x2: element.x2, y2: element.y2, flags: element.flags ?? element.geometry?.flags ?? 0 };
+  const defaultFlags = element.kind === "timer_555" ? 6 : 0;
+  return { x1: element.x, y1: element.y, x2: element.x2, y2: element.y2, flags: element.flags ?? element.geometry?.flags ?? defaultFlags };
 }
 
 function pushWire(elements, doc, a, b, na, nb) {
@@ -571,11 +856,56 @@ export function movePostGeometry(element, postIndex, nx, ny) {
     else { element.x2 = nx - GRID; element.y2 = ny - GRID; }
     return;
   }
-  if (kind === "vactrol") {
+  if (kind === "vactrol" || kind === "phototransistor_opto") {
     if (postIndex === 0) { element.x = nx; element.y = ny; }
     else if (postIndex === 1) { element.x = nx; element.y = ny - GRID * 2; }
     else if (postIndex === 2) { element.x2 = nx; element.y2 = ny; }
     else { element.x2 = nx; element.y2 = ny - GRID * 2; }
+    return;
+  }
+  if (kind === "opamp_powered") {
+    if (postIndex === 2) { element.x2 = nx; element.y2 = ny; }
+    else {
+      const current = terminalPoints(element)[postIndex];
+      const dx = nx - current.x;
+      const dy = ny - current.y;
+      element.x += dx;
+      element.y += dy;
+      element.x2 += dx;
+      element.y2 += dy;
+    }
+    return;
+  }
+  if (kind === "ota") {
+    if (postIndex === 0) { element.x = nx; element.y = ny; }
+    else if (postIndex === 1) { element.x = nx; element.y = ny - GRID * 2; }
+    else { element.x2 = nx; element.y2 = ny; }
+    return;
+  }
+  if (kind === "norton_amp") {
+    if (postIndex === 0) { element.x = nx; element.y = ny; }
+    else if (postIndex === 1) { element.x = nx; element.y = ny - GRID * 2; }
+    else { element.x2 = nx; element.y2 = ny; }
+    return;
+  }
+  if (kind === "opamp" && postIndex < 2) {
+    const current = terminalPoints(element)[postIndex];
+    const dx = nx - current.x;
+    const dy = ny - current.y;
+    element.x += dx;
+    element.y += dy;
+    element.x2 += dx;
+    element.y2 += dy;
+    return;
+  }
+  if (kind === "timer_555") {
+    const current = terminalPoints(element)[postIndex];
+    const dx = nx - current.x;
+    const dy = ny - current.y;
+    element.x += dx;
+    element.y += dy;
+    element.x2 += dx;
+    element.y2 += dy;
     return;
   }
   if (postIndex === 0) { element.x = nx; element.y = ny; }
@@ -768,6 +1098,7 @@ export class CircuitDocument {
           ...(element.winding_description
             ? { winding_description: element.winding_description }
             : {}),
+          ...(element.control_element_id ? { control_element_id: element.control_element_id } : {}),
         });
       }
     });

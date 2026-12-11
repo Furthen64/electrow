@@ -737,7 +737,7 @@ export class SchematicView {
       ctx.strokeStyle = this.t.lead;
       ctx.lineWidth = 2;
       ctx.stroke();
-    } else if (kind === "vactrol") {
+    } else if (kind === "vactrol" || kind === "phototransistor_opto") {
       const cx = (element.x + element.x2) / 2;
       const cy = (element.y + element.y2) / 2;
       ctx.beginPath();
@@ -773,6 +773,7 @@ export class SchematicView {
       mosfet: ["gate", "source", "drain"],
       mosfet_body: ["gate", "source", "drain", "body"],
       vactrol: ["led_anode", "led_cathode", "cell_a", "cell_b"],
+      phototransistor_opto: ["led_anode", "led_cathode", "collector", "emitter"],
     };
     return table[kind] || [];
   }

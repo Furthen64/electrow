@@ -79,8 +79,40 @@ pub fn parse_document_value(value: &Value, diagnostics: &mut Vec<DocDiagnostic>)
             let mut seen = HashSet::new();
             let mut relay_members: std::collections::HashMap<&str, (usize, usize)> =
                 std::collections::HashMap::new();
+            let by_id: std::collections::HashMap<&str, &Value> = values
+                .iter()
+                .filter_map(|element| Some((element.get("id")?.as_str()?, element)))
+                .collect();
             for (index, element) in values.iter().enumerate() {
                 validate_element(element, index, &mut seen, diagnostics);
+                if let Some(control_id) = element.get("control_element_id").and_then(Value::as_str)
+                {
+                    let controlled_kind = matches!(
+                        element.get("kind").and_then(Value::as_str),
+                        Some("cccs" | "ccvs")
+                    );
+                    let source_kind = by_id
+                        .get(control_id)
+                        .and_then(|source| source.get("kind"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|kind| matches!(kind, "voltage_source" | "vcvs"));
+                    if !controlled_kind || !source_kind {
+                        diagnostics.push(DocDiagnostic::for_element(
+                            "invalid_control_element_id",
+                            "control_element_id must reference a voltage_source or VCVS and is only valid on CCCS/CCVS elements",
+                            element.get("id").and_then(Value::as_str).unwrap_or(""),
+                        ));
+                    }
+                } else if matches!(
+                    element.get("kind").and_then(Value::as_str),
+                    Some("cccs" | "ccvs")
+                ) {
+                    diagnostics.push(DocDiagnostic::for_element(
+                        "missing_control_element_id",
+                        "CCCS/CCVS requires control_element_id referencing a voltage source or VCVS",
+                        element.get("id").and_then(Value::as_str).unwrap_or(""),
+                    ));
+                }
                 if let (Some(kind), Some(relay_id)) = (
                     element.get("kind").and_then(Value::as_str),
                     element.get("relay_id").and_then(Value::as_str),

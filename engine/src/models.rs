@@ -63,7 +63,8 @@ static POTENTIOMETER_PARAMS: &[ParamSpec] = &[
         default: 0.0,
         positive: false,
         binary: false,
-        description: "Signed perpendicular distance of the fixed wiper pin from the resistor midpoint",
+        description:
+            "Signed perpendicular distance of the fixed wiper pin from the resistor midpoint",
         label: "Wiper pin offset",
         unit: "grid",
     },
@@ -91,15 +92,42 @@ static SPDT_PARAMS: &[ParamSpec] = &[
 ];
 
 static DPDT_PARAMS: &[ParamSpec] = &[
-    ParamSpec { key: "position", default: 0.0, positive: false, binary: true,
+    ParamSpec {
+        key: "position",
+        default: 0.0,
+        positive: false,
+        binary: true,
         description: "0 connects both commons to pole_a; 1 connects both to pole_b",
-        label: "Position", unit: "1" },
-    ParamSpec { key: "resistance_ohm", default: 1e-3, positive: true, binary: false,
-        description: "Closed contact resistance per pole (ohms)", label: "Contact resistance", unit: "ohm" },
-    ParamSpec { key: "make_before_break", default: 0.0, positive: false, binary: true,
-        description: "Both throws conduct briefly when position changes", label: "Make before break", unit: "1" },
-    ParamSpec { key: "overlap_time_s", default: 0.001, positive: false, binary: false,
-        description: "Accepted simulation time for contact overlap after changing position", label: "Overlap time", unit: "s" },
+        label: "Position",
+        unit: "1",
+    },
+    ParamSpec {
+        key: "resistance_ohm",
+        default: 1e-3,
+        positive: true,
+        binary: false,
+        description: "Closed contact resistance per pole (ohms)",
+        label: "Contact resistance",
+        unit: "ohm",
+    },
+    ParamSpec {
+        key: "make_before_break",
+        default: 0.0,
+        positive: false,
+        binary: true,
+        description: "Both throws conduct briefly when position changes",
+        label: "Make before break",
+        unit: "1",
+    },
+    ParamSpec {
+        key: "overlap_time_s",
+        default: 0.001,
+        positive: false,
+        binary: false,
+        description: "Accepted simulation time for contact overlap after changing position",
+        label: "Overlap time",
+        unit: "s",
+    },
 ];
 
 static SWITCH_PARAMS: &[ParamSpec] = &[
@@ -187,8 +215,15 @@ static RELAY_COIL_PARAMS: &[ParamSpec] = &[
         label: "Dropout delay",
         unit: "s",
     },
-    ParamSpec { key: "current_filter_s", default: 0.0, positive: false, binary: false,
-        description: "Time constant for filtering absolute coil current; 0 disables filtering", label: "Current filter", unit: "s" },
+    ParamSpec {
+        key: "current_filter_s",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Time constant for filtering absolute coil current; 0 disables filtering",
+        label: "Current filter",
+        unit: "s",
+    },
 ];
 
 static RELAY_CONTACT_PARAMS: &[ParamSpec] = &[ParamSpec {
@@ -451,68 +486,243 @@ static SCR_PARAMS: &[ParamSpec] = &[
 ];
 
 static DIAC_PARAMS: &[ParamSpec] = &[
-    ParamSpec { key: "breakover_voltage_v", default: 30.0, positive: true, binary: false,
-        description: "Magnitude of the bidirectional breakover voltage (V)", label: "Breakover voltage", unit: "V" },
-    ParamSpec { key: "holding_current_a", default: 5e-3, positive: true, binary: false,
-        description: "Current below which the conducting state resets (A)", label: "Holding current", unit: "A" },
-    ParamSpec { key: "on_voltage_v", default: 1.0, positive: true, binary: false,
-        description: "Piecewise-linear on-state voltage drop magnitude (V)", label: "On voltage", unit: "V" },
-    ParamSpec { key: "on_resistance_ohm", default: 10.0, positive: true, binary: false,
-        description: "Finite on-state differential resistance (ohms)", label: "On resistance", unit: "ohm" },
-    ParamSpec { key: "off_conductance_s", default: 1e-9, positive: true, binary: false,
-        description: "Finite off-state leakage conductance (siemens)", label: "Off conductance", unit: "S" },
+    ParamSpec {
+        key: "breakover_voltage_v",
+        default: 30.0,
+        positive: true,
+        binary: false,
+        description: "Magnitude of the bidirectional breakover voltage (V)",
+        label: "Breakover voltage",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "holding_current_a",
+        default: 5e-3,
+        positive: true,
+        binary: false,
+        description: "Current below which the conducting state resets (A)",
+        label: "Holding current",
+        unit: "A",
+    },
+    ParamSpec {
+        key: "on_voltage_v",
+        default: 1.0,
+        positive: true,
+        binary: false,
+        description: "Piecewise-linear on-state voltage drop magnitude (V)",
+        label: "On voltage",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "on_resistance_ohm",
+        default: 10.0,
+        positive: true,
+        binary: false,
+        description: "Finite on-state differential resistance (ohms)",
+        label: "On resistance",
+        unit: "ohm",
+    },
+    ParamSpec {
+        key: "off_conductance_s",
+        default: 1e-9,
+        positive: true,
+        binary: false,
+        description: "Finite off-state leakage conductance (siemens)",
+        label: "Off conductance",
+        unit: "S",
+    },
 ];
 
 static TRIAC_PARAMS: &[ParamSpec] = &[
-    ParamSpec { key: "gate_trigger_current_a", default: 1e-3, positive: true, binary: false,
-        description: "Gate current magnitude required to trigger either main-terminal polarity (A)", label: "Gate trigger current", unit: "A" },
-    ParamSpec { key: "gate_forward_voltage_v", default: 0.6, positive: true, binary: false,
-        description: "Magnitude of the piecewise-linear gate junction drop (V)", label: "Gate forward voltage", unit: "V" },
-    ParamSpec { key: "gate_resistance_ohm", default: 100.0, positive: true, binary: false,
-        description: "Dynamic resistance of the conducting gate branch (ohms)", label: "Gate resistance", unit: "ohm" },
-    ParamSpec { key: "holding_current_a", default: 5e-3, positive: true, binary: false,
-        description: "Main-terminal current below which the conducting state resets (A)", label: "Holding current", unit: "A" },
-    ParamSpec { key: "on_voltage_v", default: 1.0, positive: true, binary: false,
-        description: "Piecewise-linear on-state voltage drop magnitude (V)", label: "On voltage", unit: "V" },
-    ParamSpec { key: "on_resistance_ohm", default: 1.0, positive: true, binary: false,
-        description: "Finite on-state differential resistance (ohms)", label: "On resistance", unit: "ohm" },
-    ParamSpec { key: "off_conductance_s", default: 1e-9, positive: true, binary: false,
-        description: "Finite off-state leakage conductance (siemens)", label: "Off conductance", unit: "S" },
+    ParamSpec {
+        key: "gate_trigger_current_a",
+        default: 1e-3,
+        positive: true,
+        binary: false,
+        description: "Gate current magnitude required to trigger either main-terminal polarity (A)",
+        label: "Gate trigger current",
+        unit: "A",
+    },
+    ParamSpec {
+        key: "gate_forward_voltage_v",
+        default: 0.6,
+        positive: true,
+        binary: false,
+        description: "Magnitude of the piecewise-linear gate junction drop (V)",
+        label: "Gate forward voltage",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "gate_resistance_ohm",
+        default: 100.0,
+        positive: true,
+        binary: false,
+        description: "Dynamic resistance of the conducting gate branch (ohms)",
+        label: "Gate resistance",
+        unit: "ohm",
+    },
+    ParamSpec {
+        key: "holding_current_a",
+        default: 5e-3,
+        positive: true,
+        binary: false,
+        description: "Main-terminal current below which the conducting state resets (A)",
+        label: "Holding current",
+        unit: "A",
+    },
+    ParamSpec {
+        key: "on_voltage_v",
+        default: 1.0,
+        positive: true,
+        binary: false,
+        description: "Piecewise-linear on-state voltage drop magnitude (V)",
+        label: "On voltage",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "on_resistance_ohm",
+        default: 1.0,
+        positive: true,
+        binary: false,
+        description: "Finite on-state differential resistance (ohms)",
+        label: "On resistance",
+        unit: "ohm",
+    },
+    ParamSpec {
+        key: "off_conductance_s",
+        default: 1e-9,
+        positive: true,
+        binary: false,
+        description: "Finite off-state leakage conductance (siemens)",
+        label: "Off conductance",
+        unit: "S",
+    },
 ];
 
 static VARACTOR_PARAMS: &[ParamSpec] = &[
-    ParamSpec { key: "capacitance_f", default: 1e-10, positive: true, binary: false,
-        description: "Zero-bias junction capacitance (F)", label: "Zero-bias capacitance", unit: "F" },
-    ParamSpec { key: "junction_voltage_v", default: 0.7, positive: true, binary: false,
-        description: "Junction potential controlling reverse-bias capacitance (V)", label: "Junction voltage", unit: "V" },
-    ParamSpec { key: "grading_coefficient", default: 0.5, positive: true, binary: false,
-        description: "Junction grading coefficient in the depletion-capacitance law", label: "Grading coefficient", unit: "1" },
-    ParamSpec { key: "initial_voltage_v", default: 0.0, positive: false, binary: false,
-        description: "Initial voltage across the junction (V)", label: "Initial voltage", unit: "V" },
+    ParamSpec {
+        key: "capacitance_f",
+        default: 1e-10,
+        positive: true,
+        binary: false,
+        description: "Zero-bias junction capacitance (F)",
+        label: "Zero-bias capacitance",
+        unit: "F",
+    },
+    ParamSpec {
+        key: "junction_voltage_v",
+        default: 0.7,
+        positive: true,
+        binary: false,
+        description: "Junction potential controlling reverse-bias capacitance (V)",
+        label: "Junction voltage",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "grading_coefficient",
+        default: 0.5,
+        positive: true,
+        binary: false,
+        description: "Junction grading coefficient in the depletion-capacitance law",
+        label: "Grading coefficient",
+        unit: "1",
+    },
+    ParamSpec {
+        key: "initial_voltage_v",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Initial voltage across the junction (V)",
+        label: "Initial voltage",
+        unit: "V",
+    },
 ];
 
 static UNIJUNCTION_PARAMS: &[ParamSpec] = &[
-    ParamSpec { key: "intrinsic_standoff_ratio", default: 0.6, positive: true, binary: false,
-        description: "Fraction of base-to-base voltage that sets the emitter peak trigger level", label: "Standoff ratio", unit: "1" },
-    ParamSpec { key: "interbase_resistance_ohm", default: 10000.0, positive: true, binary: false,
-        description: "Resistance between base 2 and base 1 (ohms)", label: "Interbase resistance", unit: "ohm" },
-    ParamSpec { key: "peak_voltage_offset_v", default: 0.6, positive: true, binary: false,
-        description: "Emitter junction offset added to the peak trigger voltage (V)", label: "Peak voltage offset", unit: "V" },
-    ParamSpec { key: "valley_voltage_v", default: 1.5, positive: true, binary: false,
-        description: "Emitter-to-base 1 voltage at the conducting valley (V)", label: "Valley voltage", unit: "V" },
-    ParamSpec { key: "valley_current_a", default: 1e-3, positive: true, binary: false,
-        description: "Current below which the conducting state resets (A)", label: "Valley current", unit: "A" },
-    ParamSpec { key: "on_resistance_ohm", default: 100.0, positive: true, binary: false,
-        description: "Finite emitter branch resistance after triggering (ohms)", label: "On resistance", unit: "ohm" },
-    ParamSpec { key: "off_conductance_s", default: 1e-9, positive: true, binary: false,
-        description: "Finite off-state leakage conductance (siemens)", label: "Off conductance", unit: "S" },
+    ParamSpec {
+        key: "intrinsic_standoff_ratio",
+        default: 0.6,
+        positive: true,
+        binary: false,
+        description: "Fraction of base-to-base voltage that sets the emitter peak trigger level",
+        label: "Standoff ratio",
+        unit: "1",
+    },
+    ParamSpec {
+        key: "interbase_resistance_ohm",
+        default: 10000.0,
+        positive: true,
+        binary: false,
+        description: "Resistance between base 2 and base 1 (ohms)",
+        label: "Interbase resistance",
+        unit: "ohm",
+    },
+    ParamSpec {
+        key: "peak_voltage_offset_v",
+        default: 0.6,
+        positive: true,
+        binary: false,
+        description: "Emitter junction offset added to the peak trigger voltage (V)",
+        label: "Peak voltage offset",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "valley_voltage_v",
+        default: 1.5,
+        positive: true,
+        binary: false,
+        description: "Emitter-to-base 1 voltage at the conducting valley (V)",
+        label: "Valley voltage",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "valley_current_a",
+        default: 1e-3,
+        positive: true,
+        binary: false,
+        description: "Current below which the conducting state resets (A)",
+        label: "Valley current",
+        unit: "A",
+    },
+    ParamSpec {
+        key: "on_resistance_ohm",
+        default: 100.0,
+        positive: true,
+        binary: false,
+        description: "Finite emitter branch resistance after triggering (ohms)",
+        label: "On resistance",
+        unit: "ohm",
+    },
+    ParamSpec {
+        key: "off_conductance_s",
+        default: 1e-9,
+        positive: true,
+        binary: false,
+        description: "Finite off-state leakage conductance (siemens)",
+        label: "Off conductance",
+        unit: "S",
+    },
 ];
 
 static TRIODE_PARAMS: &[ParamSpec] = &[
-    ParamSpec { key: "amplification_factor", default: 20.0, positive: true, binary: false,
-        description: "Grid-to-plate amplification factor μ", label: "Amplification factor", unit: "1" },
-    ParamSpec { key: "perveance_a_per_v_3_2", default: 2e-5, positive: true, binary: false,
-        description: "Child-Langmuir current coefficient in A/V^(3/2)", label: "Perveance", unit: "A/V^1.5" },
+    ParamSpec {
+        key: "amplification_factor",
+        default: 20.0,
+        positive: true,
+        binary: false,
+        description: "Grid-to-plate amplification factor μ",
+        label: "Amplification factor",
+        unit: "1",
+    },
+    ParamSpec {
+        key: "perveance_a_per_v_3_2",
+        default: 2e-5,
+        positive: true,
+        binary: false,
+        description: "Child-Langmuir current coefficient in A/V^(3/2)",
+        label: "Perveance",
+        unit: "A/V^1.5",
+    },
 ];
 
 static MOSFET_PARAMS: &[ParamSpec] = &[
@@ -638,6 +848,522 @@ static RESISTOR_PARAMS: &[ParamSpec] = &[ParamSpec {
     label: "Resistance",
     unit: "ohm",
 }];
+
+static VCVS_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "gain",
+        default: 1.0,
+        positive: false,
+        binary: false,
+        description: "Signed voltage gain",
+        label: "Gain",
+        unit: "1",
+    },
+    ParamSpec {
+        key: "offset_v",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Output voltage added to the gain-controlled voltage",
+        label: "Voltage offset",
+        unit: "V",
+    },
+];
+
+static VCCS_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "gain",
+        default: 1.0,
+        positive: false,
+        binary: false,
+        description: "Signed transconductance",
+        label: "Transconductance",
+        unit: "S",
+    },
+    ParamSpec {
+        key: "offset_a",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Output current added to the gain-controlled current",
+        label: "Current offset",
+        unit: "A",
+    },
+];
+
+static CCCS_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "gain",
+        default: 1.0,
+        positive: false,
+        binary: false,
+        description: "Signed current gain",
+        label: "Gain",
+        unit: "1",
+    },
+    ParamSpec {
+        key: "offset_a",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Output current added to the gain-controlled current",
+        label: "Current offset",
+        unit: "A",
+    },
+];
+
+static CCVS_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "gain",
+        default: 1.0,
+        positive: false,
+        binary: false,
+        description: "Signed transresistance",
+        label: "Transresistance",
+        unit: "ohm",
+    },
+    ParamSpec {
+        key: "offset_v",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Output voltage added to the current-controlled voltage",
+        label: "Voltage offset",
+        unit: "V",
+    },
+];
+
+static CURRENT_CONVEYOR_PARAMS: &[ParamSpec] = &[ParamSpec {
+    key: "gain",
+    default: 1.0,
+    positive: false,
+    binary: false,
+    description: "Current transfer from X to Z; use -1 for a CCII−",
+    label: "Current gain",
+    unit: "1",
+}];
+
+static OTA_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "bias_current_a",
+        default: 0.001,
+        positive: true,
+        binary: false,
+        description: "Bias current setting for the OTA differential pair",
+        label: "Bias current",
+        unit: "A",
+    },
+    ParamSpec {
+        key: "thermal_voltage_v",
+        default: 0.026,
+        positive: true,
+        binary: false,
+        description: "Thermal voltage setting the differential pair transfer curve",
+        label: "Thermal voltage",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "output_resistance_ohm",
+        default: 1e9,
+        positive: true,
+        binary: false,
+        description: "Finite output resistance to ground",
+        label: "Output resistance",
+        unit: "ohm",
+    },
+];
+
+static NORTON_AMP_PARAMS: &[ParamSpec] = &[ParamSpec {
+    key: "transimpedance_ohm",
+    default: 1_000_000.0,
+    positive: true,
+    binary: false,
+    description: "Output voltage per differential input current",
+    label: "Transimpedance",
+    unit: "ohm",
+}];
+
+static OPAMP_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "open_loop_gain",
+        default: 100000.0,
+        positive: true,
+        binary: false,
+        description: "Differential voltage gain before output limiting",
+        label: "Open-loop gain",
+        unit: "V/V",
+    },
+    ParamSpec {
+        key: "output_min_v",
+        default: -15.0,
+        positive: false,
+        binary: false,
+        description: "Lower output limit (V)",
+        label: "Output minimum",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "output_max_v",
+        default: 15.0,
+        positive: false,
+        binary: false,
+        description: "Upper output limit (V)",
+        label: "Output maximum",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "output_resistance_ohm",
+        default: 0.01,
+        positive: true,
+        binary: false,
+        description: "Small output resistance used by the bounded ideal model",
+        label: "Output resistance",
+        unit: "ohm",
+    },
+    ParamSpec {
+        key: "gain_bandwidth_hz",
+        default: 10_000_000.0,
+        positive: true,
+        binary: false,
+        description: "Gain-bandwidth product setting the dominant-pole response",
+        label: "Gain bandwidth",
+        unit: "Hz",
+    },
+    ParamSpec {
+        key: "slew_rate_v_per_s",
+        default: 500_000.0,
+        positive: true,
+        binary: false,
+        description: "Maximum output change per second",
+        label: "Slew rate",
+        unit: "V/s",
+    },
+    ParamSpec {
+        key: "invert_inputs",
+        default: 0.0,
+        positive: false,
+        binary: true,
+        description: "Swap the electrical roles of the plus and minus pins",
+        label: "Invert inputs",
+        unit: "1",
+    },
+];
+
+static POWERED_OPAMP_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "open_loop_gain",
+        default: 100000.0,
+        positive: true,
+        binary: false,
+        description: "Differential voltage gain before output limiting",
+        label: "Open-loop gain",
+        unit: "V/V",
+    },
+    ParamSpec {
+        key: "output_min_v",
+        default: -15.0,
+        positive: false,
+        binary: false,
+        description: "Absolute lower output limit (V)",
+        label: "Output minimum",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "output_max_v",
+        default: 15.0,
+        positive: false,
+        binary: false,
+        description: "Absolute upper output limit (V)",
+        label: "Output maximum",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "output_resistance_ohm",
+        default: 0.01,
+        positive: true,
+        binary: false,
+        description: "Small output resistance used by the bounded model",
+        label: "Output resistance",
+        unit: "ohm",
+    },
+    ParamSpec {
+        key: "gain_bandwidth_hz",
+        default: 10_000_000.0,
+        positive: true,
+        binary: false,
+        description: "Gain-bandwidth product setting the dominant-pole response",
+        label: "Gain bandwidth",
+        unit: "Hz",
+    },
+    ParamSpec {
+        key: "slew_rate_v_per_s",
+        default: 500_000.0,
+        positive: true,
+        binary: false,
+        description: "Maximum output change per second",
+        label: "Slew rate",
+        unit: "V/s",
+    },
+    ParamSpec {
+        key: "output_headroom_v",
+        default: 1.5,
+        positive: false,
+        binary: false,
+        description: "Minimum distance between the output and either supply rail",
+        label: "Output headroom",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "invert_inputs",
+        default: 0.0,
+        positive: false,
+        binary: true,
+        description: "Swap the electrical roles of the plus and minus pins",
+        label: "Invert inputs",
+        unit: "1",
+    },
+];
+
+static DELAY_BUFFER_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "delay_s",
+        default: 1e-3,
+        positive: false,
+        binary: false,
+        description: "Input stability time before the output changes",
+        label: "Delay",
+        unit: "s",
+    },
+    ParamSpec {
+        key: "threshold_v",
+        default: 2.5,
+        positive: false,
+        binary: false,
+        description: "Input voltage above which the buffer detects a high state",
+        label: "Threshold",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "high_voltage_v",
+        default: 5.0,
+        positive: false,
+        binary: false,
+        description: "Output voltage for a high logic state",
+        label: "High logic voltage",
+        unit: "V",
+    },
+];
+
+static MONOSTABLE_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "delay_s",
+        default: 0.01,
+        positive: false,
+        binary: false,
+        description: "Output pulse duration after a rising trigger edge",
+        label: "Pulse duration",
+        unit: "s",
+    },
+    ParamSpec {
+        key: "retriggerable",
+        default: 0.0,
+        positive: false,
+        binary: true,
+        description: "Allow rising trigger edges to restart an active pulse",
+        label: "Retriggerable",
+        unit: "1",
+    },
+    ParamSpec {
+        key: "threshold_v",
+        default: 2.5,
+        positive: false,
+        binary: false,
+        description: "Trigger input voltage above which a high state is detected",
+        label: "Trigger threshold",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "high_voltage_v",
+        default: 5.0,
+        positive: false,
+        binary: false,
+        description: "Output voltage for a high logic state",
+        label: "High logic voltage",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "output_resistance_ohm",
+        default: 1.0,
+        positive: true,
+        binary: false,
+        description: "Finite output driver resistance",
+        label: "Output resistance",
+        unit: "ohm",
+    },
+];
+
+static COMPARATOR_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "open_output",
+        default: 0.0,
+        positive: false,
+        binary: true,
+        description: "1 = release the high output state for an external pull-up",
+        label: "Open output",
+        unit: "1",
+    },
+    ParamSpec {
+        key: "threshold_v",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Input differential threshold (V)",
+        label: "Threshold",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "hysteresis_v",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description:
+            "Input hysteresis width; positive input trips high above threshold plus half this value",
+        label: "Hysteresis",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "low_output_v",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Low output voltage (V)",
+        label: "Low output",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "high_output_v",
+        default: 5.0,
+        positive: false,
+        binary: false,
+        description: "High output voltage (V)",
+        label: "High output",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "output_resistance_ohm",
+        default: 10.0,
+        positive: true,
+        binary: false,
+        description: "Output resistance (ohms)",
+        label: "Output resistance",
+        unit: "ohm",
+    },
+];
+
+static ANALOG_SWITCH_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "threshold_on_v",
+        default: 2.0,
+        positive: false,
+        binary: false,
+        description: "Control voltage that selects the on state (V)",
+        label: "On threshold",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "threshold_off_v",
+        default: 0.8,
+        positive: false,
+        binary: false,
+        description: "Control voltage that selects the off state (V)",
+        label: "Off threshold",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "on_resistance_ohm",
+        default: 1.0,
+        positive: true,
+        binary: false,
+        description: "Resistance through a conducting channel (ohms)",
+        label: "On resistance",
+        unit: "ohm",
+    },
+    ParamSpec {
+        key: "off_resistance_ohm",
+        default: 1e9,
+        positive: true,
+        binary: false,
+        description: "Resistance through an open channel (ohms)",
+        label: "Off resistance",
+        unit: "ohm",
+    },
+    ParamSpec {
+        key: "invert_control",
+        default: 0.0,
+        positive: false,
+        binary: true,
+        description: "Activate the on state below the control threshold",
+        label: "Invert control",
+        unit: "1",
+    },
+    ParamSpec {
+        key: "pulldown",
+        default: 0.0,
+        positive: false,
+        binary: true,
+        description: "Connect open switch ports to ground through the off resistance",
+        label: "Off-state pull-downs",
+        unit: "1",
+    },
+    ParamSpec {
+        key: "swap_poles",
+        default: 0.0,
+        positive: false,
+        binary: true,
+        description: "Select pole A when the control state is on",
+        label: "Swap pole selection",
+        unit: "1",
+    },
+];
+
+static ANALOG_MUX_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "threshold_on_v",
+        default: 2.0,
+        positive: false,
+        binary: false,
+        description: "Control voltage that selects the on state (V)",
+        label: "On threshold",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "threshold_off_v",
+        default: 0.8,
+        positive: false,
+        binary: false,
+        description: "Control voltage that selects the off state (V)",
+        label: "Off threshold",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "on_resistance_ohm",
+        default: 1.0,
+        positive: true,
+        binary: false,
+        description: "Resistance through a conducting channel (ohms)",
+        label: "On resistance",
+        unit: "ohm",
+    },
+    ParamSpec {
+        key: "off_resistance_ohm",
+        default: 1e9,
+        positive: true,
+        binary: false,
+        description: "Resistance through an open channel (ohms)",
+        label: "Off resistance",
+        unit: "ohm",
+    },
+];
 
 static SINE_SOURCE_PARAMS: &[ParamSpec] = &[
     ParamSpec {
@@ -1427,6 +2153,45 @@ static VACTROL_PARAMS: &[ParamSpec] = &[
     },
 ];
 
+static PHOTOTRANSISTOR_OPTO_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "current_transfer_ratio",
+        default: 1.0,
+        positive: true,
+        binary: false,
+        description: "Collector-current gain relative to LED current",
+        label: "Current transfer ratio",
+        unit: "A/A",
+    },
+    ParamSpec {
+        key: "max_collector_current_a",
+        default: 1e-4,
+        positive: true,
+        binary: false,
+        description: "Maximum collector current in the illuminated state",
+        label: "Maximum collector current",
+        unit: "A",
+    },
+    ParamSpec {
+        key: "saturation_voltage_v",
+        default: 0.2,
+        positive: true,
+        binary: false,
+        description: "Collector-emitter voltage at which the output current reaches its limit",
+        label: "Saturation voltage",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "dark_current_a",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Collector leakage current with the LED off",
+        label: "Dark current",
+        unit: "A",
+    },
+];
+
 static DIODE_PARAMS: &[ParamSpec] = &[
     ParamSpec {
         key: "is_a",
@@ -1591,46 +2356,96 @@ pub struct PresetSpec {
 pub static DIODE_PRESETS: &[PresetSpec] = &[
     PresetSpec {
         name: "default",
-        params: &[("is_a", 1.7143528192808883e-7), ("emission", 2.0), ("breakdown_v", 0.0), ("series_resistance_ohm", 0.0)],
+        params: &[
+            ("is_a", 1.7143528192808883e-7),
+            ("emission", 2.0),
+            ("breakdown_v", 0.0),
+            ("series_resistance_ohm", 0.0),
+        ],
     },
     PresetSpec {
         name: "spice-default",
-        params: &[("is_a", 1e-14), ("emission", 1.0), ("breakdown_v", 0.0), ("series_resistance_ohm", 0.0)],
+        params: &[
+            ("is_a", 1e-14),
+            ("emission", 1.0),
+            ("breakdown_v", 0.0),
+            ("series_resistance_ohm", 0.0),
+        ],
     },
     PresetSpec {
         name: "1N5711",
-        params: &[("is_a", 315e-9), ("emission", 2.03), ("breakdown_v", 70.0), ("series_resistance_ohm", 2.8)],
+        params: &[
+            ("is_a", 315e-9),
+            ("emission", 2.03),
+            ("breakdown_v", 70.0),
+            ("series_resistance_ohm", 2.8),
+        ],
     },
     PresetSpec {
         name: "1N5712",
-        params: &[("is_a", 680e-12), ("emission", 1.003), ("breakdown_v", 20.0), ("series_resistance_ohm", 12.0)],
+        params: &[
+            ("is_a", 680e-12),
+            ("emission", 1.003),
+            ("breakdown_v", 20.0),
+            ("series_resistance_ohm", 12.0),
+        ],
     },
     PresetSpec {
         name: "BAT85",
-        params: &[("is_a", 2.076e-7), ("emission", 1.023), ("breakdown_v", 33.0), ("series_resistance_ohm", 2.326)],
+        params: &[
+            ("is_a", 2.076e-7),
+            ("emission", 1.023),
+            ("breakdown_v", 33.0),
+            ("series_resistance_ohm", 2.326),
+        ],
     },
     PresetSpec {
         name: "1N4004",
-        params: &[("is_a", 18.8e-9), ("emission", 2.0), ("breakdown_v", 400.0), ("series_resistance_ohm", 28.6e-3)],
+        params: &[
+            ("is_a", 18.8e-9),
+            ("emission", 2.0),
+            ("breakdown_v", 400.0),
+            ("series_resistance_ohm", 28.6e-3),
+        ],
     },
     PresetSpec {
         name: "1N4148",
-        params: &[("is_a", 4.352e-9), ("emission", 1.906), ("breakdown_v", 75.0), ("series_resistance_ohm", 0.6458)],
+        params: &[
+            ("is_a", 4.352e-9),
+            ("emission", 1.906),
+            ("breakdown_v", 75.0),
+            ("series_resistance_ohm", 0.6458),
+        ],
     },
 ];
 
 pub static LED_PRESETS: &[PresetSpec] = &[
     PresetSpec {
         name: "default-led",
-        params: &[("is_a", 93.2e-12), ("emission", 3.73), ("breakdown_v", 0.0), ("series_resistance_ohm", 0.0)],
+        params: &[
+            ("is_a", 93.2e-12),
+            ("emission", 3.73),
+            ("breakdown_v", 0.0),
+            ("series_resistance_ohm", 0.0),
+        ],
     },
     PresetSpec {
         name: "old-default-led",
-        params: &[("is_a", 2.2349907006671927e-18), ("emission", 2.0), ("breakdown_v", 0.0), ("series_resistance_ohm", 0.0)],
+        params: &[
+            ("is_a", 2.2349907006671927e-18),
+            ("emission", 2.0),
+            ("breakdown_v", 0.0),
+            ("series_resistance_ohm", 0.0),
+        ],
     },
     PresetSpec {
         name: "default-optocoupler-led",
-        params: &[("is_a", 1.714e-7), ("emission", 4.077), ("breakdown_v", 0.0), ("series_resistance_ohm", 0.0)],
+        params: &[
+            ("is_a", 1.714e-7),
+            ("emission", 4.077),
+            ("breakdown_v", 0.0),
+            ("series_resistance_ohm", 0.0),
+        ],
     },
 ];
 
@@ -1791,6 +2606,200 @@ pub static MODELS: &[ModelSpec] = &[
         nonlinear: false,
         description: "Ideal independent voltage source",
         params: VOLTAGE_SOURCE_PARAMS,
+    },
+    ModelSpec {
+        kind: "vcvs",
+        label: "Voltage controlled voltage source",
+        terminals: &["out+", "out-", "control+", "control-"],
+        nonlinear: false,
+        description: "Ideal voltage source with output voltage gain × control voltage",
+        params: VCVS_PARAMS,
+    },
+    ModelSpec {
+        kind: "vccs",
+        label: "Voltage controlled current source",
+        terminals: &["out+", "out-", "control+", "control-"],
+        nonlinear: false,
+        description: "Ideal current source with output current gain × control voltage",
+        params: VCCS_PARAMS,
+    },
+    ModelSpec {
+        kind: "cccs",
+        label: "Current controlled current source",
+        terminals: &["out+", "out-"],
+        nonlinear: false,
+        description: "Ideal current source controlled by the signed current through a referenced voltage source",
+        params: CCCS_PARAMS,
+    },
+    ModelSpec {
+        kind: "ccvs",
+        label: "Current controlled voltage source",
+        terminals: &["out+", "out-"],
+        nonlinear: false,
+        description: "Ideal voltage source controlled by the signed current through a referenced voltage source",
+        params: CCVS_PARAMS,
+    },
+    ModelSpec {
+        kind: "current_conveyor",
+        label: "Second-generation current conveyor",
+        terminals: &["X", "Y", "Z"],
+        nonlinear: false,
+        description: "CCII with Vx = Vy and Iz = gain × Ix",
+        params: CURRENT_CONVEYOR_PARAMS,
+    },
+    ModelSpec {
+        kind: "ota",
+        label: "Operational transconductance amplifier",
+        terminals: &["plus", "minus", "out"],
+        nonlinear: true,
+        description: "Differential-pair OTA with a set bias current, tanh-limited output current and finite output resistance",
+        params: OTA_PARAMS,
+    },
+    ModelSpec {
+        kind: "norton_amp",
+        label: "Norton amplifier",
+        terminals: &["in+", "in-", "out"],
+        nonlinear: false,
+        description: "Ideal current-input amplifier with zero differential input voltage and editable transimpedance",
+        params: NORTON_AMP_PARAMS,
+    },
+    ModelSpec {
+        kind: "timer_555",
+        label: "555 timer",
+        terminals: &["discharge", "trigger", "threshold", "vcc", "control", "out", "reset", "gnd"],
+        nonlinear: true,
+        description: "Comparator-driven 555 latch with reset priority, control-voltage divider, discharge transistor and resistive output stage",
+        params: &[],
+    },
+    ModelSpec {
+        kind: "opamp",
+        label: "Ideal op-amp",
+        terminals: &["plus", "minus", "out"],
+        nonlinear: true,
+        description: "High-gain differential amplifier with bounded output and selectable input orientation",
+        params: OPAMP_PARAMS,
+    },
+    ModelSpec {
+        kind: "opamp_powered",
+        label: "Powered op-amp",
+        terminals: &["plus", "minus", "out", "v+", "v-"],
+        nonlinear: true,
+        description: "Bounded op-amp with differential inputs, explicit power pins, finite bandwidth and slew rate",
+        params: POWERED_OPAMP_PARAMS,
+    },
+    ModelSpec {
+        kind: "delay_buffer",
+        label: "Delayed buffer",
+        terminals: &["in", "out"],
+        nonlinear: false,
+        description: "Thresholded logic buffer with a stability delay and ground-referenced output",
+        params: DELAY_BUFFER_PARAMS,
+    },
+    ModelSpec {
+        kind: "monostable",
+        label: "Monostable",
+        terminals: &["trigger", "q", "qbar"],
+        nonlinear: true,
+        description: "Rising-edge-triggered pulse generator with optional retriggering and complementary outputs",
+        params: MONOSTABLE_PARAMS,
+    },
+    ModelSpec {
+        kind: "comparator",
+        label: "Comparator",
+        terminals: &["plus", "minus", "out"],
+        nonlinear: true,
+        description: "Threshold comparator with defined low/high output levels",
+        params: COMPARATOR_PARAMS,
+    },
+    ModelSpec {
+        kind: "schmitt_trigger",
+        label: "Schmitt trigger",
+        terminals: &["plus", "minus", "out"],
+        nonlinear: true,
+        description: "Comparator with hysteresis between rising and falling thresholds",
+        params: COMPARATOR_PARAMS,
+    },
+    ModelSpec {
+        kind: "analog_switch_spst",
+        label: "Analog switch (SPST)",
+        terminals: &["control+", "control-", "a", "b"],
+        nonlinear: true,
+        description: "Voltage-controlled single-pole switch with finite on/off resistance and hysteresis",
+        params: ANALOG_SWITCH_PARAMS,
+    },
+    ModelSpec {
+        kind: "analog_switch_spdt",
+        label: "Analog switch (SPDT)",
+        terminals: &["control+", "control-", "common", "pole_a", "pole_b"],
+        nonlinear: true,
+        description: "Voltage-controlled changeover switch with finite on/off resistance and hysteresis",
+        params: ANALOG_SWITCH_PARAMS,
+    },
+    ModelSpec {
+        kind: "analog_mux_2to1_single_ended",
+        label: "Analog multiplexer (2:1, single-ended select)",
+        terminals: &["input_0", "input_1", "select_0", "out"],
+        nonlinear: true,
+        description: "Two-input analog multiplexer with a single-ended voltage select and finite channel resistance",
+        params: ANALOG_MUX_PARAMS,
+    },
+    ModelSpec {
+        kind: "analog_mux_2to1",
+        label: "Analog multiplexer (2:1)",
+        terminals: &["select+", "select-", "input_a", "input_b", "out"],
+        nonlinear: true,
+        description: "Voltage-controlled two-input analog multiplexer with finite on/off resistance and hysteresis",
+        params: ANALOG_MUX_PARAMS,
+    },
+    ModelSpec {
+        kind: "analog_mux_4to1",
+        label: "Analog multiplexer (4:1)",
+        terminals: &["input_0", "input_1", "input_2", "input_3", "select_0", "select_1", "out"],
+        nonlinear: true,
+        description: "Two-bit voltage-selected four-input analog multiplexer with finite on/off resistance",
+        params: ANALOG_MUX_PARAMS,
+    },
+    ModelSpec {
+        kind: "analog_mux_8to1",
+        label: "Analog multiplexer (8:1)",
+        terminals: &["input_0", "input_1", "input_2", "input_3", "input_4", "input_5", "input_6", "input_7", "select_0", "select_1", "select_2", "out"],
+        nonlinear: true,
+        description: "Three-bit voltage-selected eight-input analog multiplexer with finite on/off resistance",
+        params: ANALOG_MUX_PARAMS,
+    },
+    ModelSpec {
+        kind: "analog_mux_16to1",
+        label: "Analog multiplexer (16:1)",
+        terminals: &["input_0", "input_1", "input_2", "input_3", "input_4", "input_5", "input_6", "input_7", "input_8", "input_9", "input_10", "input_11", "input_12", "input_13", "input_14", "input_15", "select_0", "select_1", "select_2", "select_3", "out"],
+        nonlinear: true,
+        description: "Four-bit voltage-selected sixteen-input analog multiplexer with finite on/off resistance",
+        params: ANALOG_MUX_PARAMS,
+    },
+    ModelSpec {
+        kind: "analog_mux_32to1",
+        label: "Analog multiplexer (32:1)",
+        terminals: &["input_0", "input_1", "input_2", "input_3", "input_4", "input_5", "input_6", "input_7", "input_8", "input_9", "input_10", "input_11", "input_12", "input_13", "input_14", "input_15", "input_16", "input_17", "input_18", "input_19", "input_20", "input_21", "input_22", "input_23", "input_24", "input_25", "input_26", "input_27", "input_28", "input_29", "input_30", "input_31", "select_0", "select_1", "select_2", "select_3", "select_4", "out"],
+        nonlinear: true,
+        description: "Five-bit voltage-selected thirty-two-input analog multiplexer with finite on/off resistance",
+        params: ANALOG_MUX_PARAMS,
+    },
+    ModelSpec {
+        kind: "analog_mux_64to1",
+        label: "Analog multiplexer (64:1)",
+        terminals: &[
+            "input_0", "input_1", "input_2", "input_3", "input_4", "input_5", "input_6", "input_7",
+            "input_8", "input_9", "input_10", "input_11", "input_12", "input_13", "input_14", "input_15",
+            "input_16", "input_17", "input_18", "input_19", "input_20", "input_21", "input_22", "input_23",
+            "input_24", "input_25", "input_26", "input_27", "input_28", "input_29", "input_30", "input_31",
+            "input_32", "input_33", "input_34", "input_35", "input_36", "input_37", "input_38", "input_39",
+            "input_40", "input_41", "input_42", "input_43", "input_44", "input_45", "input_46", "input_47",
+            "input_48", "input_49", "input_50", "input_51", "input_52", "input_53", "input_54", "input_55",
+            "input_56", "input_57", "input_58", "input_59", "input_60", "input_61", "input_62", "input_63",
+            "select_0", "select_1", "select_2", "select_3", "select_4", "select_5", "out",
+        ],
+        nonlinear: true,
+        description: "Six-bit voltage-selected sixty-four-input analog multiplexer with finite on/off resistance",
+        params: ANALOG_MUX_PARAMS,
     },
     ModelSpec {
         kind: "sine_source",
@@ -1959,6 +2968,14 @@ pub static MODELS: &[ModelSpec] = &[
         nonlinear: true,
         description: "Four-terminal resistive optocoupler with first-order cell conductance",
         params: VACTROL_PARAMS,
+    },
+    ModelSpec {
+        kind: "phototransistor_opto",
+        label: "Phototransistor optocoupler",
+        terminals: &["led_anode", "led_cathode", "collector", "emitter"],
+        nonlinear: true,
+        description: "LED-driven phototransistor with configurable current transfer, dark current and saturation voltage",
+        params: PHOTOTRANSISTOR_OPTO_PARAMS,
     },
     ModelSpec {
         kind: "potentiometer",
@@ -2248,6 +3265,16 @@ mod tests {
             "sweep_source",
             "resistor",
             "voltage_source",
+            "vcvs",
+            "vccs",
+            "cccs",
+            "ccvs",
+            "current_conveyor",
+            "opamp",
+            "delay_buffer",
+            "monostable",
+            "comparator",
+            "schmitt_trigger",
             "current_source",
             "capacitor",
             "inductor",
@@ -2266,6 +3293,7 @@ mod tests {
             "scr",
             "mosfet",
             "vactrol",
+            "phototransistor_opto",
         ] {
             assert!(model_spec(kind).is_some(), "missing {kind}");
         }
@@ -2409,7 +3437,8 @@ mod tests {
     fn relay_delay_metadata_accepts_zero_and_rejects_negative_values() {
         for kind in ["relay_coil", "relay_spdt"] {
             for key in ["pickup_delay_s", "dropout_delay_s", "current_filter_s"] {
-                let spec = param_spec(kind, key).expect("relay delay must be editable and persisted");
+                let spec =
+                    param_spec(kind, key).expect("relay delay must be editable and persisted");
                 assert_eq!(check_model_param_value(kind, spec, 0.0), None);
                 assert_eq!(check_model_param_value(kind, spec, 0.03), None);
                 assert!(check_model_param_value(kind, spec, -0.01).is_some());
@@ -2492,8 +3521,13 @@ pub fn check_param_value(spec: &ParamSpec, value: f64) -> Option<&'static str> {
     }
     if matches!(
         spec.key,
-        "max_vds_v" | "max_id_a" | "series_resistance_ohm" | "max_reverse_voltage_v"
-            | "avalanche_be_v" | "avalanche_bc_v" | "avalanche_noise_v"
+        "max_vds_v"
+            | "max_id_a"
+            | "series_resistance_ohm"
+            | "max_reverse_voltage_v"
+            | "avalanche_be_v"
+            | "avalanche_bc_v"
+            | "avalanche_noise_v"
     ) && value < 0.0
     {
         return Some("must be non-negative");
@@ -2506,6 +3540,20 @@ pub fn check_model_param_value(kind: &str, spec: &ParamSpec, value: f64) -> Opti
         return Some(reason);
     }
     match (kind, spec.key) {
+        ("vcvs" | "ccvs", "offset_v") | ("vccs" | "cccs", "offset_a") if value.abs() > 1e12 => {
+            Some("magnitude must be at most 1e12")
+        }
+        ("delay_buffer", "delay_s") if value < 0.0 => Some("must be nonnegative"),
+        ("delay_buffer", "high_voltage_v") if value < 0.0 => Some("must be nonnegative"),
+        ("monostable", "delay_s") if value < 0.0 => Some("must be nonnegative"),
+        ("monostable", "high_voltage_v") if value < 0.0 => Some("must be nonnegative"),
+        ("phototransistor_opto", "dark_current_a") if value < 0.0 => Some("must be nonnegative"),
+        ("opamp_powered", "output_headroom_v") if value < 0.0 => Some("must be nonnegative"),
+        ("current_conveyor", "gain") if value.abs() > 1e6 => Some("magnitude must be at most 1e6"),
+        ("ota", "bias_current_a") if value > 1.0 => Some("must be at most 1 A"),
+        ("ota", "thermal_voltage_v") if value > 1.0 => Some("must be at most 1 V"),
+        ("ota", "output_resistance_ohm") if value > 1e15 => Some("must be at most 1e15 ohms"),
+        ("norton_amp", "transimpedance_ohm") if value > 1e15 => Some("must be at most 1e15 ohms"),
         ("diode" | "led" | "zener", "is_a") if value > 1e6 => Some("must be at most 1e6 A"),
         ("diode" | "led" | "zener", "emission") if !(1e-3..=100.0).contains(&value) => {
             Some("must be in [1e-3, 100]")
@@ -2518,10 +3566,13 @@ pub fn check_model_param_value(kind: &str, spec: &ParamSpec, value: f64) -> Opti
             Some("must be in [0, 1]")
         }
         ("switch_dpdt", "overlap_time_s") if value < 0.0 => Some("must be nonnegative"),
-        ("potentiometer", "wiper_pin_offset") if value.abs() > 1e6 => Some("magnitude must be at most 1e6"),
-        ("relay_coil" | "relay_spdt", "pickup_delay_s" | "dropout_delay_s" | "current_filter_s") if value < 0.0 => {
-            Some("must be nonnegative")
+        ("potentiometer", "wiper_pin_offset") if value.abs() > 1e6 => {
+            Some("magnitude must be at most 1e6")
         }
+        (
+            "relay_coil" | "relay_spdt",
+            "pickup_delay_s" | "dropout_delay_s" | "current_filter_s",
+        ) if value < 0.0 => Some("must be nonnegative"),
         ("jfet", "idss_a") if value > 1e6 => Some("must be at most 1e6 A"),
         ("jfet", "pinch_off_v") if !(1e-6..=1e6).contains(&value) => {
             Some("must be in [1e-6, 1e6] V")
@@ -2529,7 +3580,9 @@ pub fn check_model_param_value(kind: &str, spec: &ParamSpec, value: f64) -> Opti
         ("darlington", "beta") if value > 1e9 => Some("must be at most 1e9"),
         ("darlington", "is_a") if value > 1e-3 => Some("must be at most 1e-3 A"),
         ("darlington", "emission") if value < 1e-3 => Some("must be at least 1e-3"),
-        ("bjt", "avalanche_be_v" | "avalanche_bc_v") if value > 1e6 => Some("must be at most 1e6 V"),
+        ("bjt", "avalanche_be_v" | "avalanche_bc_v") if value > 1e6 => {
+            Some("must be at most 1e6 V")
+        }
         ("bjt", "avalanche_noise_v") if value > 1e6 => Some("must be at most 1e6 V"),
         ("bjt", "avalanche_current_a") if value > 1.0 => Some("must be at most 1 A"),
         ("bjt", "avalanche_knee_v") if value > 1e6 => Some("must be at most 1e6 V"),
@@ -2545,24 +3598,48 @@ pub fn check_model_param_value(kind: &str, spec: &ParamSpec, value: f64) -> Opti
             Some("must be in [1e-6, 1e9] ohms")
         }
         ("scr", "off_conductance_s") if value > 1e3 => Some("must be at most 1e3 S"),
-        ("diac", "breakover_voltage_v" | "on_voltage_v") if value > 1e3 => Some("must be at most 1e3 V"),
+        ("diac", "breakover_voltage_v" | "on_voltage_v") if value > 1e3 => {
+            Some("must be at most 1e3 V")
+        }
         ("diac", "holding_current_a") if value > 1e6 => Some("must be at most 1e6 A"),
-        ("diac", "on_resistance_ohm") if !(1e-6..=1e9).contains(&value) => Some("must be in [1e-6, 1e9] ohms"),
+        ("diac", "on_resistance_ohm") if !(1e-6..=1e9).contains(&value) => {
+            Some("must be in [1e-6, 1e9] ohms")
+        }
         ("diac", "off_conductance_s") if value > 1e3 => Some("must be at most 1e3 S"),
         ("triac", "gate_trigger_current_a") if value > 1e3 => Some("must be at most 1e3 A"),
         ("triac", "gate_forward_voltage_v") if value > 100.0 => Some("must be at most 100 V"),
-        ("triac", "gate_resistance_ohm") if !(1e-6..=1e9).contains(&value) => Some("must be in [1e-6, 1e9] ohms"),
+        ("triac", "gate_resistance_ohm") if !(1e-6..=1e9).contains(&value) => {
+            Some("must be in [1e-6, 1e9] ohms")
+        }
         ("triac", "holding_current_a") if value > 1e6 => Some("must be at most 1e6 A"),
         ("triac", "on_voltage_v") if value > 1e3 => Some("must be at most 1e3 V"),
-        ("triac", "on_resistance_ohm") if !(1e-6..=1e9).contains(&value) => Some("must be in [1e-6, 1e9] ohms"),
+        ("triac", "on_resistance_ohm") if !(1e-6..=1e9).contains(&value) => {
+            Some("must be in [1e-6, 1e9] ohms")
+        }
         ("triac", "off_conductance_s") if value > 1e3 => Some("must be at most 1e3 S"),
-        ("varactor", "capacitance_f") if !(1e-18..=1.0).contains(&value) => Some("must be in [1e-18, 1] F"),
-        ("varactor", "junction_voltage_v") if !(1e-6..=1e6).contains(&value) => Some("must be in [1e-6, 1e6] V"),
-        ("varactor", "grading_coefficient") if !(1e-3..=1.0).contains(&value) => Some("must be in [1e-3, 1]"),
-        ("varactor", "initial_voltage_v") if value.abs() > 1e6 => Some("magnitude must be at most 1e6 V"),
-        ("unijunction", "intrinsic_standoff_ratio") if !(1e-3..1.0).contains(&value) => Some("must be in [1e-3, 1)"),
-        ("unijunction", "interbase_resistance_ohm" | "on_resistance_ohm") if !(1e-6..=1e9).contains(&value) => Some("must be in [1e-6, 1e9] ohms"),
-        ("unijunction", "peak_voltage_offset_v" | "valley_voltage_v") if value > 1e3 => Some("must be at most 1e3 V"),
+        ("varactor", "capacitance_f") if !(1e-18..=1.0).contains(&value) => {
+            Some("must be in [1e-18, 1] F")
+        }
+        ("varactor", "junction_voltage_v") if !(1e-6..=1e6).contains(&value) => {
+            Some("must be in [1e-6, 1e6] V")
+        }
+        ("varactor", "grading_coefficient") if !(1e-3..=1.0).contains(&value) => {
+            Some("must be in [1e-3, 1]")
+        }
+        ("varactor", "initial_voltage_v") if value.abs() > 1e6 => {
+            Some("magnitude must be at most 1e6 V")
+        }
+        ("unijunction", "intrinsic_standoff_ratio") if !(1e-3..1.0).contains(&value) => {
+            Some("must be in [1e-3, 1)")
+        }
+        ("unijunction", "interbase_resistance_ohm" | "on_resistance_ohm")
+            if !(1e-6..=1e9).contains(&value) =>
+        {
+            Some("must be in [1e-6, 1e9] ohms")
+        }
+        ("unijunction", "peak_voltage_offset_v" | "valley_voltage_v") if value > 1e3 => {
+            Some("must be at most 1e3 V")
+        }
         ("unijunction", "valley_current_a") if value > 1e6 => Some("must be at most 1e6 A"),
         ("unijunction", "off_conductance_s") if value > 1e3 => Some("must be at most 1e3 S"),
         ("triode", "amplification_factor") if value > 1e3 => Some("must be at most 1e3"),

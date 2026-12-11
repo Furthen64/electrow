@@ -139,5 +139,9 @@ fn parse_element_value(value: &json::Value) -> Option<CircuitElement> {
             .get("relay_id")
             .and_then(json::Value::as_str)
             .map(str::to_string),
+        control_element_id: value
+            .get("control_element_id")
+            .and_then(json::Value::as_str)
+            .map(str::to_string),
     })
 }

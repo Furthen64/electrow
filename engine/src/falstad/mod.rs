@@ -16,13 +16,15 @@
 //! derived from the source/drain posts (see `import_common`).
 
 mod elements;
+pub(crate) use elements::controlled_source_parameters;
 mod export;
 mod parser;
+pub(crate) use parser::RawElement;
 
 pub use crate::circuit_doc::UnsupportedRecord;
 use crate::import_common::{assign_nodes, ImportedBjtModel, ImportedDiodeModel, PendingRecord};
 pub use export::{export_falstad_text, FalstadExport, SkippedElement};
-use parser::{split_tokens, RawElement, MAX_ELEMENTS, MAX_LINE_LEN, MAX_TEXT_BYTES};
+use parser::{split_tokens, MAX_ELEMENTS, MAX_LINE_LEN, MAX_TEXT_BYTES};
 
 use crate::circuit_doc::{CircuitDocument, CircuitOptions, DocDiagnostic};
 
@@ -86,9 +88,13 @@ pub fn parse_falstad_text(text: &str) -> Result<FalstadImport, DocDiagnostic> {
         if tokens.first().is_some_and(|token| token == "34") {
             let parsed = (|| -> Result<ImportedDiodeModel, String> {
                 if !(7..=8).contains(&tokens.len()) {
-                    return Err("expected 34 name flags Is Rs emission breakdown [forwardCurrent]".to_string());
+                    return Err(
+                        "expected 34 name flags Is Rs emission breakdown [forwardCurrent]"
+                            .to_string(),
+                    );
                 }
-                let name = crate::import_common::unescape_reference_name(&tokens[1]).replace("%20", " ");
+                let name =
+                    crate::import_common::unescape_reference_name(&tokens[1]).replace("%20", " ");
                 let flags = tokens[2]
                     .parse::<u32>()
                     .map_err(|_| format!("invalid flags token {:?}", tokens[2]))?;
@@ -104,7 +110,11 @@ pub fn parse_falstad_text(text: &str) -> Result<FalstadImport, DocDiagnostic> {
                     series_resistance_ohm: number(4, "series-resistance")?,
                     emission: number(5, "emission")?,
                     breakdown_v: number(6, "breakdown-voltage")?,
-                    forward_current_a: if tokens.len() == 8 { number(7, "forward-current")? } else { 0.0 },
+                    forward_current_a: if tokens.len() == 8 {
+                        number(7, "forward-current")?
+                    } else {
+                        0.0
+                    },
                 };
                 model.validate()?;
                 Ok(model)
@@ -135,14 +145,31 @@ pub fn parse_falstad_text(text: &str) -> Result<FalstadImport, DocDiagnostic> {
         if tokens.first().is_some_and(|token| token == "32") {
             let parsed = (|| -> Result<ImportedBjtModel, String> {
                 if tokens.len() != 15 {
-                    return Err("expected 32 name flags Is IKF ISE NE IKR ISC NC NF NR VAF VAR BR".to_string());
+                    return Err(
+                        "expected 32 name flags Is IKF ISE NE IKR ISC NC NF NR VAF VAR BR"
+                            .to_string(),
+                    );
                 }
-                let name = crate::import_common::unescape_reference_name(&tokens[1]).replace("%20", " ");
-                let number = |index: usize, label: &str| tokens[index].parse::<f64>()
-                    .map_err(|_| format!("invalid {label} token {:?}", tokens[index]));
-                let flags = tokens[2].parse::<u32>().map_err(|_| "invalid flags token".to_string())?;
-                let unsupported_fields = tokens[4..10].iter().chain(tokens[12..14].iter())
-                    .any(|token| token.parse::<f64>().map(|value| value != 0.0).unwrap_or(true));
+                let name =
+                    crate::import_common::unescape_reference_name(&tokens[1]).replace("%20", " ");
+                let number = |index: usize, label: &str| {
+                    tokens[index]
+                        .parse::<f64>()
+                        .map_err(|_| format!("invalid {label} token {:?}", tokens[index]))
+                };
+                let flags = tokens[2]
+                    .parse::<u32>()
+                    .map_err(|_| "invalid flags token".to_string())?;
+                let unsupported_fields =
+                    tokens[4..10]
+                        .iter()
+                        .chain(tokens[12..14].iter())
+                        .any(|token| {
+                            token
+                                .parse::<f64>()
+                                .map(|value| value != 0.0)
+                                .unwrap_or(true)
+                        });
                 let model = ImportedBjtModel {
                     name,
                     flags,
@@ -156,11 +183,21 @@ pub fn parse_falstad_text(text: &str) -> Result<FalstadImport, DocDiagnostic> {
                 Ok(model)
             })();
             match parsed {
-                Ok(model) if bjt_models.contains_key(&model.name) => unsupported.push(UnsupportedRecord {
-                    line: line_no, type_token: "32".to_string(), reason: "duplicate custom BJT model name".to_string(),
+                Ok(model) if bjt_models.contains_key(&model.name) => {
+                    unsupported.push(UnsupportedRecord {
+                        line: line_no,
+                        type_token: "32".to_string(),
+                        reason: "duplicate custom BJT model name".to_string(),
+                    })
+                }
+                Ok(model) => {
+                    bjt_models.insert(model.name.clone(), model);
+                }
+                Err(reason) => unsupported.push(UnsupportedRecord {
+                    line: line_no,
+                    type_token: "32".to_string(),
+                    reason,
                 }),
-                Ok(model) => { bjt_models.insert(model.name.clone(), model); }
-                Err(reason) => unsupported.push(UnsupportedRecord { line: line_no, type_token: "32".to_string(), reason }),
             }
             continue;
         }
@@ -255,15 +292,117 @@ w 112 368 240 368 0
     }
 
     #[test]
+    fn controlled_source_expression_records_are_explicitly_diagnostic() {
+        let text =
+            include_str!("../../../tests/fixtures/20-controlled-source-expression-records.txt");
+        let import = parse_falstad_text(text).unwrap();
+        assert!(import.document.elements.is_empty());
+        assert_eq!(
+            import
+                .unsupported
+                .iter()
+                .map(|record| record.type_token.as_str())
+                .collect::<Vec<_>>(),
+            ["212", "213", "214", "215"]
+        );
+        assert!(
+            import.unsupported[0].reason.contains("nonlinear"),
+            "{:?}",
+            import.unsupported
+        );
+        assert!(
+            import.unsupported[1].reason.contains("nonlinear"),
+            "{:?}",
+            import.unsupported
+        );
+        assert!(
+            import.unsupported[2]
+                .reason
+                .contains("internal zero-volt sensor"),
+            "{:?}",
+            import.unsupported
+        );
+        assert!(
+            import.unsupported[3]
+                .reason
+                .contains("internal zero-volt sensor"),
+            "{:?}",
+            import.unsupported
+        );
+    }
+
+    #[test]
+    fn controlled_voltage_source_chips_map_linear_differential_expressions() {
+        let text = include_str!("../../../tests/fixtures/20-controlled-voltage-source-records.txt");
+        let import = parse_falstad_text(text).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        let vcvs = import
+            .document
+            .elements
+            .iter()
+            .find(|element| element.kind == "vcvs")
+            .unwrap();
+        let vccs = import
+            .document
+            .elements
+            .iter()
+            .find(|element| element.kind == "vccs")
+            .unwrap();
+        assert_eq!(vcvs.params.get("gain"), Some(&0.1));
+        assert_eq!(vcvs.params.get("offset_v"), Some(&2.0));
+        assert_eq!(vccs.params.get("gain"), Some(&-0.1));
+        assert_eq!(vccs.params.get("offset_a"), Some(&-0.02));
+        assert_eq!(vcvs.nodes.len(), 4);
+        assert_eq!(vccs.nodes.len(), 4);
+    }
+
+    #[test]
+    fn spice_style_controlled_current_chips_link_their_sensed_voltage_source() {
+        let text =
+            include_str!("../../../tests/fixtures/20-controlled-current-source-circuits.txt");
+        let import = parse_falstad_text(text).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        for kind in ["ccvs", "cccs"] {
+            let element = import
+                .document
+                .elements
+                .iter()
+                .find(|element| element.kind == kind)
+                .unwrap();
+            let control_id = element
+                .control_element_id
+                .as_deref()
+                .expect("source link should be imported");
+            let source = import
+                .document
+                .elements
+                .iter()
+                .find(|candidate| candidate.id == control_id)
+                .unwrap();
+            assert_eq!(source.kind, "voltage_source");
+            let expected_gain = if kind == "ccvs" { 2.0 } else { -2.0 };
+            assert_eq!(element.params.get("gain"), Some(&expected_gain));
+        }
+    }
+
+    #[test]
     fn custom_bjt_model_definition_maps_supported_parameters() {
         let text = "$ 1 5e-6 10 63 10 50\n32 custom\\sBJT 0 2e-14 0 0 1.5 0 0 2 1.2 1.4 0 0 1\nt 100 100 200 100 0 1 0 0 180 custom\\sBJT\n";
         let import = parse_falstad_text(text).unwrap();
         assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
-        let bjt = import.document.elements.iter().find(|element| element.kind == "bjt").unwrap();
+        let bjt = import
+            .document
+            .elements
+            .iter()
+            .find(|element| element.kind == "bjt")
+            .unwrap();
         assert_eq!(bjt.params.get("is_a"), Some(&2e-14));
         assert_eq!(bjt.params.get("emission"), Some(&1.2));
         assert_eq!(bjt.params.get("beta"), Some(&180.0));
-        assert!(import.warnings.iter().any(|warning| warning.contains("reverse gain")));
+        assert!(import
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("reverse gain")));
     }
 
     #[test]
@@ -319,6 +458,359 @@ w 112 368 240 368 0
         assert_eq!(line.nodes.len(), 4);
         assert_eq!(line.params.get("delay_s"), Some(&1e-3));
         assert_eq!(line.params.get("width"), Some(&32.0));
+    }
+
+    #[test]
+    fn delayed_buffer_text_import_export_preserves_timing_and_logic_levels() {
+        let dump = "$ 0 5.0E-6 10 63 10.0 62\n422 100 100 180 100 0 0.002 1.8 3.3\n";
+        let import = parse_falstad_text(dump).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        let buffer = &import.document.elements[0];
+        assert_eq!(buffer.kind, "delay_buffer");
+        assert_eq!(buffer.nodes.len(), 2);
+        assert_eq!(buffer.params.get("delay_s"), Some(&0.002));
+        assert_eq!(buffer.params.get("threshold_v"), Some(&1.8));
+        assert_eq!(buffer.params.get("high_voltage_v"), Some(&3.3));
+
+        let exported = export_falstad_text(&import.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported
+            .text
+            .contains("422 100 100 180 100 0 0.002 1.8 3.3"));
+        let reparsed = parse_falstad_text(&exported.text).unwrap();
+        assert_eq!(reparsed.document.elements[0].params, buffer.params);
+    }
+
+    #[test]
+    fn circuitjs_optocoupler_composite_type_imports_with_default_transfer_ratio() {
+        let dump = "$ 0 5.0E-6 10 63 10.0 62\n407 100 100 180 100 0\n";
+        let import = parse_falstad_text(dump).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        let opto = &import.document.elements[0];
+        assert_eq!(opto.kind, "phototransistor_opto");
+        assert_eq!(opto.nodes.len(), 4);
+        assert_eq!(opto.params.get("current_transfer_ratio"), Some(&1.0));
+    }
+
+    #[test]
+    fn circuitjs_ccii_text_round_trips_pin_order_and_signed_gain() {
+        let dump = "$ 0 5.0E-6 10 63 10.0 62\n179 100 100 196 132 0 -1\n";
+        let import = parse_falstad_text(dump).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        let ccii = &import.document.elements[0];
+        assert_eq!(ccii.kind, "current_conveyor");
+        assert_eq!(ccii.nodes.len(), 3);
+        assert_eq!(ccii.params.get("gain"), Some(&-1.0));
+        let geometry = ccii.geometry.clone().expect("imported CCII geometry");
+        assert_eq!(
+            (
+                geometry.x1,
+                geometry.y1,
+                geometry.x2,
+                geometry.y2,
+                geometry.flags
+            ),
+            (100, 100, 196, 132, 0)
+        );
+
+        let exported = export_falstad_text(&import.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported.text.contains("179 100 100 196 132 0 -1"));
+        let reparsed = parse_falstad_text(&exported.text).unwrap();
+        assert_eq!(reparsed.document.elements[0].nodes, ccii.nodes);
+        assert_eq!(reparsed.document.elements[0].params["gain"], -1.0);
+        assert_eq!(reparsed.document.elements[0].geometry, ccii.geometry);
+    }
+
+    #[test]
+    fn circuitjs_analog_mux_text_round_trips_settings_and_chip_posts() {
+        let dump = "$ 0 5.0E-6 10 63 10.0 62\n432 100 100 196 100 0 2 20 1e10 2.5\n";
+        let import = parse_falstad_text(dump).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        let mux = &import.document.elements[0];
+        assert_eq!(mux.kind, "analog_mux_4to1");
+        assert_eq!(mux.nodes.len(), 7);
+        assert_eq!(mux.params["on_resistance_ohm"], 20.0);
+        assert_eq!(mux.params["off_resistance_ohm"], 1e10);
+        assert_eq!(mux.params["threshold_on_v"], 2.5);
+        assert_eq!(
+            crate::import_common::post_points(mux).unwrap(),
+            vec![
+                (100, 100),
+                (100, 132),
+                (100, 164),
+                (100, 196),
+                (164, 260),
+                (196, 260),
+                (228, 100),
+            ]
+        );
+
+        let exported = export_falstad_text(&import.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported
+            .text
+            .contains("432 100 100 196 100 0 2 20 10000000000 2.5"));
+        let reparsed = parse_falstad_text(&exported.text).unwrap();
+        assert_eq!(reparsed.document.elements[0].nodes, mux.nodes);
+        assert_eq!(reparsed.document.elements[0].params, mux.params);
+        assert_eq!(reparsed.document.elements[0].geometry, mux.geometry);
+    }
+
+    #[test]
+    fn circuitjs_2to1_single_ended_mux_text_round_trips_select_count_and_posts() {
+        let dump = "$ 0 5.0E-6 10 63 10.0 62\n432 100 100 164 100 0 1 20 1e10 2.5\n";
+        let import = parse_falstad_text(dump).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        let mux = &import.document.elements[0];
+        assert_eq!(mux.kind, "analog_mux_2to1_single_ended");
+        assert_eq!(mux.nodes.len(), 4);
+        assert_eq!(
+            crate::import_common::post_points(mux).unwrap(),
+            vec![(100, 100), (100, 132), (164, 196), (196, 100)]
+        );
+        let exported = export_falstad_text(&import.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported
+            .text
+            .contains("432 100 100 164 100 0 1 20 10000000000 2.5"));
+        let reparsed = parse_falstad_text(&exported.text).unwrap();
+        assert_eq!(reparsed.document.elements[0].kind, mux.kind);
+        assert_eq!(reparsed.document.elements[0].nodes, mux.nodes);
+        assert_eq!(reparsed.document.elements[0].params, mux.params);
+        assert_eq!(reparsed.document.elements[0].geometry, mux.geometry);
+    }
+
+    #[test]
+    fn circuitjs_8to1_analog_mux_text_round_trips_select_count_and_posts() {
+        let dump = "$ 0 5.0E-6 10 63 10.0 62\n432 100 100 196 100 0 3 20 1e10 2.5\n";
+        let import = parse_falstad_text(dump).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        let mux = &import.document.elements[0];
+        assert_eq!(mux.kind, "analog_mux_8to1");
+        assert_eq!(mux.nodes.len(), 12);
+        assert_eq!(
+            crate::import_common::post_points(mux).unwrap(),
+            vec![
+                (100, 100),
+                (100, 132),
+                (100, 164),
+                (100, 196),
+                (100, 228),
+                (100, 260),
+                (100, 292),
+                (100, 324),
+                (164, 388),
+                (196, 388),
+                (228, 388),
+                (260, 100),
+            ]
+        );
+        let exported = export_falstad_text(&import.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported
+            .text
+            .contains("432 100 100 196 100 0 3 20 10000000000 2.5"));
+        let reparsed = parse_falstad_text(&exported.text).unwrap();
+        assert_eq!(reparsed.document.elements[0].kind, "analog_mux_8to1");
+        assert_eq!(reparsed.document.elements[0].nodes, mux.nodes);
+        assert_eq!(reparsed.document.elements[0].geometry, mux.geometry);
+    }
+
+    #[test]
+    fn circuitjs_16to1_analog_mux_text_round_trips_select_count_and_posts() {
+        let dump = "$ 0 5.0E-6 10 63 10.0 62\n432 100 100 196 100 0 4 20 1e10 2.5\n";
+        let import = parse_falstad_text(dump).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        let mux = &import.document.elements[0];
+        assert_eq!(mux.kind, "analog_mux_16to1");
+        assert_eq!(mux.nodes.len(), 21);
+        assert_eq!(
+            crate::import_common::post_points(mux).unwrap(),
+            vec![
+                (100, 100),
+                (100, 132),
+                (100, 164),
+                (100, 196),
+                (100, 228),
+                (100, 260),
+                (100, 292),
+                (100, 324),
+                (100, 356),
+                (100, 388),
+                (100, 420),
+                (100, 452),
+                (100, 484),
+                (100, 516),
+                (100, 548),
+                (100, 580),
+                (164, 644),
+                (196, 644),
+                (228, 644),
+                (260, 644),
+                (292, 100),
+            ]
+        );
+        let exported = export_falstad_text(&import.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported
+            .text
+            .contains("432 100 100 196 100 0 4 20 10000000000 2.5"));
+        let reparsed = parse_falstad_text(&exported.text).unwrap();
+        assert_eq!(reparsed.document.elements[0].kind, "analog_mux_16to1");
+        assert_eq!(reparsed.document.elements[0].nodes, mux.nodes);
+        assert_eq!(reparsed.document.elements[0].geometry, mux.geometry);
+    }
+
+    #[test]
+    fn circuitjs_32to1_analog_mux_text_round_trips_select_count_and_posts() {
+        let dump = "$ 0 5.0E-6 10 63 10.0 62\n432 100 100 292 100 0 5 20 1e10 2.5\n";
+        let import = parse_falstad_text(dump).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        let mux = &import.document.elements[0];
+        assert_eq!(mux.kind, "analog_mux_32to1");
+        assert_eq!(mux.nodes.len(), 38);
+        let posts = crate::import_common::post_points(mux).unwrap();
+        assert_eq!(posts.len(), 38);
+        assert_eq!(&posts[..3], &[(100, 100), (100, 132), (100, 164)]);
+        assert_eq!(
+            &posts[32..37],
+            &[
+                (164, 1156),
+                (196, 1156),
+                (228, 1156),
+                (260, 1156),
+                (292, 1156)
+            ]
+        );
+        assert_eq!(posts[37], (324, 100));
+        let exported = export_falstad_text(&import.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported
+            .text
+            .contains("432 100 100 292 100 0 5 20 10000000000 2.5"));
+        let reparsed = parse_falstad_text(&exported.text).unwrap();
+        assert_eq!(reparsed.document.elements[0].kind, mux.kind);
+        assert_eq!(reparsed.document.elements[0].nodes, mux.nodes);
+        assert_eq!(reparsed.document.elements[0].params, mux.params);
+        assert_eq!(reparsed.document.elements[0].geometry, mux.geometry);
+    }
+
+    #[test]
+    fn circuitjs_64to1_analog_mux_text_round_trips_select_count_and_posts() {
+        let dump = "$ 0 5.0E-6 10 63 10.0 62\n432 100 100 324 100 0 6 20 1e10 2.5\n";
+        let import = parse_falstad_text(dump).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        let mux = &import.document.elements[0];
+        assert_eq!(mux.kind, "analog_mux_64to1");
+        assert_eq!(mux.nodes.len(), 71);
+        let posts = crate::import_common::post_points(mux).unwrap();
+        assert_eq!(posts.len(), 71);
+        assert_eq!(&posts[..3], &[(100, 100), (100, 132), (100, 164)]);
+        assert_eq!(
+            &posts[64..70],
+            &[
+                (164, 2180),
+                (196, 2180),
+                (228, 2180),
+                (260, 2180),
+                (292, 2180),
+                (324, 2180),
+            ]
+        );
+        assert_eq!(posts[70], (356, 100));
+        let exported = export_falstad_text(&import.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported
+            .text
+            .contains("432 100 100 324 100 0 6 20 10000000000 2.5"));
+        let reparsed = parse_falstad_text(&exported.text).unwrap();
+        assert_eq!(reparsed.document.elements[0].kind, mux.kind);
+        assert_eq!(reparsed.document.elements[0].nodes, mux.nodes);
+        assert_eq!(reparsed.document.elements[0].params, mux.params);
+        assert_eq!(reparsed.document.elements[0].geometry, mux.geometry);
+    }
+
+    #[test]
+    fn circuitjs_555_text_round_trips_and_ties_absent_pins() {
+        let dump = "$ 0 5.0E-6 10 63 10.0 62\n165 100 100 196 260 6\n";
+        let import = parse_falstad_text(dump).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        let timer = &import.document.elements[0];
+        assert_eq!(timer.kind, "timer_555");
+        assert_eq!(timer.nodes.len(), 8);
+        let geometry = timer.geometry.clone().unwrap();
+        assert_eq!(geometry.flags, 6);
+        let exported = export_falstad_text(&import.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported.text.contains("165 100 100 196 260 6"));
+        let reparsed = parse_falstad_text(&exported.text).unwrap();
+        assert_eq!(reparsed.document.elements[0].nodes, timer.nodes);
+
+        let no_optional_pins =
+            parse_falstad_text("$ 0 5.0E-6 10 63 10.0 62\n165 100 100 196 260 0\n").unwrap();
+        let timer = &no_optional_pins.document.elements[0];
+        assert_eq!(timer.nodes.len(), 8);
+        assert_eq!(timer.nodes[6], timer.nodes[3]);
+        assert_eq!(timer.nodes[7], "gnd");
+    }
+
+    #[test]
+    fn circuitjs_opamp_text_round_trips_polarity_gain_and_limits() {
+        let dump = "$ 0 5.0E-6 10 63 10.0 62\na 100 100 300 100 8 12 -9 1000000 0 0 50000\n";
+        let import = parse_falstad_text(dump).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        let opamp = &import.document.elements[0];
+        assert_eq!(opamp.kind, "opamp");
+        assert_eq!(opamp.nodes.len(), 3);
+        assert_eq!(opamp.params["output_max_v"], 12.0);
+        assert_eq!(opamp.params["output_min_v"], -9.0);
+        assert_eq!(opamp.params["open_loop_gain"], 50_000.0);
+        let geometry = opamp.geometry.clone().unwrap();
+        let exported = export_falstad_text(&import.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported
+            .text
+            .contains("a 100 100 300 100 8 12 -9 1000000 0 0 50000"));
+        let reparsed = parse_falstad_text(&exported.text).unwrap();
+        assert_eq!(reparsed.document.elements[0].nodes, opamp.nodes);
+        assert_eq!(reparsed.document.elements[0].geometry, Some(geometry));
+        assert_eq!(
+            reparsed.document.elements[0].params["open_loop_gain"],
+            50_000.0
+        );
+
+        let swapped = parse_falstad_text(
+            "$ 0 5.0E-6 10 63 10.0 62\na 100 100 300 100 9 15 -15 1000000 0 0 100000\n",
+        )
+        .unwrap();
+        assert_ne!(
+            crate::import_common::post_points(&swapped.document.elements[0]).unwrap(),
+            crate::import_common::post_points(opamp).unwrap()
+        );
+    }
+
+    #[test]
+    fn circuitjs_real_opamp_text_imports_lm741_as_powered_model() {
+        let dump = "$ 0 5.0E-6 10 63 10.0 62\n409 304 368 432 368 0 0.6 -0.4699796291480016\n";
+        let import = parse_falstad_text(dump).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        let opamp = &import.document.elements[0];
+        assert_eq!(opamp.kind, "opamp_powered");
+        assert_eq!(opamp.nodes.len(), 5);
+        assert_eq!(opamp.params["slew_rate_v_per_s"], 600_000.0);
+        assert_eq!(
+            crate::import_common::post_points(opamp).unwrap(),
+            vec![(304, 384), (304, 352), (432, 368), (368, 336), (368, 400)]
+        );
+
+        let unsupported_model =
+            parse_falstad_text("$ 0 5.0E-6 10 63 10.0 62\n409 304 368 432 368 0 0.6 0 0.0231 1\n")
+                .unwrap();
+        assert_eq!(unsupported_model.unsupported.len(), 1);
+        assert!(unsupported_model.unsupported[0]
+            .reason
+            .contains("only the LM741"));
     }
 
     #[test]
@@ -510,12 +1002,21 @@ r 100 100 100 200 0 1000
 
     #[test]
     fn inductor_text_record_reports_unimported_initial_and_saturation_state() {
-        let import = parse_falstad_text(include_str!("../../../tests/fixtures/18-inductor-state-text.txt")).unwrap();
+        let import = parse_falstad_text(include_str!(
+            "../../../tests/fixtures/18-inductor-state-text.txt"
+        ))
+        .unwrap();
         assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
         assert_eq!(import.document.elements.len(), 1);
         assert_eq!(import.document.elements[0].kind, "inductor");
-        assert_eq!(import.document.elements[0].params.get("initial_current_a"), Some(&0.3));
-        assert!(import.warnings.iter().any(|warning| warning.contains("inductor saved transient state is not imported")));
+        assert_eq!(
+            import.document.elements[0].params.get("initial_current_a"),
+            Some(&0.3)
+        );
+        assert!(import
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("inductor saved transient state is not imported")));
     }
 
     #[test]

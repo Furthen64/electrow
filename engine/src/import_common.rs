@@ -41,10 +41,15 @@ impl ImportedBjtModel {
         if self.name.is_empty() || self.name.len() > 128 {
             return Err("model name must contain 1 to 128 bytes".to_string());
         }
-        if !self.saturation_current_a.is_finite() || !(1e-30..=1e6).contains(&self.saturation_current_a) {
+        if !self.saturation_current_a.is_finite()
+            || !(1e-30..=1e6).contains(&self.saturation_current_a)
+        {
             return Err("BJT saturation current must be in [1e-30, 1e6] A".to_string());
         }
-        for (label, value) in [("forward emission", self.emission_forward), ("reverse emission", self.emission_reverse)] {
+        for (label, value) in [
+            ("forward emission", self.emission_forward),
+            ("reverse emission", self.emission_reverse),
+        ] {
             if !value.is_finite() || !(1e-3..=100.0).contains(&value) {
                 return Err(format!("BJT {label} coefficient must be in [1e-3, 100]"));
             }
@@ -88,7 +93,10 @@ impl ImportedMosfetModel {
             return Err("MOSFET beta must be in [1e-12, 1e6] A/V²".to_string());
         }
         if self.body_terminal && (!self.show_bulk || !self.body_diode) {
-            return Err("MOSFET body terminal requires visible bulk and body-diode model behavior".to_string());
+            return Err(
+                "MOSFET body terminal requires visible bulk and body-diode model behavior"
+                    .to_string(),
+            );
         }
         Ok(())
     }
@@ -96,7 +104,14 @@ impl ImportedMosfetModel {
     pub(crate) fn apply_to(&self, params: &mut std::collections::HashMap<String, f64>) {
         params.insert("vt".to_string(), self.threshold_v);
         params.insert("beta".to_string(), self.beta_a_per_v2);
-        params.insert("body_diode".to_string(), if self.show_bulk && self.body_diode { 1.0 } else { 0.0 });
+        params.insert(
+            "body_diode".to_string(),
+            if self.show_bulk && self.body_diode {
+                1.0
+            } else {
+                0.0
+            },
+        );
     }
 }
 
@@ -121,9 +136,7 @@ impl ImportedDiodeModel {
         if !self.breakdown_v.is_finite() || !(0.0..=1e6).contains(&self.breakdown_v) {
             return Err("breakdown voltage must be in [0, 1e6] V".to_string());
         }
-        if !self.forward_current_a.is_finite()
-            || !(0.0..=1e6).contains(&self.forward_current_a)
-        {
+        if !self.forward_current_a.is_finite() || !(0.0..=1e6).contains(&self.forward_current_a) {
             return Err("forward-current hint must be in [0, 1e6] A".to_string());
         }
         Ok(())
@@ -131,7 +144,10 @@ impl ImportedDiodeModel {
 
     pub(crate) fn apply_to(&self, params: &mut std::collections::HashMap<String, f64>) {
         params.insert("is_a".to_string(), self.saturation_current_a);
-        params.insert("series_resistance_ohm".to_string(), self.series_resistance_ohm);
+        params.insert(
+            "series_resistance_ohm".to_string(),
+            self.series_resistance_ohm,
+        );
         params.insert("emission".to_string(), self.emission);
         params.insert("breakdown_v".to_string(), self.breakdown_v);
     }
@@ -259,27 +275,47 @@ fn scr_posts(geometry: &Geometry, grid: i64) -> Vec<(i64, i64)> {
     if dx.abs() > dy.abs() {
         dir = -sign(dx) * sign(dy);
         y2 = y1;
-        if geometry.flags & 1 != 0 { length = dx.abs() as f64; }
+        if geometry.flags & 1 != 0 {
+            length = dx.abs() as f64;
+        }
     } else {
         dir = sign(dy) * sign(dx);
         x2 = x1;
-        if geometry.flags & 1 != 0 { length = dy.abs() as f64; }
+        if geometry.flags & 1 != 0 {
+            length = dy.abs() as f64;
+        }
     }
-    if dir == 0 { dir = 1; }
-    if length <= 16.0 || grid <= 0 { return Vec::new(); }
+    if dir == 0 {
+        dir = 1;
+    }
+    if length <= 16.0 || grid <= 0 {
+        return Vec::new();
+    }
     let lead2 = interp_point((x1, y1), (x2, y2), (length + 16.0) / (2.0 * length));
     let lead_len = (length - 16.0) / 2.0;
     let gate_len = grid as f64 + lead_len.rem_euclid(grid as f64);
-    if lead_len < gate_len || lead_len <= 0.0 { return Vec::new(); }
+    if lead_len < gate_len || lead_len <= 0.0 {
+        return Vec::new();
+    }
     let f = gate_len / lead_len;
     let px = (x2 - lead2.0) as f64;
     let py = (y2 - lead2.1) as f64;
     let perp_x = py;
     let perp_y = -px;
     let norm = (perp_x * perp_x + perp_y * perp_y).sqrt();
-    if norm <= 0.0 { return Vec::new(); }
-    let gx = (lead2.0 as f64 * (1.0 - f) + x2 as f64 * f + (2 * grid * dir) as f64 * perp_x / norm + 0.48).floor() as i64;
-    let gy = (lead2.1 as f64 * (1.0 - f) + y2 as f64 * f + (2 * grid * dir) as f64 * perp_y / norm + 0.48).floor() as i64;
+    if norm <= 0.0 {
+        return Vec::new();
+    }
+    let gx = (lead2.0 as f64 * (1.0 - f)
+        + x2 as f64 * f
+        + (2 * grid * dir) as f64 * perp_x / norm
+        + 0.48)
+        .floor() as i64;
+    let gy = (lead2.1 as f64 * (1.0 - f)
+        + y2 as f64 * f
+        + (2 * grid * dir) as f64 * perp_y / norm
+        + 0.48)
+        .floor() as i64;
     let snap = |value: i64| ((value as f64 / grid as f64).round() as i64) * grid;
     vec![(x1, y1), (x2, y2), (snap(gx), snap(gy))]
 }
@@ -406,8 +442,13 @@ pub(crate) fn potentiometer_wiper_ratio(position: f64) -> f64 {
     1.0 - (0.005 + 0.0099 * slider)
 }
 
-pub(crate) fn potentiometer_geometry(geometry: &mut Geometry, grid: i64) -> Result<f64, &'static str> {
-    if !coords_in_range(geometry) { return Err("potentiometer coordinates out of range"); }
+pub(crate) fn potentiometer_geometry(
+    geometry: &mut Geometry,
+    grid: i64,
+) -> Result<f64, &'static str> {
+    if !coords_in_range(geometry) {
+        return Err("potentiometer coordinates out of range");
+    }
     let dx = geometry.x2 - geometry.x1;
     let dy = geometry.y2 - geometry.y1;
     let horizontal = (dx.abs() > dy.abs()) != (geometry.flags & 2 != 0);
@@ -422,12 +463,40 @@ pub(crate) fn potentiometer_geometry(geometry: &mut Geometry, grid: i64) -> Resu
         geometry.y2 = geometry.y1 + length;
         (length, if dy > 0 { -dx } else { dx })
     };
-    if length == 0 { return Err("zero-length potentiometer"); }
-    if offset == 0 { offset = if geometry.flags & 4 != 0 { grid } else { -grid }; }
+    if length == 0 {
+        return Err("zero-length potentiometer");
+    }
+    if offset == 0 {
+        offset = if geometry.flags & 4 != 0 { grid } else { -grid };
+    }
     Ok(offset as f64)
 }
 
-fn post_points(element: &CircuitElement) -> Result<Vec<(i64, i64)>, String> {
+fn controlled_chip_spacing(geometry: &Geometry, allowed_flags: u32) -> Result<i64, String> {
+    if geometry.flags & !allowed_flags != 0 {
+        return Err("unsupported controlled-source orientation flags".to_string());
+    }
+    Ok(if geometry.flags & 1 != 0 { 16 } else { 32 })
+}
+
+pub(crate) fn controlled_current_input_posts(
+    element: &CircuitElement,
+) -> Result<[(i64, i64); 2], String> {
+    let geometry = element
+        .geometry
+        .as_ref()
+        .ok_or_else(|| "missing geometry".to_string())?;
+    if !coords_in_range(geometry) {
+        return Err(format!("coordinate outside ±{MAX_COORD}"));
+    }
+    let spacing = controlled_chip_spacing(geometry, 3)?;
+    Ok([
+        (geometry.x1, geometry.y1),
+        (geometry.x1, geometry.y1 + spacing),
+    ])
+}
+
+pub(crate) fn post_points(element: &CircuitElement) -> Result<Vec<(i64, i64)>, String> {
     let geometry = element
         .geometry
         .as_ref()
@@ -436,11 +505,432 @@ fn post_points(element: &CircuitElement) -> Result<Vec<(i64, i64)>, String> {
         return Err(format!("coordinate outside ±{MAX_COORD}"));
     }
     match element.kind.as_str() {
+        "current_conveyor" => {
+            // CircuitJS CC2Elm uses a 2×3 chip footprint; X and Y are on
+            // the west side and Z is on the east side. Reproduce ChipElm's
+            // flag-aware post calculation so imported wires remain attached.
+            let small = geometry.flags & 1 != 0;
+            let cspc = if small { 8 } else { 16 };
+            let spacing = 2 * cspc;
+            let flip_x = geometry.flags & (1 << 10) != 0;
+            let flip_y = geometry.flags & (1 << 11) != 0;
+            let flip_xy = geometry.flags & (1 << 12) != 0;
+            let size_x = if flip_xy { 3 } else { 2 };
+            let size_y = if flip_xy { 2 } else { 3 };
+            let width = size_x * spacing;
+            let height = size_y * spacing;
+            let x0 = geometry.x1 + spacing;
+            let y0 = geometry.y1;
+
+            let pin_post = |position: i64, mut side: i64| {
+                if flip_xy {
+                    side = [2, 3, 0, 1][side as usize];
+                }
+                let (mut dx, mut dy, mut dax, mut day, mut sx, mut sy) = match side {
+                    0 => (1, 0, 0, -1, 0, 0),
+                    1 => (1, 0, 0, 1, 0, height - spacing),
+                    2 => (0, 1, -1, 0, 0, 0),
+                    _ => (0, 1, 1, 0, width - spacing, 0),
+                };
+                let mut px = x0;
+                let mut py = y0;
+                if flip_x {
+                    dx = -dx;
+                    dax = -dax;
+                    px += spacing * (size_x - 1);
+                    sx = -sx;
+                }
+                if flip_y {
+                    dy = -dy;
+                    day = -day;
+                    py += spacing * (size_y - 1);
+                    sy = -sy;
+                }
+                (
+                    px + spacing * dx * position + sx + dax * spacing,
+                    py + spacing * dy * position + sy + day * spacing,
+                )
+            };
+            Ok(vec![pin_post(0, 2), pin_post(2, 2), pin_post(1, 3)])
+        }
+        "analog_mux_2to1_single_ended"
+        | "analog_mux_4to1"
+        | "analog_mux_8to1"
+        | "analog_mux_16to1"
+        | "analog_mux_32to1"
+        | "analog_mux_64to1" => {
+            // CircuitJS AnalogMuxElm places data inputs west, select bits
+            // south and the output east.
+            let select_bits = match element.kind.as_str() {
+                "analog_mux_16to1" => 4,
+                "analog_mux_32to1" => 5,
+                "analog_mux_64to1" => 6,
+                "analog_mux_8to1" => 3,
+                "analog_mux_2to1_single_ended" => 1,
+                _ => 2,
+            };
+            let input_count = 1_i64 << select_bits;
+            let small = geometry.flags & 1 != 0;
+            let spacing = if small { 16 } else { 32 };
+            let flip_x = geometry.flags & (1 << 10) != 0;
+            let flip_y = geometry.flags & (1 << 11) != 0;
+            let flip_xy = geometry.flags & (1 << 12) != 0;
+            let size_x = if flip_xy {
+                input_count + 1
+            } else {
+                select_bits + 1
+            };
+            let size_y = if flip_xy {
+                select_bits + 1
+            } else {
+                input_count + 1
+            };
+            let width = size_x * spacing;
+            let height = size_y * spacing;
+            let x0 = geometry.x1 + spacing;
+            let y0 = geometry.y1;
+            let pin_post = |position: i64, mut side: i64| {
+                if flip_xy {
+                    side = [2, 3, 0, 1][side as usize];
+                }
+                let (mut dx, mut dy, mut dax, mut day, mut sx, mut sy) = match side {
+                    0 => (1, 0, 0, -1, 0, 0),
+                    1 => (1, 0, 0, 1, 0, height - spacing),
+                    2 => (0, 1, -1, 0, 0, 0),
+                    _ => (0, 1, 1, 0, width - spacing, 0),
+                };
+                let mut px = x0;
+                let mut py = y0;
+                if flip_x {
+                    dx = -dx;
+                    dax = -dax;
+                    px += spacing * (size_x - 1);
+                    sx = -sx;
+                }
+                if flip_y {
+                    dy = -dy;
+                    day = -day;
+                    py += spacing * (size_y - 1);
+                    sy = -sy;
+                }
+                (
+                    px + spacing * dx * position + sx + dax * spacing,
+                    py + spacing * dy * position + sy + day * spacing,
+                )
+            };
+            let mut posts: Vec<_> = (0..input_count).map(|i| pin_post(i, 2)).collect();
+            for bit in 0..select_bits {
+                posts.push(pin_post(bit + 1, 1));
+            }
+            posts.push(pin_post(0, 3));
+            Ok(posts)
+        }
+        "opamp" => {
+            // OpAmpElm posts 0/1 are the negative/positive inputs, offset
+            // perpendicular to the element axis. Its FLAG_SWAP bit flips
+            // those positions; return Electrow's positive/negative order.
+            let dx = geometry.x2 - geometry.x1;
+            let dy = geometry.y2 - geometry.y1;
+            if dx == 0 && dy == 0 {
+                return Err("zero-length op-amp".to_string());
+            }
+            let size = if geometry.flags & 2 != 0 { 1.0 } else { 2.0 };
+            let mut offset = 8.0
+                * size
+                * if dy == 0 {
+                    dx.signum() as f64
+                } else {
+                    dy.signum() as f64
+                };
+            if geometry.flags & 1 != 0 {
+                offset = -offset;
+            }
+            let norm = ((dx * dx + dy * dy) as f64).sqrt();
+            let round_ref = |v: f64| (v + 0.48).floor() as i64;
+            let negative = (
+                round_ref(geometry.x1 as f64 + offset * dy as f64 / norm),
+                round_ref(geometry.y1 as f64 - offset * dx as f64 / norm),
+            );
+            let positive = (
+                round_ref(geometry.x1 as f64 - offset * dy as f64 / norm),
+                round_ref(geometry.y1 as f64 + offset * dx as f64 / norm),
+            );
+            Ok(vec![positive, negative, (geometry.x2, geometry.y2)])
+        }
+        "opamp_powered" => {
+            // OpAmpRealElm's external nodes are negative input, positive
+            // input, output, positive rail and negative rail. Its rail posts
+            // sit one symbol height beyond the supply lines and are placed
+            // at the reference's grid-adjusted center position.
+            let dx = geometry.x2 - geometry.x1;
+            let dy = geometry.y2 - geometry.y1;
+            if dx == 0 && dy == 0 {
+                return Err("zero-length powered op-amp".to_string());
+            }
+            let distance = ((dx * dx + dy * dy) as f64).sqrt();
+            let sign = if dy == 0 { dx.signum() } else { dy.signum() } as f64;
+            let offset = 16.0 * sign;
+            let input_offset = if geometry.flags & 2 != 0 {
+                -offset
+            } else {
+                offset
+            };
+            let round_ref = |v: f64| (v + 0.48).floor() as i64;
+            let negative = (
+                round_ref(geometry.x1 as f64 + input_offset * dy as f64 / distance),
+                round_ref(geometry.y1 as f64 - input_offset * dx as f64 / distance),
+            );
+            let positive = (
+                round_ref(geometry.x1 as f64 - input_offset * dy as f64 / distance),
+                round_ref(geometry.y1 as f64 + input_offset * dx as f64 / distance),
+            );
+
+            let op_width = 32.0_f64.min(distance / 2.0).floor();
+            let lead_length = op_width * 2.0;
+            let interp = |fraction: f64| {
+                (
+                    round_ref(geometry.x1 as f64 + dx as f64 * fraction),
+                    round_ref(geometry.y1 as f64 + dy as f64 * fraction),
+                )
+            };
+            let mut lead1 = if distance < lead_length || lead_length == 0.0 {
+                (geometry.x1, geometry.y1)
+            } else {
+                interp((distance - lead_length) / (2.0 * distance))
+            };
+            let mut lead2 = if distance < lead_length || lead_length == 0.0 {
+                (geometry.x2, geometry.y2)
+            } else {
+                interp((distance + lead_length) / (2.0 * distance))
+            };
+            let grid_adjust = |coord: i64, flip: bool| {
+                let round = if flip { 1 } else { -1 };
+                let target = (coord + round + 8) & !15;
+                target - coord
+            };
+            let flip_x = geometry.flags & 4 != 0;
+            let flip_y = geometry.flags & 8 != 0;
+            let midpoint = (
+                (geometry.x1 + geometry.x2) / 2,
+                (geometry.y1 + geometry.y2) / 2,
+            );
+            let adj_x = grid_adjust(midpoint.0, flip_x);
+            let adj_y = grid_adjust(midpoint.1, flip_y);
+            lead1.0 += adj_x;
+            lead1.1 += adj_y;
+            lead2.0 += adj_x;
+            lead2.1 += adj_y;
+            let rail_position = 0.5 - ((distance / 2.0) % 16.0) / lead_length.max(1.0);
+            let rail_posts = |offset: f64| {
+                let line_dx = (lead2.0 - lead1.0) as f64;
+                let line_dy = (lead2.1 - lead1.1) as f64;
+                let line_length = line_dx.hypot(line_dy).max(1.0);
+                let g = offset / line_length;
+                (
+                    round_ref(
+                        lead1.0 as f64 * (1.0 - rail_position)
+                            + lead2.0 as f64 * rail_position
+                            + g * line_dy,
+                    ),
+                    round_ref(
+                        lead1.1 as f64 * (1.0 - rail_position) + lead2.1 as f64 * rail_position
+                            - g * line_dx,
+                    ),
+                )
+            };
+            let rail1 = rail_posts(offset * 2.0);
+            let rail2 = rail_posts(-offset * 2.0);
+            // Convert Falstad's stored electrical order (negative, positive)
+            // into Electrow's named powered-op-amp order.
+            Ok(vec![
+                positive,
+                negative,
+                (geometry.x2, geometry.y2),
+                rail1,
+                rail2,
+            ])
+        }
+        "analog_switch_spst" | "analog_switch_spdt" => {
+            let dx = geometry.x2 - geometry.x1;
+            let dy = geometry.y2 - geometry.y1;
+            if dx == 0 && dy == 0 {
+                return Err("zero-length analog switch".to_string());
+            }
+            let distance = ((dx * dx + dy * dy) as f64).sqrt();
+            let round_ref = |v: f64| (v + 0.48).floor() as i64;
+            let interp = |fraction: f64| {
+                (
+                    round_ref(geometry.x1 as f64 + dx as f64 * fraction),
+                    round_ref(geometry.y1 as f64 + dy as f64 * fraction),
+                )
+            };
+            let (mut lead1, mut lead2) = if distance < 32.0 {
+                ((geometry.x1, geometry.y1), (geometry.x2, geometry.y2))
+            } else {
+                (
+                    interp((distance - 32.0) / (2.0 * distance)),
+                    interp((distance + 32.0) / (2.0 * distance)),
+                )
+            };
+            let flip_x = geometry.flags & 4 != 0;
+            let flip_y = geometry.flags & 8 != 0;
+            let flipped = geometry.flags & 16 != 0;
+            let grid_adjust = |coord: i64, flip: bool| {
+                let round = if flip { 1 } else { -1 };
+                ((coord + round + 8) & !15) - coord
+            };
+            let mid = (
+                (geometry.x1 + geometry.x2) / 2,
+                (geometry.y1 + geometry.y2) / 2,
+            );
+            let (adj_x, adj_y) = (grid_adjust(mid.0, flip_x), grid_adjust(mid.1, flip_y));
+            lead1.0 += adj_x;
+            lead1.1 += adj_y;
+            lead2.0 += adj_x;
+            lead2.1 += adj_y;
+            let openhs = if (flip_x != flip_y) != flipped {
+                -16.0
+            } else {
+                16.0
+            };
+            let interp2 = |a: (i64, i64), b: (i64, i64), fraction: f64, offset: f64| {
+                let vx = (b.0 - a.0) as f64;
+                let vy = (b.1 - a.1) as f64;
+                let length = vx.hypot(vy).max(1.0);
+                let g = offset / length;
+                (
+                    round_ref(a.0 as f64 * (1.0 - fraction) + b.0 as f64 * fraction + g * vy),
+                    round_ref(a.1 as f64 * (1.0 - fraction) + b.1 as f64 * fraction - g * vx),
+                )
+            };
+            if element.kind == "analog_switch_spst" {
+                Ok(vec![
+                    (geometry.x1, geometry.y1),
+                    (geometry.x2, geometry.y2),
+                    interp2(lead1, lead2, 0.5, -openhs),
+                ])
+            } else {
+                let pole_a = interp2(
+                    (geometry.x1, geometry.y1),
+                    (geometry.x2, geometry.y2),
+                    1.0,
+                    openhs,
+                );
+                let pole_b = interp2(
+                    (geometry.x1, geometry.y1),
+                    (geometry.x2, geometry.y2),
+                    1.0,
+                    -openhs,
+                );
+                let control = interp2(lead1, lead2, 0.5, openhs);
+                Ok(vec![(geometry.x1, geometry.y1), pole_a, pole_b, control])
+            }
+        }
+        "timer_555" => {
+            // CircuitJS TimerElm uses a 3×5 ChipElm footprint. Its optional
+            // reset and ground pins change the post count, but Electrow keeps
+            // a fixed eight-terminal model; absent pins are tied in
+            // assign_nodes below.
+            let small = geometry.flags & 1 != 0;
+            let cspc = if small { 8 } else { 16 };
+            let spacing = 2 * cspc;
+            let flip_x = geometry.flags & (1 << 10) != 0;
+            let flip_y = geometry.flags & (1 << 11) != 0;
+            let flip_xy = geometry.flags & (1 << 12) != 0;
+            let size_x = if flip_xy { 5 } else { 3 };
+            let size_y = if flip_xy { 3 } else { 5 };
+            let width = size_x * spacing;
+            let height = size_y * spacing;
+            let x0 = geometry.x1 + spacing;
+            let y0 = geometry.y1;
+            let pin_post = |position: i64, mut side: i64| {
+                if flip_xy {
+                    side = [2, 3, 0, 1][side as usize];
+                }
+                let (mut dx, mut dy, mut dax, mut day, mut sx, mut sy) = match side {
+                    0 => (1, 0, 0, -1, 0, 0),
+                    1 => (1, 0, 0, 1, 0, height - spacing),
+                    2 => (0, 1, -1, 0, 0, 0),
+                    _ => (0, 1, 1, 0, width - spacing, 0),
+                };
+                let mut px = x0;
+                let mut py = y0;
+                if flip_x {
+                    dx = -dx;
+                    dax = -dax;
+                    px += spacing * (size_x - 1);
+                    sx = -sx;
+                }
+                if flip_y {
+                    dy = -dy;
+                    day = -day;
+                    py += spacing * (size_y - 1);
+                    sy = -sy;
+                }
+                (
+                    px + spacing * dx * position + sx + dax * spacing,
+                    py + spacing * dy * position + sy + day * spacing,
+                )
+            };
+            let mut posts = vec![
+                pin_post(1, 2), // discharge
+                pin_post(3, 2), // trigger
+                pin_post(4, 2), // threshold
+                pin_post(1, 0), // VCC
+                pin_post(1, 1), // control
+                pin_post(2, 3), // output
+            ];
+            let has_reset = geometry.flags & 2 != 0 || geometry.flags & 4 != 0;
+            let has_ground = geometry.flags & 4 != 0;
+            posts.push(if has_reset { pin_post(1, 3) } else { posts[3] });
+            posts.push(if has_ground { pin_post(2, 1) } else { posts[3] });
+            Ok(posts)
+        }
+        "phototransistor_opto" => {
+            // CircuitJS type 407 is a fixed 2×2 chip with 32 px pin spacing
+            // and a 96 px span between the two terminal pairs.
+            let flip_x = geometry.flags & (1 << 10) != 0;
+            let flip_y = geometry.flags & (1 << 11) != 0;
+            let left_x = geometry.x1 + if flip_x { 64 } else { 0 };
+            let right_x = geometry.x1 + if flip_x { 0 } else { 96 };
+            let top_y = geometry.y1 + if flip_y { 32 } else { 0 };
+            let bottom_y = geometry.y1 + if flip_y { 0 } else { 32 };
+            Ok(vec![
+                (left_x, top_y),
+                (left_x, bottom_y),
+                (right_x, top_y),
+                (right_x, bottom_y),
+            ])
+        }
+        "vcvs" | "vccs" => {
+            let pin_spacing = controlled_chip_spacing(geometry, 1)?;
+            let left = (geometry.x1, geometry.y1);
+            let right = (geometry.x1 + 2 * pin_spacing, geometry.y1);
+            // CircuitJS VCVS/VCCS pin order is A, B, C+, C-. Electrow's
+            // four-terminal controlled sources order output pins first.
+            Ok(vec![
+                right,
+                (right.0, right.1 + pin_spacing),
+                left,
+                (left.0, left.1 + pin_spacing),
+            ])
+        }
+        "ccvs" | "cccs" => {
+            let pin_spacing = controlled_chip_spacing(geometry, 3)?;
+            let out_plus = (geometry.x1 + 2 * pin_spacing, geometry.y1);
+            Ok(vec![out_plus, (out_plus.0, out_plus.1 + pin_spacing)])
+        }
         "potentiometer" => {
             let start = (geometry.x1, geometry.y1);
             let end = (geometry.x2, geometry.y2);
-            if start == end { return Err("zero-length potentiometer".to_string()); }
-            let offset = element.params.get("wiper_pin_offset").copied().unwrap_or(0.0);
+            if start == end {
+                return Err("zero-length potentiometer".to_string());
+            }
+            let offset = element
+                .params
+                .get("wiper_pin_offset")
+                .copied()
+                .unwrap_or(0.0);
             let wiper = interp_point2(start, end, 0.5, -offset)[0];
             Ok(vec![start, end, wiper])
         }
@@ -574,6 +1064,7 @@ pub(crate) fn assign_nodes(
     let mut next_index = 1usize;
     let mut elements = Vec::new();
     let mut failures = Vec::new();
+    let mut current_control_links = Vec::new();
 
     // Register ground posts before any other element so endpoints drawn on a
     // ground symbol resolve to the shared reference node regardless of line
@@ -600,23 +1091,126 @@ pub(crate) fn assign_nodes(
                 continue;
             }
         };
-        let nodes = match element.kind.as_str() {
+        let control_posts = if matches!(element.kind.as_str(), "cccs" | "ccvs") {
+            match controlled_current_input_posts(&element) {
+                Ok(posts) => Some(posts),
+                Err(reason) => {
+                    failures.push(GeometryFailure {
+                        line: record.line,
+                        type_token: record.type_token,
+                        reason,
+                    });
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        let mut nodes = match element.kind.as_str() {
             "ground" => vec!["gnd".to_string()],
             _ => posts
                 .iter()
                 .map(|p| node_for(*p, &mut node_ids, &mut next_index))
                 .collect(),
         };
+        if element.kind == "timer_555" {
+            let flags = element.geometry.as_ref().map(|g| g.flags).unwrap_or(0);
+            if flags & 2 == 0 && flags & 4 == 0 {
+                nodes[6] = nodes[3].clone();
+            }
+            if flags & 4 == 0 {
+                nodes[7] = "gnd".to_string();
+            }
+        }
+        if element.kind == "analog_switch_spst" {
+            nodes = vec![
+                node_for(posts[2], &mut node_ids, &mut next_index),
+                "gnd".to_string(),
+                node_for(posts[0], &mut node_ids, &mut next_index),
+                node_for(posts[1], &mut node_ids, &mut next_index),
+            ];
+        } else if element.kind == "analog_switch_spdt" {
+            nodes = vec![
+                node_for(posts[3], &mut node_ids, &mut next_index),
+                "gnd".to_string(),
+                node_for(posts[0], &mut node_ids, &mut next_index),
+                node_for(posts[1], &mut node_ids, &mut next_index),
+                node_for(posts[2], &mut node_ids, &mut next_index),
+            ];
+        }
         element.nodes = nodes;
         element.id = format!("e{}", index + 1);
+        if let Some(control_posts) = control_posts {
+            let control_nodes =
+                control_posts.map(|post| node_for(post, &mut node_ids, &mut next_index));
+            current_control_links.push((
+                element.id.clone(),
+                control_nodes,
+                record.line,
+                record.type_token,
+            ));
+        }
         elements.push(element);
     }
+
+    let voltage_sources: HashMap<(String, String), String> = elements
+        .iter()
+        .filter(|element| {
+            matches!(element.kind.as_str(), "voltage_source" | "vcvs") && element.nodes.len() >= 2
+        })
+        .map(|element| {
+            (
+                (element.nodes[0].clone(), element.nodes[1].clone()),
+                element.id.clone(),
+            )
+        })
+        .collect();
+    let mut invalid_controls = std::collections::HashSet::new();
+    for (element_id, nodes, line, type_token) in current_control_links {
+        if let Some(source_id) = voltage_sources.get(&(nodes[0].clone(), nodes[1].clone())) {
+            if let Some(element) = elements.iter_mut().find(|element| element.id == element_id) {
+                element.control_element_id = Some(source_id.clone());
+            }
+        } else {
+            invalid_controls.insert(element_id);
+            failures.push(GeometryFailure {
+                line,
+                type_token,
+                reason: format!("current-control pins {:?} do not match an imported voltage-source branch in the same orientation", nodes),
+            });
+        }
+    }
+    elements.retain(|element| !invalid_controls.contains(&element.id));
     (elements, failures)
 }
 
 #[cfg(test)]
 mod potentiometer_tests {
     use super::*;
+
+    #[test]
+    fn current_conveyor_chip_posts_match_circuitjs_pin_order() {
+        let element = CircuitElement {
+            id: "ccii".to_string(),
+            kind: "current_conveyor".to_string(),
+            nodes: vec![],
+            params: HashMap::new(),
+            geometry: Some(Geometry {
+                x1: 100,
+                y1: 100,
+                x2: 196,
+                y2: 132,
+                flags: 0,
+            }),
+            winding_description: None,
+            relay_id: None,
+            control_element_id: None,
+        };
+        assert_eq!(
+            post_points(&element).unwrap(),
+            vec![(100, 100), (100, 164), (196, 132)]
+        );
+    }
 
     #[test]
     fn loaded_slider_positions_follow_reference_quantization() {
@@ -638,13 +1232,24 @@ mod potentiometer_tests {
             (32, 128, 0, 16, (0, 128), (32, 64)),
             (100, 32, 2, 16, (0, 32), (100, 16)),
         ] {
-            let mut geometry = Geometry { x1: 0, y1: 0, x2, y2, flags };
+            let mut geometry = Geometry {
+                x1: 0,
+                y1: 0,
+                x2,
+                y2,
+                flags,
+            };
             let offset = potentiometer_geometry(&mut geometry, grid).unwrap();
             assert_eq!((geometry.x2, geometry.y2), end);
             let element = CircuitElement {
-                id: "pot".to_string(), kind: "potentiometer".to_string(), nodes: vec![],
+                id: "pot".to_string(),
+                kind: "potentiometer".to_string(),
+                nodes: vec![],
                 params: HashMap::from([("wiper_pin_offset".to_string(), offset)]),
-                geometry: Some(geometry), winding_description: None, relay_id: None,
+                geometry: Some(geometry),
+                winding_description: None,
+                relay_id: None,
+                control_element_id: None,
             };
             assert_eq!(post_points(&element).unwrap()[2], expected_wiper);
         }

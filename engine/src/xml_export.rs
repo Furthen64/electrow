@@ -1,6 +1,7 @@
 //! CircuitJS XML export for the subset supported by the XML importer.
 
 use crate::circuit_doc::{CircuitDocument, CircuitElement, Geometry};
+use crate::import_common::{controlled_current_input_posts, post_points};
 use crate::models;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -109,7 +110,9 @@ fn matching_preset<'a>(kind: &str, element: &'a CircuitElement) -> Option<&'stat
             .filter(|(key, _)| !(kind == "zener" && *key == "breakdown_v"))
             .collect::<Vec<_>>();
         let accepted_key = |key: &str| {
-            matching_params.iter().any(|(preset_key, _)| **preset_key == *key)
+            matching_params
+                .iter()
+                .any(|(preset_key, _)| **preset_key == *key)
                 || (kind == "led" && display_keys.contains(&key))
                 || (kind == "zener" && key == "breakdown_v")
         };
@@ -127,18 +130,26 @@ fn matching_preset<'a>(kind: &str, element: &'a CircuitElement) -> Option<&'stat
 }
 
 fn custom_bjt_model(element: &CircuitElement) -> Result<Option<(String, String)>, String> {
-    if element.kind != "bjt" { return Ok(None); }
+    if element.kind != "bjt" {
+        return Ok(None);
+    }
     let defaults = models::model_spec("bjt").unwrap().default_params();
     let is_a = param(element, "is_a", defaults["is_a"])?;
     let emission = param(element, "emission", defaults["emission"])?;
     let model_spec = models::model_spec("bjt").unwrap();
     for (key, value) in [("is_a", is_a), ("emission", emission)] {
-        let spec = model_spec.params.iter().find(|parameter| parameter.key == key).unwrap();
+        let spec = model_spec
+            .params
+            .iter()
+            .find(|parameter| parameter.key == key)
+            .unwrap();
         if models::check_model_param_value("bjt", spec, value).is_some() {
             return Err(format!("invalid BJT {key} model parameter"));
         }
     }
-    if close(is_a, defaults["is_a"]) && close(emission, defaults["emission"]) { return Ok(None); }
+    if close(is_a, defaults["is_a"]) && close(emission, defaults["emission"]) {
+        return Ok(None);
+    }
     let name = format!("electrow-{}", element.id);
     let definition = format!(
         "  <tm nm=\"{}\" f=\"0\" is=\"{}\" ikf=\"0\" ise=\"0\" ne=\"1.5\" ikr=\"0\" isc=\"0\" nc=\"2\" nf=\"{}\" nr=\"1\" vaf=\"0\" var=\"0\" br=\"1\"/>\n",
@@ -146,7 +157,11 @@ fn custom_bjt_model(element: &CircuitElement) -> Result<Option<(String, String)>
     Ok(Some((name, definition)))
 }
 
-fn encode_element(element: &CircuitElement, geometry: &Geometry) -> Result<String, String> {
+fn encode_element(
+    element: &CircuitElement,
+    geometry: &Geometry,
+    elements: &[CircuitElement],
+) -> Result<String, String> {
     let p = |name, default| param(element, name, default);
     let numeric = |tag: &str, entries: &[(&str, f64)]| {
         let attributes: Vec<_> = entries
@@ -162,6 +177,95 @@ fn encode_element(element: &CircuitElement, geometry: &Geometry) -> Result<Strin
         Ok(attrs(tag, geometry, &attributes))
     };
     match element.kind.as_str() {
+        "vcvs" | "vccs" | "ccvs" | "cccs" => {
+            let current_controlled = matches!(element.kind.as_str(), "ccvs" | "cccs");
+            let allowed_flags = if current_controlled { 3 } else { 1 };
+            if geometry.flags & !allowed_flags != 0 {
+                return Err(
+                    "controlled-source orientation flags are not represented by CircuitJS XML"
+                        .to_string(),
+                );
+            }
+            let gain = p("gain", 1.0)?;
+            if gain.abs() > 1e12 {
+                return Err("gain is outside the supported finite range".to_string());
+            }
+            let offset = if matches!(element.kind.as_str(), "vcvs" | "ccvs") {
+                p("offset_v", 0.0)?
+            } else {
+                p("offset_a", 0.0)?
+            };
+            if !offset.is_finite() || offset.abs() > 1e12 {
+                return Err(
+                    "controlled-source offset is outside the supported finite range".to_string(),
+                );
+            }
+            let constant = if matches!(element.kind.as_str(), "vccs" | "cccs") {
+                -offset
+            } else {
+                offset
+            };
+            let coefficient = match element.kind.as_str() {
+                "vccs" | "cccs" => -gain,
+                _ => gain,
+            };
+            let with_constant = |base: String| {
+                if constant < 0.0 {
+                    format!("{}-{}", base, number(-constant))
+                } else {
+                    format!("{}+{}", base, number(constant))
+                }
+            };
+            let expression = if matches!(element.kind.as_str(), "vcvs" | "vccs") {
+                if constant == 0.0 {
+                    format!("{}*(a-b)", number(coefficient))
+                } else {
+                    with_constant(format!("{}*(a-b)", number(coefficient)))
+                }
+            } else {
+                if constant == 0.0 {
+                    format!("{}*a", number(coefficient))
+                } else {
+                    with_constant(format!("{}*a", number(coefficient)))
+                }
+            };
+            let mut g = geometry.clone();
+            if current_controlled {
+                let control_id = element
+                    .control_element_id
+                    .as_deref()
+                    .ok_or_else(|| "missing controlling voltage-source reference".to_string())?;
+                let source = elements
+                    .iter()
+                    .find(|candidate| candidate.id == control_id)
+                    .ok_or_else(|| {
+                        "controlling voltage-source reference does not exist".to_string()
+                    })?;
+                if !matches!(source.kind.as_str(), "voltage_source" | "vcvs") {
+                    return Err(
+                        "controlling reference must be a voltage source or VCVS".to_string()
+                    );
+                }
+                let source_posts = post_points(source)?;
+                let control_posts = controlled_current_input_posts(element)?;
+                if source_posts.get(..2) != Some(&control_posts[..]) {
+                    return Err("current-control pins must coincide with the referenced voltage source or VCVS output pins in the same orientation".to_string());
+                }
+                // CircuitJS resolves the current input from this flag and the
+                // chip's A+/A- pins, so retain the reference's SPICE-style mode.
+                g.flags |= 2;
+            }
+            Ok(attrs(
+                match element.kind.as_str() {
+                    "vcvs" => "VCVS",
+                    "vccs" => "VCCS",
+                    "ccvs" => "CCVS",
+                    _ => "CCCS",
+                },
+                &g,
+                &[("ic", "2".to_string()), ("ex", expression)],
+            ))
+        }
         "wire" => Ok(attrs("w", geometry, &[])),
         "ground" => Ok(attrs("g", geometry, &[])),
         "resistor" => numeric(
@@ -280,19 +384,32 @@ fn encode_element(element: &CircuitElement, geometry: &Geometry) -> Result<Strin
         }
         "inductor" => {
             let mut g = geometry.clone();
-            g.flags = (g.flags & !2) | if p("integration_mode", 0.0)? == 1.0 { 2 } else { 0 };
-            Ok(attrs("l", &g, &[
-                attr_num("l", positive(p("inductance_h", 1e-3)?, "inductance")?),
-                attr_num("ic", p("initial_current_a", 0.0)?),
-                attr_num("isat", p("saturation_current_a", 0.0)?),
-            ]))
+            g.flags = (g.flags & !2)
+                | if p("integration_mode", 0.0)? == 1.0 {
+                    2
+                } else {
+                    0
+                };
+            Ok(attrs(
+                "l",
+                &g,
+                &[
+                    attr_num("l", positive(p("inductance_h", 1e-3)?, "inductance")?),
+                    attr_num("ic", p("initial_current_a", 0.0)?),
+                    attr_num("isat", p("saturation_current_a", 0.0)?),
+                ],
+            ))
         }
         "diode" | "led" | "zener" => {
             let model = matching_preset(&element.kind, element);
             let defaults = models::model_spec(&element.kind).unwrap().default_params();
             let mut custom_definition = String::new();
             let xml_model = if let Some(model) = model {
-                if model.starts_with("default") { "default".to_string() } else { model.to_string() }
+                if model.starts_with("default") {
+                    "default".to_string()
+                } else {
+                    model.to_string()
+                }
             } else {
                 if element.params.keys().any(|key| !defaults.contains_key(key)) {
                     return Err(format!("{} has unknown model parameters", element.kind));
@@ -300,7 +417,9 @@ fn encode_element(element: &CircuitElement, geometry: &Geometry) -> Result<Strin
                 let mut model_values = Vec::new();
                 for spec in models::model_spec(&element.kind).unwrap().params {
                     let value = p(spec.key, *defaults.get(spec.key).unwrap())?;
-                    if let Some(reason) = models::check_model_param_value(&element.kind, spec, value) {
+                    if let Some(reason) =
+                        models::check_model_param_value(&element.kind, spec, value)
+                    {
                         return Err(format!("{}: {reason}", spec.key));
                     }
                     model_values.push((spec.key, value));
@@ -309,14 +428,42 @@ fn encode_element(element: &CircuitElement, geometry: &Geometry) -> Result<Strin
                 custom_definition = format!(
                     "  <dm nm=\"{}\" f=\"0\" is=\"{}\" rs=\"{}\" n=\"{}\" bv=\"{}\"/>\n",
                     escape(&name),
-                    number(model_values.iter().find(|(key, _)| *key == "is_a").unwrap().1),
-                    number(model_values.iter().find(|(key, _)| *key == "series_resistance_ohm").unwrap().1),
-                    number(model_values.iter().find(|(key, _)| *key == "emission").unwrap().1),
-                    number(model_values.iter().find(|(key, _)| *key == "breakdown_v").unwrap().1),
+                    number(
+                        model_values
+                            .iter()
+                            .find(|(key, _)| *key == "is_a")
+                            .unwrap()
+                            .1
+                    ),
+                    number(
+                        model_values
+                            .iter()
+                            .find(|(key, _)| *key == "series_resistance_ohm")
+                            .unwrap()
+                            .1
+                    ),
+                    number(
+                        model_values
+                            .iter()
+                            .find(|(key, _)| *key == "emission")
+                            .unwrap()
+                            .1
+                    ),
+                    number(
+                        model_values
+                            .iter()
+                            .find(|(key, _)| *key == "breakdown_v")
+                            .unwrap()
+                            .1
+                    ),
                 );
                 name
             };
-            let xml_model = if xml_model.starts_with("default") { "default" } else { &xml_model };
+            let xml_model = if xml_model.starts_with("default") {
+                "default"
+            } else {
+                &xml_model
+            };
             let mut values = vec![("mo", xml_model.to_string())];
             if element.kind == "zener" {
                 if let Some(value) = element.params.get("breakdown_v") {
@@ -336,7 +483,10 @@ fn encode_element(element: &CircuitElement, geometry: &Geometry) -> Result<Strin
                     values.push((attribute, number(value)));
                 }
                 let max_current = positive(
-                    p("max_brightness_current_a", *defaults.get("max_brightness_current_a").unwrap())?,
+                    p(
+                        "max_brightness_current_a",
+                        *defaults.get("max_brightness_current_a").unwrap(),
+                    )?,
                     "maximum-brightness current",
                 )?;
                 values.push(("mbc", number(max_current)));
@@ -356,13 +506,153 @@ fn encode_element(element: &CircuitElement, geometry: &Geometry) -> Result<Strin
             Ok(format!("{custom_definition}{element_xml}"))
         }
         "tunnel_diode" => Ok(attrs("TunnelDiode", geometry, &[])),
+        "analog_switch_spst" | "analog_switch_spdt" => {
+            let ron = positive(p("on_resistance_ohm", 1.0)?, "switch on resistance")?;
+            let roff = positive(p("off_resistance_ohm", 1e9)?, "switch off resistance")?;
+            let on = p("threshold_on_v", 2.0)?;
+            let off = p("threshold_off_v", 0.8)?;
+            if !on.is_finite() || on != off {
+                return Err(
+                    "CircuitJS uses one analog-switch threshold; hysteresis cannot be exported"
+                        .to_string(),
+                );
+            }
+            let invert = p("invert_control", 0.0)? == 1.0;
+            let pulldown = p("pulldown", 0.0)? == 1.0;
+            let swap = p("swap_poles", 0.0)? == 1.0;
+            let mut flags = geometry.flags & !3;
+            if if element.kind == "analog_switch_spdt" {
+                invert == swap
+            } else {
+                invert
+            } {
+                flags |= 1;
+            }
+            if pulldown {
+                flags |= 2;
+            }
+            let tag = if element.kind == "analog_switch_spdt" {
+                "as2"
+            } else {
+                "as"
+            };
+            let mut switch_geometry = geometry.clone();
+            switch_geometry.flags = flags;
+            Ok(attrs(
+                tag,
+                &switch_geometry,
+                &[
+                    attr_num("ron", ron),
+                    attr_num("roff", roff),
+                    attr_num("th", on),
+                ],
+            ))
+        }
+        "analog_mux_2to1_single_ended"
+        | "analog_mux_4to1"
+        | "analog_mux_8to1"
+        | "analog_mux_16to1"
+        | "analog_mux_32to1"
+        | "analog_mux_64to1" => {
+            let ron = positive(p("on_resistance_ohm", 1.0)?, "mux on resistance")?;
+            let roff = positive(p("off_resistance_ohm", 1e9)?, "mux off resistance")?;
+            let on = p("threshold_on_v", 2.0)?;
+            let off = p("threshold_off_v", 0.8)?;
+            if !on.is_finite() || on != off {
+                return Err(
+                    "CircuitJS uses one analog-mux threshold; hysteresis cannot be exported"
+                        .to_string(),
+                );
+            }
+            let select_bits = match element.kind.as_str() {
+                "analog_mux_16to1" => "4",
+                "analog_mux_32to1" => "5",
+                "analog_mux_64to1" => "6",
+                "analog_mux_8to1" => "3",
+                "analog_mux_2to1_single_ended" => "1",
+                _ => "2",
+            };
+            Ok(attrs(
+                "AnalogMux",
+                geometry,
+                &[
+                    ("sb", select_bits.to_string()),
+                    attr_num("ron", ron),
+                    attr_num("rof", roff),
+                    attr_num("thr", on),
+                ],
+            ))
+        }
+        "delay_buffer" => {
+            let delay = non_negative(p("delay_s", 0.001)?, "delay")?;
+            let threshold = p("threshold_v", 2.5)?;
+            let high_voltage = non_negative(p("high_voltage_v", 5.0)?, "high voltage")?;
+            Ok(attrs(
+                "DelayBuffer",
+                geometry,
+                &[
+                    attr_num("dl", delay),
+                    attr_num("th", threshold),
+                    attr_num("hv", high_voltage),
+                ],
+            ))
+        }
+        "phototransistor_opto" => {
+            let ctr = positive(p("current_transfer_ratio", 1.0)?, "optocoupler CTR")?;
+            Ok(attrs("Optocoupler", geometry, &[attr_num("ctr", ctr)]))
+        }
+        "current_conveyor" => {
+            let gain = p("gain", 1.0)?;
+            if gain.abs() > 1e6 {
+                return Err("current-conveyor gain magnitude exceeds 1e6".to_string());
+            }
+            Ok(attrs("CC2", geometry, &[attr_num("ga", gain)]))
+        }
+        "timer_555" => {
+            require_default_parameters(element, &[])?;
+            Ok(attrs("Timer", geometry, &[]))
+        }
+        "opamp" => {
+            require_default_parameters(
+                element,
+                &[
+                    "output_resistance_ohm",
+                    "gain_bandwidth_hz",
+                    "slew_rate_v_per_s",
+                    "invert_inputs",
+                ],
+            )?;
+            let max_output = p("output_max_v", 15.0)?;
+            let min_output = p("output_min_v", -15.0)?;
+            let gain = p("open_loop_gain", 100_000.0)?;
+            if min_output >= max_output || !(0.0..=1e6).contains(&gain) || gain == 0.0 {
+                return Err("op-amp limits or gain are outside the CircuitJS format".to_string());
+            }
+            Ok(attrs(
+                "OpAmp",
+                geometry,
+                &[
+                    attr_num("ma", max_output),
+                    attr_num("mi", min_output),
+                    attr_num("ga", gain),
+                ],
+            ))
+        }
         "switch" => {
             let closed = p("closed", 0.0)?;
             if closed != 0.0 && closed != 1.0 {
                 return Err("switch closed state must be 0 or 1".to_string());
             }
             let mut values = vec![("p", if closed == 1.0 { "0" } else { "1" }.to_string())];
-            values.push(("mm", if p("momentary", 0.0)? == 1.0 { "true" } else { "false" }.to_string()));
+            values.push((
+                "mm",
+                if p("momentary", 0.0)? == 1.0 {
+                    "true"
+                } else {
+                    "false"
+                }
+                .to_string(),
+            ));
             if let Some(resistance) = element.params.get("resistance_ohm") {
                 if !resistance.is_finite() || *resistance <= 0.0 {
                     return Err("switch resistance must be positive and finite".to_string());
@@ -383,7 +673,17 @@ fn encode_element(element: &CircuitElement, geometry: &Geometry) -> Result<Strin
                 ("ra", number(ratio)),
                 ("co", number(coupling)),
                 ("c0", number(p("initial_primary_current_a", 0.0)?)),
-                ("c1", number(p("initial_secondary_current_a", 0.0)? * if p("reverse_polarity", 0.0)? == 1.0 { -1.0 } else { 1.0 })),
+                (
+                    "c1",
+                    number(
+                        p("initial_secondary_current_a", 0.0)?
+                            * if p("reverse_polarity", 0.0)? == 1.0 {
+                                -1.0
+                            } else {
+                                1.0
+                            },
+                    ),
+                ),
             ];
             let flags = (geometry.flags & !(2 | 4))
                 | if binary(p("backward_euler", 0.0)?, "backward_euler")? {
@@ -494,10 +794,19 @@ fn encode_element(element: &CircuitElement, geometry: &Geometry) -> Result<Strin
             let pnp = binary(pnp, "BJT polarity")?;
             let model = custom_bjt_model(element)?;
             let mut attributes = vec![
-                ("pn", if pnp { "-1".to_string() } else { "1".to_string() }),
+                (
+                    "pn",
+                    if pnp {
+                        "-1".to_string()
+                    } else {
+                        "1".to_string()
+                    },
+                ),
                 ("be", number(positive(p("beta", 100.0)?, "BJT beta")?)),
             ];
-            if let Some((name, _)) = model { attributes.push(("mo", name)); }
+            if let Some((name, _)) = model {
+                attributes.push(("mo", name));
+            }
             Ok(attrs("t", geometry, &attributes))
         }
         "mosfet" | "mosfet_body" => {
@@ -617,7 +926,7 @@ pub fn export_xml(document: &CircuitDocument) -> XmlExport {
             });
             continue;
         }
-        match encode_element(element, geometry) {
+        match encode_element(element, geometry, &document.elements) {
             Ok(line) => {
                 if let Ok(Some((_, model))) = custom_bjt_model(element) {
                     text.push_str(&model);
@@ -680,6 +989,7 @@ mod tests {
             }),
             winding_description: description.map(str::to_string),
             relay_id: None,
+            control_element_id: None,
         }
     }
 
@@ -756,24 +1066,42 @@ mod tests {
     #[test]
     fn inductor_initial_current_integration_and_saturation_round_trip() {
         for mode in [0.0, 1.0] {
-            let mut inductor = element("l1", "inductor", None, &[
-                ("inductance_h", 0.1), ("initial_current_a", -0.3),
-                ("integration_mode", mode),
-            ]);
+            let mut inductor = element(
+                "l1",
+                "inductor",
+                None,
+                &[
+                    ("inductance_h", 0.1),
+                    ("initial_current_a", -0.3),
+                    ("integration_mode", mode),
+                ],
+            );
             inductor.geometry.as_mut().unwrap().flags = if mode == 0.0 { 2 } else { 0 };
             let mut document = CircuitDocument {
-                elements: vec![inductor], ..CircuitDocument::default()
+                elements: vec![inductor],
+                ..CircuitDocument::default()
             };
             let exported = export_xml(&document);
             assert!(exported.skipped.is_empty());
             let imported = crate::xml_import::parse_xml_import(&exported.text).unwrap();
-            assert_eq!(imported.document.elements[0].params["initial_current_a"], -0.3);
-            assert_eq!(imported.document.elements[0].params["integration_mode"], mode);
-            document.elements[0].params.insert("saturation_current_a".to_string(), 0.5);
+            assert_eq!(
+                imported.document.elements[0].params["initial_current_a"],
+                -0.3
+            );
+            assert_eq!(
+                imported.document.elements[0].params["integration_mode"],
+                mode
+            );
+            document.elements[0]
+                .params
+                .insert("saturation_current_a".to_string(), 0.5);
             let exported = export_xml(&document);
             assert!(exported.skipped.is_empty());
             let imported = crate::xml_import::parse_xml_import(&exported.text).unwrap();
-            assert_eq!(imported.document.elements[0].params["saturation_current_a"], 0.5);
+            assert_eq!(
+                imported.document.elements[0].params["saturation_current_a"],
+                0.5
+            );
         }
     }
 
@@ -844,6 +1172,119 @@ mod tests {
     }
 
     #[test]
+    fn controlled_source_xml_round_trip_preserves_gain_signs_and_branch_link() {
+        let mut source = element("sense", "voltage_source", None, &[("voltage_v", 1.0)]);
+        source.geometry = Some(Geometry {
+            x1: 100,
+            y1: 100,
+            x2: 100,
+            y2: 132,
+            flags: 0,
+        });
+        source.nodes = vec!["sense+".into(), "sense-".into()];
+
+        let mut vcvs = element("vcvs", "vcvs", None, &[("gain", 2.0), ("offset_v", 1.25)]);
+        vcvs.geometry.as_mut().unwrap().x1 = 300;
+        vcvs.nodes = vec!["vo+".into(), "vo-".into(), "in+".into(), "in-".into()];
+        let mut vccs = element("vccs", "vccs", None, &[("gain", -0.5), ("offset_a", 0.02)]);
+        vccs.geometry.as_mut().unwrap().x1 = 400;
+        vccs.nodes = vec!["io+".into(), "io-".into(), "cin+".into(), "cin-".into()];
+
+        let current_geometry = Geometry {
+            x1: 100,
+            y1: 100,
+            x2: 164,
+            y2: 100,
+            flags: 0,
+        };
+        let mut ccvs = element("ccvs", "ccvs", None, &[("gain", 4.0), ("offset_v", -3.0)]);
+        ccvs.geometry = Some(current_geometry.clone());
+        ccvs.nodes = vec!["co+".into(), "co-".into()];
+        ccvs.control_element_id = Some("sense".into());
+        let mut cccs = element("cccs", "cccs", None, &[("gain", -3.0), ("offset_a", -0.04)]);
+        cccs.geometry = Some(current_geometry);
+        cccs.nodes = vec!["ci+".into(), "ci-".into()];
+        cccs.control_element_id = Some("sense".into());
+
+        let document = CircuitDocument {
+            elements: vec![source, vcvs, vccs, ccvs, cccs],
+            ..CircuitDocument::default()
+        };
+        let exported = export_xml(&document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported.text.contains("<VCVS "));
+        assert!(exported.text.contains("<VCCS "));
+        assert!(exported.text.contains("<CCVS "));
+        assert!(exported.text.contains("<CCCS "));
+        assert!(exported.text.contains("ex=\"4.0*a-3.0\""));
+
+        let imported = crate::xml_import::parse_xml_import(&exported.text).unwrap();
+        assert!(
+            imported.unsupported.is_empty(),
+            "{:?}",
+            imported.unsupported
+        );
+        let params_by_kind: HashMap<_, _> = imported
+            .document
+            .elements
+            .iter()
+            .filter(|item| matches!(item.kind.as_str(), "vcvs" | "vccs" | "ccvs" | "cccs"))
+            .map(|item| (item.kind.as_str(), item))
+            .collect();
+        assert_eq!(params_by_kind["vcvs"].params["gain"], 2.0);
+        assert_eq!(params_by_kind["vcvs"].params["offset_v"], 1.25);
+        assert_eq!(params_by_kind["vccs"].params["gain"], -0.5);
+        assert_eq!(params_by_kind["vccs"].params["offset_a"], 0.02);
+        assert_eq!(params_by_kind["ccvs"].params["gain"], 4.0);
+        assert_eq!(params_by_kind["ccvs"].params["offset_v"], -3.0);
+        assert_eq!(params_by_kind["cccs"].params["gain"], -3.0);
+        assert_eq!(params_by_kind["cccs"].params["offset_a"], -0.04);
+        assert_eq!(
+            params_by_kind["ccvs"].control_element_id.as_deref(),
+            Some("e1")
+        );
+        assert_eq!(
+            params_by_kind["cccs"].control_element_id.as_deref(),
+            Some("e1")
+        );
+    }
+
+    #[test]
+    fn controlled_current_xml_export_skips_a_geometrically_unlinked_reference() {
+        let mut source = element("sense", "voltage_source", None, &[("voltage_v", 1.0)]);
+        source.geometry = Some(Geometry {
+            x1: 100,
+            y1: 100,
+            x2: 100,
+            y2: 132,
+            flags: 0,
+        });
+        let mut ccvs = element("ccvs", "ccvs", None, &[("gain", 1.0)]);
+        ccvs.geometry = Some(Geometry {
+            x1: 200,
+            y1: 100,
+            x2: 264,
+            y2: 100,
+            flags: 0,
+        });
+        ccvs.control_element_id = Some("sense".into());
+        let document = CircuitDocument {
+            elements: vec![source, ccvs],
+            ..CircuitDocument::default()
+        };
+
+        let exported = export_xml(&document);
+        assert_eq!(exported.skipped.len(), 1);
+        assert_eq!(exported.skipped[0].id, "ccvs");
+        assert!(
+            exported.skipped[0].reason.contains("must coincide"),
+            "{}",
+            exported.skipped[0].reason
+        );
+        assert!(!exported.text.contains("<CCVS "));
+    }
+
+    #[test]
     fn xml_import_supported_kinds_are_exported_or_explicitly_skipped() {
         let kinds = [
             "wire",
@@ -865,6 +1306,7 @@ mod tests {
             "tapped_transformer",
             "custom_transformer",
             "transmission_line",
+            "delay_buffer",
             "diode",
             "led",
             "zener",
@@ -907,6 +1349,7 @@ mod tests {
                     }),
                     winding_description,
                     relay_id: None,
+                    control_element_id: None,
                 }
             })
             .collect();
