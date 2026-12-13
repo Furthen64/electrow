@@ -6,6 +6,7 @@ import {
   GRID,
   nodeId,
 } from "../web/js/circuit.js";
+import { PALETTE } from "../web/js/editor.js";
 
 let failures = 0;
 function check(name, cond, detail = "") {
@@ -234,6 +235,38 @@ check("insertCopies originals intact", doc.find(r).x === 100 && doc.find(r).y ==
     commands.length === 1 && commands[0].command === "winding_description_edit",
   );
   check("winding edit carries new terminal list", commands[0]?.args.nodes.length === 4);
+}
+
+{
+  const issues = [];
+  for (const { label, kind, defaults } of PALETTE) {
+    for (let x = -4 * GRID; x <= 4 * GRID; x += GRID) {
+      for (let y = -4 * GRID; y <= 4 * GRID; y += GRID) {
+        const document = new CircuitDocument();
+        const id = document.add(kind, x, y, x + 5 * GRID, y, null, defaults);
+        const verify = (elementId, operation) => {
+          const element = document.find(elementId);
+          const points = terminalPoints(element);
+          const distinct = new Set(points.map((point) => `${point.x},${point.y}`));
+          if (!points.length || points.some((point) => point.x % GRID || point.y % GRID) ||
+              distinct.size !== points.length || new Set(element.nodes).size !== points.length) {
+            issues.push(`${label} at (${x}, ${y}) after ${operation}`);
+          }
+        };
+        verify(id, "placement");
+        const [copy] = document.duplicateSelection([id], 8 * GRID, 8 * GRID);
+        verify(copy, "duplicate");
+        document.move(id, GRID, GRID);
+        verify(id, "move");
+        document.rotateSelection([id]);
+        verify(id, "rotate");
+        document.mirrorSelection([id], "vertical");
+        verify(id, "mirror");
+      }
+    }
+  }
+  check("all palette pin layouts stay distinct and on grid through placement, duplication, move, rotation and mirror",
+    issues.length === 0, issues.slice(0, 10).join("; "));
 }
 
 console.log(failures ? `${failures} FAILURES` : "ALL OK");

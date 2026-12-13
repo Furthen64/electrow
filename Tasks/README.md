@@ -44,6 +44,7 @@ Current list of tasks:
 | [24. Audio, data and embedding](24-audio-data-and-embedding.md) | No capture/playback, sampled inputs or embedding API | Use 14 for acquisition and 17 for input timing |
 | [25. Solver scaling and regression coverage](25-solver-scaling-and-regression-coverage.md) | Larger circuits hit dense-solver costs. New component families need numerical coverage | Extend fixtures and benchmarks alongside model work. Measure before selecting optimizations |
 | [26. Run gate and animations](26-run-gate-and-animations.md) | Complete — Run refuses to start with an open loop, auto-pause and animations stop | Gate Run on open-loop diagnostics and stop animations on failure |
+| [27. Component pin alignment](27-component-pin-alignment.md) | All 85 entries align on new placement. Existing layouts use saved geometry | Use Task 13 geometry and wiring workflows to verify fixes |
 
 ## Implementation boundaries
 

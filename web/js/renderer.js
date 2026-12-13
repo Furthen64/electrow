@@ -209,7 +209,7 @@ export class SchematicView {
       }
     }
     if (this.placement) {
-      const point = this.snapToTerminal(world);
+      const point = this.snapToTerminal(world, null, true);
       const kind = this.placement.kind;
       const defaults = this.placement.defaults ? { ...this.placement.defaults } : null;
       this.placement = null;
@@ -566,7 +566,8 @@ export class SchematicView {
       ctx.restore();
     }
     if (this.placement && this.pointerWorld) {
-      const point = this.snapToTerminal(this.pointerWorld);
+      const terminal = this.snapToTerminal(this.pointerWorld, null, true);
+      const point = { x: snap(terminal.x), y: snap(terminal.y) };
       const kind = this.placement.kind;
       const ghost = {
         id: "__placement",

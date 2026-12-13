@@ -7,7 +7,7 @@
 //! substituted. Every record it writes re-imports to the same parameters.
 
 use crate::circuit_doc::{CircuitDocument, CircuitElement, Geometry};
-use crate::import_common::{vcvs_for_circuitjs, CONTROLLED_CHIP_FLIP_FLAGS};
+use crate::import_common::{element_for_circuitjs, CONTROLLED_CHIP_FLIP_FLAGS};
 use crate::models;
 use std::collections::HashMap;
 
@@ -1327,8 +1327,8 @@ pub fn export_falstad_text(document: &CircuitDocument) -> FalstadExport {
     let mut skipped = Vec::new();
 
     for element in &document.elements {
-        let grid_chip = vcvs_for_circuitjs(element);
-        let element = grid_chip.as_ref().map_or(element, |(chip, _)| chip);
+        let grid_element = element_for_circuitjs(element);
+        let element = grid_element.as_ref().map_or(element, |(chip, _)| chip);
         match emit_element_line(element, &document.elements) {
             Ok(line) => {
                 if let Ok(Some((_, model_line))) = custom_diode_model_line(element) {
@@ -1338,7 +1338,7 @@ pub fn export_falstad_text(document: &CircuitDocument) -> FalstadExport {
                     lines.push(model_line);
                 }
                 lines.push(line);
-                if let Some((_, leads)) = grid_chip {
+                if let Some((_, leads)) = grid_element {
                     lines.extend(leads.into_iter().map(|g| format!(
                         "w {} {} {} {} 0", g.x1, g.y1, g.x2, g.y2
                     )));

@@ -1,4 +1,4 @@
-import { GRID, snap, nodeId, formatEngineering, parseEngineering, customTransformerTerminalNames } from "./circuit.js";
+import { GRID, snap, nodeId, formatEngineering, parseEngineering, customTransformerTerminalNames, placementFlags, terminalPoints } from "./circuit.js";
 
 export const PALETTE = [
   { label: "NPN", group: "Common", kind: "bjt", defaults: { pnp: 0 } },
@@ -58,6 +58,7 @@ export const PALETTE = [
   { label: "CCII+", group: "Sources", kind: "current_conveyor", defaults: { gain: 1 } },
   { label: "CCII−", group: "Sources", kind: "current_conveyor", defaults: { gain: -1 } },
   { label: "OTA", group: "Sources", kind: "ota", defaults: {} },
+  { label: "CircuitJS OTA (five-pin)", group: "Sources", kind: "ota_circuitjs", defaults: {} },
   { label: "Norton amplifier", group: "Sources", kind: "norton_amp", defaults: {} },
   { label: "555 timer", group: "Sources", kind: "timer_555", defaults: {} },
   { label: "Monostable", group: "Sources", kind: "monostable", defaults: {} },
@@ -71,6 +72,7 @@ export const PALETTE = [
   { label: "Analog switch (SPST)", group: "Sources", kind: "analog_switch_spst", defaults: {} },
   { label: "Analog switch (SPDT)", group: "Sources", kind: "analog_switch_spdt", defaults: {} },
   { label: "Analog multiplexer (2:1)", group: "Sources", kind: "analog_mux_2to1", defaults: {} },
+  { label: "Analog multiplexer (2:1, single-ended)", group: "Sources", kind: "analog_mux_2to1_single_ended", defaults: {} },
   { label: "Analog multiplexer (4:1)", group: "Sources", kind: "analog_mux_4to1", defaults: {} },
   { label: "Analog multiplexer (8:1)", group: "Sources", kind: "analog_mux_8to1", defaults: {} },
   { label: "Analog multiplexer (16:1)", group: "Sources", kind: "analog_mux_16to1", defaults: {} },
@@ -171,10 +173,14 @@ export class Editor {
       const snappedY = snap(y);
       const snappedX2 = snap(x2);
       const snappedY2 = snap(y2);
-      const explicit = this.document.nodesFor(kind, snappedX, snappedY, snappedX2, snappedY2);
-      if (snapInfo?.nodeId && explicit.length) {
-        // The VCVS placement anchor is its first control input.
-        explicit[kind === "vcvs" ? 2 : 0] = snapInfo.nodeId;
+      const explicit = [];
+      if (snapInfo?.nodeId) {
+        const posts = terminalPoints({
+          kind, x: snappedX, y: snappedY, x2: snappedX2, y2: snappedY2,
+          flags: placementFlags(kind), params: defaults,
+        });
+        const index = posts.findIndex((post) => post.x === snapInfo.x && post.y === snapInfo.y);
+        if (index >= 0) explicit[index] = snapInfo.nodeId;
       }
       const id = this.document.add(kind, snappedX, snappedY, snappedX2, snappedY2, null, defaults, explicit);
       if (!id) {

@@ -3,7 +3,6 @@ import {
   parseCustomWindingDescription,
   controlledSourceBodyBox,
   terminalPoints,
-  transformerPosts,
 } from "./circuit.js";
 const COLORS = {
   wire: "#93a4bb",
@@ -1022,7 +1021,7 @@ const symbols = {
     label(ctx, "OPTO", cx, cy + 36, c);
   },
   transformer(ctx, element) {
-    const posts = transformerPosts(element);
+    const posts = terminalPoints(element);
     const color = COLORS.transformer;
     const first = {
       x: (posts[0].x + posts[2].x) / 2,

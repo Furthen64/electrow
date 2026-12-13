@@ -3,7 +3,7 @@
 //! importers so both produce identical documents for equivalent files.
 
 use crate::circuit_doc::{CircuitElement, Geometry};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const MAX_COORD: i64 = 1_000_000;
 
@@ -473,31 +473,45 @@ pub(crate) fn potentiometer_geometry(
 }
 
 pub(crate) const CONTROLLED_CHIP_FLIP_FLAGS: u32 = (1 << 10) | (1 << 11) | (1 << 12);
-const VCVS_GRID_PINS: u32 = 1 << 16;
+const GRID_PINS: u32 = 1 << 16;
 
 /// CircuitJS uses its own pin spacing. Bridge displaced pins back to their
 /// Electrow grid positions with short wires in the exported schematic.
-pub(crate) fn vcvs_for_circuitjs(
+pub(crate) fn element_for_circuitjs(
     element: &CircuitElement,
 ) -> Option<(CircuitElement, Vec<Geometry>)> {
     let geometry = element.geometry.as_ref()?;
-    if element.kind != "vcvs" || geometry.flags & VCVS_GRID_PINS == 0 {
-        return None;
-    }
-    let input_count = element.params.get("input_count").copied().unwrap_or(2.0);
-    if !(1.0..=8.0).contains(&input_count) || input_count.fract() != 0.0 {
+    if geometry.flags & GRID_PINS == 0 {
         return None;
     }
     let mut chip = element.clone();
     chip.geometry = Some(Geometry {
-        flags: geometry.flags & !VCVS_GRID_PINS,
+        flags: geometry.flags & !GRID_PINS,
         ..geometry.clone()
     });
-    let snap = |value: i64| (value + 10).div_euclid(20) * 20;
-    let leads = post_points(&chip).ok()?
-        .into_iter()
-        .filter_map(|(x1, y1)| {
-            let (x2, y2) = (snap(x1), snap(y1));
+    let mut posts = post_points(&chip).ok()?;
+    let hidden_control = matches!(chip.kind.as_str(), "analog_switch_spst" | "analog_switch_spdt");
+    if hidden_control {
+        let control = posts.pop()?;
+        // Electrow exposes the control reference as a pin while CircuitJS
+        // grounds it internally. Reserve its grid location during placement.
+        posts.insert(0, control);
+        let reference = if geometry.y1 == geometry.y2 {
+            (control.0 + 16, control.1)
+        } else {
+            (control.0, control.1 + 16)
+        };
+        posts.insert(1, reference);
+    }
+    let leads = posts
+        .iter()
+        .copied()
+        .zip(grid_posts(&posts))
+        .enumerate()
+        .filter_map(|(index, ((x1, y1), (x2, y2)))| {
+            if hidden_control && index == 1 {
+                return None;
+            }
             ((x1, y1) != (x2, y2)).then_some(Geometry {
                 x1,
                 y1,
@@ -508,6 +522,50 @@ pub(crate) fn vcvs_for_circuitjs(
         })
         .collect();
     Some((chip, leads))
+}
+
+fn grid_posts(posts: &[(i64, i64)]) -> Vec<(i64, i64)> {
+    // Match the schematic editor's terminal assignment, including ties.
+    const GRID: i64 = 20;
+    let snap = |value: i64| (value + GRID / 2).div_euclid(GRID) * GRID;
+    let mut locations: HashMap<_, _> = posts
+        .iter()
+        .copied()
+        .filter(|&(x, y)| x % GRID == 0 && y % GRID == 0)
+        .map(|point| (point, point))
+        .collect();
+    let mut occupied: HashSet<_> = locations.keys().copied().collect();
+    posts
+        .iter()
+        .map(|&point| {
+            if let Some(&location) = locations.get(&point) {
+                return location;
+            }
+            let (x, y) = (snap(point.0), snap(point.1));
+            let mut best = (x, y);
+            let mut distance = i64::MAX;
+            let mut radius: i64 = 0;
+            while (radius * GRID - GRID / 2).max(0).pow(2) <= distance {
+                for dx in -radius..=radius {
+                    for dy in -radius..=radius {
+                        if dx.abs().max(dy.abs()) != radius {
+                            continue;
+                        }
+                        let candidate = (x + dx * GRID, y + dy * GRID);
+                        let next = (candidate.0 - point.0).pow(2) + (candidate.1 - point.1).pow(2);
+                        if next < distance && !occupied.contains(&candidate) {
+                            best = candidate;
+                            distance = next;
+                        }
+                    }
+                }
+                radius += 1;
+            }
+            locations.insert(point, best);
+            occupied.insert(best);
+            best
+        })
+        .collect()
 }
 
 fn controlled_chip_spacing(geometry: &Geometry, allowed_flags: u32) -> Result<i64, String> {
@@ -1169,9 +1227,13 @@ pub(crate) fn post_points(element: &CircuitElement) -> Result<Vec<(i64, i64)>, S
             ])
         }
         "vcvs" | "vccs" => {
-            let grid_flag = if element.kind == "vcvs" { VCVS_GRID_PINS } else { 0 };
+            let grid_flag = if element.kind == "vcvs" { GRID_PINS } else { 0 };
             controlled_chip_spacing(geometry, 1 | grid_flag)?;
-            let input_count = element.params.get("input_count").copied().unwrap_or(2.0) as usize;
+            let input_count = element.params.get("input_count").copied().unwrap_or(2.0);
+            if !(1.0..=8.0).contains(&input_count) || input_count.fract() != 0.0 {
+                return Err("unsupported controlled-source input count".to_string());
+            }
+            let input_count = input_count as usize;
             // CircuitJS VCVS/VCCS pin order is A, B, C+, C-. Electrow's
             // four-terminal controlled sources order output pins first.
             let chip_height = input_count.max(2) as i64;

@@ -2,7 +2,7 @@
 
 use crate::circuit_doc::{CircuitDocument, CircuitElement, Geometry};
 use crate::import_common::{
-    controlled_current_input_posts, post_points, vcvs_for_circuitjs, CONTROLLED_CHIP_FLIP_FLAGS,
+    controlled_current_input_posts, post_points, element_for_circuitjs, CONTROLLED_CHIP_FLIP_FLAGS,
 };
 use crate::models;
 
@@ -1038,8 +1038,8 @@ pub fn export_xml(document: &CircuitDocument) -> XmlExport {
             .to_string(),
     ];
     for element in &document.elements {
-        let grid_chip = vcvs_for_circuitjs(element);
-        let element = grid_chip.as_ref().map_or(element, |(chip, _)| chip);
+        let grid_element = element_for_circuitjs(element);
+        let element = grid_element.as_ref().map_or(element, |(chip, _)| chip);
         let Some(geometry) = &element.geometry else {
             skipped.push(SkippedElement {
                 id: element.id.clone(),
@@ -1072,7 +1072,7 @@ pub fn export_xml(document: &CircuitDocument) -> XmlExport {
                     ));
                 }
                 text.push_str(&line);
-                if let Some((_, leads)) = grid_chip {
+                if let Some((_, leads)) = grid_element {
                     for lead in leads {
                         text.push_str(&attrs("w", &lead, &[]));
                     }

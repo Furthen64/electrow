@@ -1,10 +1,18 @@
 export const GRID = 20;
 // Persist the placement layout separately from CircuitJS's chip flags.
-const VCVS_GRID_PINS = 1 << 16;
+const GRID_PINS = 1 << 16;
+const gridPinKinds = new Set([
+  "vcvs", "vccs", "ccvs", "cccs", "current_conveyor", "ota_circuitjs",
+  "timer_555", "phase_comparator", "vco", "opamp", "opamp_powered",
+  "analog_switch_spst", "analog_switch_spdt", "analog_mux_2to1",
+  "analog_mux_2to1_single_ended", "analog_mux_4to1", "analog_mux_8to1",
+  "analog_mux_16to1", "analog_mux_32to1", "analog_mux_64to1",
+  "transformer", "tapped_transformer", "custom_transformer", "transmission_line",
+  "potentiometer",
+]);
 
 export function placementFlags(kind) {
-  if (kind === "vcvs") return VCVS_GRID_PINS;
-  return kind === "timer_555" ? 6 : 0;
+  return (gridPinKinds.has(kind) ? GRID_PINS : 0) | (kind === "timer_555" ? 6 : 0);
 }
 
 export function snap(value) {
@@ -259,6 +267,48 @@ function currentConveyorPosts(element) {
 }
 
 export function terminalPoints(element) {
+  const points = referenceTerminalPoints(element);
+  if (((element.flags ?? element.geometry?.flags ?? 0) & GRID_PINS) === 0) return points;
+
+  // Keep exact grid posts in place, then assign each remaining distinct
+  // post to the nearest available intersection. Coincident reference
+  // posts (such as a 555's hidden pins) keep a shared position.
+  const key = ({ x, y }) => `${x},${y}`;
+  const locations = new Map();
+  const occupied = new Set();
+  for (const point of points) {
+    if (point.x % GRID === 0 && point.y % GRID === 0) {
+      locations.set(key(point), point);
+      occupied.add(key(point));
+    }
+  }
+  return points.map((point) => {
+    const original = key(point);
+    if (locations.has(original)) return locations.get(original);
+    const x = snap(point.x);
+    const y = snap(point.y);
+    let best;
+    let distance = Infinity;
+    for (let radius = 0; Math.max(0, radius * GRID - GRID / 2) ** 2 <= distance; radius += 1) {
+      for (let dx = -radius; dx <= radius; dx += 1) {
+        for (let dy = -radius; dy <= radius; dy += 1) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== radius) continue;
+          const candidate = { x: x + dx * GRID, y: y + dy * GRID };
+          const next = (candidate.x - point.x) ** 2 + (candidate.y - point.y) ** 2;
+          if (next < distance && !occupied.has(key(candidate))) {
+            best = candidate;
+            distance = next;
+          }
+        }
+      }
+    }
+    locations.set(original, best);
+    occupied.add(key(best));
+    return best;
+  });
+}
+
+function referenceTerminalPoints(element) {
   const { kind, x, y, x2, y2 } = element;
   if (kind === "ground") return [{ x, y }];
   if (["vcvs", "vccs"].includes(kind)) {
@@ -602,11 +652,7 @@ function controlledChipPinPost(element, sizeY, side, position) {
   }
   const xa = px + spacing * dx * position + sx;
   const ya = py + spacing * dy * position + sy;
-  const x = xa + spacing * dax;
-  const y = ya + spacing * day;
-  return element.kind === "vcvs" && (flags & VCVS_GRID_PINS) !== 0
-    ? { x: snap(x), y: snap(y) }
-    : { x, y };
+  return { x: xa + spacing * dax, y: ya + spacing * day };
 }
 
 function analogMuxPosts(element, selectBits) {
@@ -1106,11 +1152,6 @@ export class CircuitDocument {
     return this.elements.find((element) => element.id === id);
   }
 
-  nodesFor(kind, x, y, x2, y2) {
-    const element = { kind, x, y, x2, y2, flags: placementFlags(kind) };
-    return terminalPoints(element).map((point) => nodeId(point.x, point.y));
-  }
-
   commit(change) {
     const before = new Map(this.elements.map((element) => [element.id, terminalPoints(element)]));
     const snapshot = clone(this.elements);
@@ -1176,7 +1217,7 @@ export class CircuitDocument {
         y: snap(y),
         x2: snap(x2),
         y2: snap(y2),
-        nodes: explicitNodes ? [...explicitNodes] : this.nodesFor(kind, x, y, x2, y2),
+        nodes: [],
         params: { ...DEFAULT_PARAMS[kind], ...(defaultOverrides || {}) },
         ...(kind === "custom_transformer" ? { winding_description: "1:1" } : {}),
       };
@@ -1270,6 +1311,7 @@ export class CircuitDocument {
         elements.push({
           id: newId,
           kind: element.kind,
+          flags: element.flags ?? element.geometry?.flags ?? placementFlags(element.kind),
           x: snap(element.x + dx),
           y: snap(element.y + dy),
           x2: snap(element.x2 + dx),
@@ -1308,6 +1350,9 @@ export class CircuitDocument {
         element.y = snap(cy + (x1 - cx) * sin + (y1 - cy) * cos);
         element.x2 = snap(cx + (x2 - cx) * cos - (y2 - cy) * sin);
         element.y2 = snap(cy + (x2 - cx) * sin + (y2 - cy) * cos);
+        if (element.kind === "transformer" && sin !== 0) {
+          element.flags = (element.flags ?? element.geometry?.flags ?? 0) ^ 8;
+        }
       }
     });
   }
