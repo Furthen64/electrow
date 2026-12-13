@@ -173,7 +173,8 @@ export class Editor {
       const snappedY2 = snap(y2);
       const explicit = this.document.nodesFor(kind, snappedX, snappedY, snappedX2, snappedY2);
       if (snapInfo?.nodeId && explicit.length) {
-        explicit[0] = snapInfo.nodeId;
+        // The VCVS placement anchor is its first control input.
+        explicit[kind === "vcvs" ? 2 : 0] = snapInfo.nodeId;
       }
       const id = this.document.add(kind, snappedX, snappedY, snappedX2, snappedY2, null, defaults, explicit);
       if (!id) {

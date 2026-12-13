@@ -109,6 +109,16 @@ async function main() {
     await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, pointerType: "mouse" });
     await wait(350);
   };
+  const screenOf = async (wx, wy) => {
+    await evaluate(`document.getElementById('schematic').scrollIntoView({block: 'center', inline: 'center'})`);
+    await wait(100);
+    return evaluate(`(() => {
+      const r = document.getElementById('schematic').getBoundingClientRect();
+      const cam = window.__electrow.view.camera;
+      const zoom = window.__electrow.view.zoom;
+      return { x: r.left + (${wx} - cam.x) * zoom + r.width / 2, y: r.top + (${wy} - cam.y) * zoom + r.height / 2 };
+    })()`);
+  };
   const mouseDrag = async (x, y, toX, toY) => {
     await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, pointerType: "mouse" });
     await wait(50);
@@ -575,16 +585,44 @@ async function main() {
     }
     e.refreshPropertiesPanel();
     terminals = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((node) => node.textContent);
-    return { kinds: items.map((item) => item.kind), nodeCounts: items.map((item) => item.nodes.length), inputCount: vcvs.params.input_count, fields: fields.map((field) => field.dataset.key), terminals };
+    const bodyHit = e.view.findHit({ x: vcvs.x + 48, y: vcvs.y + 32 })?.id === vcvs.id;
+    const { GRID, terminalPoints } = await import("/js/circuit.js");
+    const pins = terminalPoints(vcvs);
+    return { kinds: items.map((item) => item.kind), nodeCounts: items.map((item) => item.nodes.length),
+      inputCount: vcvs.params.input_count, fields: fields.map((field) => field.dataset.key), terminals, bodyHit,
+      pinsOnGrid: pins.length === 5 && pins.every(({ x, y }) => x % GRID === 0 && y % GRID === 0),
+      inputX: vcvs.x, inputY: vcvs.y, outputX: pins[0].x, outputNode: vcvs.nodes[0] };
   })()`);
+  const chip = controlledVoltageChipEditor;
   results.push(report(
-    "Controlled-source placement exposes affine coefficients and input-count editing adds a control pin",
-    controlledVoltageChipEditor.kinds.join(",") === "vcvs,vccs,ccvs,cccs" &&
-      JSON.stringify(controlledVoltageChipEditor.nodeCounts) === JSON.stringify([5, 4, 2, 2]) &&
-      controlledVoltageChipEditor.inputCount === 3 && controlledVoltageChipEditor.fields.includes("input_b_trim") &&
-      controlledVoltageChipEditor.terminals.some((pin) => pin.startsWith("control C:")),
-    JSON.stringify(controlledVoltageChipEditor)
+    "Controlled-source chip body is selectable and VCVS input-count edits keep every pin on the grid",
+    chip.kinds.join(",") === "vcvs,vccs,ccvs,cccs" &&
+      JSON.stringify(chip.nodeCounts) === JSON.stringify([5, 4, 2, 2]) &&
+      chip.inputCount === 3 && chip.fields.includes("input_b_trim") &&
+      chip.terminals.some((pin) => pin.startsWith("control C:")) && chip.bodyHit && chip.pinsOnGrid,
+    JSON.stringify(chip)
   ));
+  await click("tool-wire");
+  const wireStart = await screenOf(chip.inputX + 140, chip.inputY + 20);
+  const wireEnd = await screenOf(chip.outputX, chip.inputY);
+  await mouseClick(wireStart.x, wireStart.y);
+  await mouseClick(wireEnd.x, wireEnd.y);
+  const editorWires = await evaluate(`window.__electrow.editor.document.elements
+    .filter((item) => item.kind === "wire").map((item) => item.nodes)`);
+  const chipCircuit = await exportElements();
+  const chipWires = chipCircuit.filter((item) => item.kind === "wire");
+  const exportedChip = chipCircuit.find((item) => item.kind === "vcvs");
+  const [firstLeg, secondLeg] = chipWires;
+  results.push(report(
+    "Wire tool routes to the grid-aligned VCVS output and reuses its node",
+    chipWires.length === 2 && firstLeg.geometry.x2 === chip.outputX &&
+      secondLeg.geometry.x1 === chip.outputX && secondLeg.geometry.x2 === chip.outputX &&
+      secondLeg.geometry.y2 === chip.inputY && editorWires[1]?.[1] === chip.outputNode &&
+      editorWires[0]?.[1] === editorWires[1]?.[0] && editorWires[1]?.[0] !== chip.outputNode &&
+      secondLeg.nodes[1] === exportedChip?.nodes[0],
+    JSON.stringify({ editorWires, chipWires, exportedOutput: exportedChip?.nodes[0] })
+  ));
+  await click("tool-select");
   await evaluate("window.__electrow.editor.newCircuit()");
   await wait(250);
   await placeOnCanvas("CCII+");
@@ -1411,9 +1449,19 @@ async function main() {
   await evaluate(`document.getElementById('dump-format').value = 'auto'`);
   await click("btn-load-dump");
   await dismissDiscardBanner();
-  const xmlImported = await exportCount();
+  let magneticsKinds = [];
+  let magneticsLoaded = false;
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    magneticsKinds = await evaluate(`window.__electrow.editor.document.elements.map((element) => element.kind)`);
+    magneticsLoaded = magneticsKinds.join(",") === "tapped_transformer,custom_transformer,transmission_line" &&
+      await text("editor-status") === "Loaded 3 elements";
+    if (magneticsLoaded) break;
+    await wait(100);
+  }
   const xmlResponse = await text("response");
-  results.push(report("CircuitJS XML imports tapped/custom transformers and transmission line", xmlImported === 3 && !xmlResponse.includes("invalid"), `${xmlImported} elements`));
+  results.push(report("CircuitJS XML imports tapped/custom transformers and transmission line",
+    magneticsLoaded && !xmlResponse.includes("invalid"),
+    JSON.stringify(magneticsKinds)));
 
   const singleSelectMuxXml =
     '<circuit f="0" ts="5.0E-6" vr="10">' +
@@ -1431,6 +1479,7 @@ async function main() {
         discardVisible: !document.getElementById("discard-warning").hidden,
         reportVisible: !document.getElementById("import-report").hidden,
         report: document.getElementById("import-report").textContent,
+        response: document.getElementById("response").textContent,
       };
     })()`);
     if (singleSelectMux.kind === "analog_mux_2to1_single_ended") break;
@@ -1697,16 +1746,6 @@ async function main() {
     return { id: pnp.id, nodes: [...pnp.nodes], x: pnp.x, y: pnp.y, x2: pnp.x2, y2: pnp.y2 };
   })()`);
   await click("tool-wire");
-  const screenOf = async (wx, wy) => {
-    await evaluate(`document.getElementById('schematic').scrollIntoView({block: 'center', inline: 'center'})`);
-    await wait(100);
-    return evaluate(`(() => {
-      const r = document.getElementById('schematic').getBoundingClientRect();
-      const cam = window.__electrow.view.camera;
-      const zoom = window.__electrow.view.zoom;
-      return { x: r.left + (${wx} - cam.x) * zoom + r.width / 2, y: r.top + (${wy} - cam.y) * zoom + r.height / 2 };
-    })()`);
-  };
   const baseScreen = await screenOf(pnpNodes.x, pnpNodes.y);
   await mouseClick(baseScreen.x, baseScreen.y);
   const second = await screenOf(pnpNodes.x + 160, pnpNodes.y + 160);

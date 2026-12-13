@@ -473,6 +473,42 @@ pub(crate) fn potentiometer_geometry(
 }
 
 pub(crate) const CONTROLLED_CHIP_FLIP_FLAGS: u32 = (1 << 10) | (1 << 11) | (1 << 12);
+const VCVS_GRID_PINS: u32 = 1 << 16;
+
+/// CircuitJS uses its own pin spacing. Bridge displaced pins back to their
+/// Electrow grid positions with short wires in the exported schematic.
+pub(crate) fn vcvs_for_circuitjs(
+    element: &CircuitElement,
+) -> Option<(CircuitElement, Vec<Geometry>)> {
+    let geometry = element.geometry.as_ref()?;
+    if element.kind != "vcvs" || geometry.flags & VCVS_GRID_PINS == 0 {
+        return None;
+    }
+    let input_count = element.params.get("input_count").copied().unwrap_or(2.0);
+    if !(1.0..=8.0).contains(&input_count) || input_count.fract() != 0.0 {
+        return None;
+    }
+    let mut chip = element.clone();
+    chip.geometry = Some(Geometry {
+        flags: geometry.flags & !VCVS_GRID_PINS,
+        ..geometry.clone()
+    });
+    let snap = |value: i64| (value + 10).div_euclid(20) * 20;
+    let leads = post_points(&chip).ok()?
+        .into_iter()
+        .filter_map(|(x1, y1)| {
+            let (x2, y2) = (snap(x1), snap(y1));
+            ((x1, y1) != (x2, y2)).then_some(Geometry {
+                x1,
+                y1,
+                x2,
+                y2,
+                flags: 0,
+            })
+        })
+        .collect();
+    Some((chip, leads))
+}
 
 fn controlled_chip_spacing(geometry: &Geometry, allowed_flags: u32) -> Result<i64, String> {
     if geometry.flags & !(allowed_flags | CONTROLLED_CHIP_FLIP_FLAGS) != 0 {
@@ -1133,7 +1169,8 @@ pub(crate) fn post_points(element: &CircuitElement) -> Result<Vec<(i64, i64)>, S
             ])
         }
         "vcvs" | "vccs" => {
-            controlled_chip_spacing(geometry, 1)?;
+            let grid_flag = if element.kind == "vcvs" { VCVS_GRID_PINS } else { 0 };
+            controlled_chip_spacing(geometry, 1 | grid_flag)?;
             let input_count = element.params.get("input_count").copied().unwrap_or(2.0) as usize;
             // CircuitJS VCVS/VCCS pin order is A, B, C+, C-. Electrow's
             // four-terminal controlled sources order output pins first.

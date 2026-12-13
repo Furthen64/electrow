@@ -1,6 +1,7 @@
 import {
   GRID,
   parseCustomWindingDescription,
+  controlledSourceBodyBox,
   terminalPoints,
   transformerPosts,
 } from "./circuit.js";
@@ -203,24 +204,16 @@ function drawAnalogMux(ctx, element, selectBits) {
 function drawControlledSource(ctx, element, name) {
   const points = terminalPoints(element);
   if (points.length < 2) return;
-  const flags = Number(element.flags ?? 0);
-  const spacing = (flags & 1) !== 0 ? 16 : 32;
   const outputPlus = points[0];
   const outputMinus = points[1];
   const inputCount = points.length - 2;
-  const sizeY = Math.max(inputCount, 2);
-  const flipXy = (flags & (1 << 12)) !== 0;
-  const bodyLeft = element.x + spacing / 2;
-  const bodyTop = element.y - spacing / 2;
-  const bodyWidth = (flipXy ? sizeY : 2) * spacing;
-  const bodyHeight = (flipXy ? 2 : sizeY) * spacing;
-  const bodyRight = bodyLeft + bodyWidth;
-  const bodyBottom = bodyTop + bodyHeight;
+  const body = controlledSourceBodyBox(element);
+  const { minX: bodyLeft, minY: bodyTop, maxX: bodyRight, maxY: bodyBottom } = body;
   const color = COLORS.controlled_source;
 
   ctx.strokeStyle = color;
   ctx.lineWidth = 2;
-  ctx.strokeRect(bodyLeft, bodyTop, bodyWidth, bodyHeight);
+  ctx.strokeRect(bodyLeft, bodyTop, bodyRight - bodyLeft, bodyBottom - bodyTop);
   const leadToBody = (point, pinLabel) => {
     let edge;
     let textPoint;
@@ -397,16 +390,21 @@ const symbols = {
     const cx = (x1 + x2) / 2;
     const cy = (y1 + y2) / 2;
     const a = angle(element);
-    const ux = Math.cos(a + Math.PI / 2);
-    const uy = Math.sin(a + Math.PI / 2);
-    line(ctx, x1, y1, cx - ux * 8, cy - uy * 8, 2, COLORS.capacitor);
-    line(ctx, cx - ux * 8, cy - uy * 8, cx + ux * 8, cy + uy * 8, 3, COLORS.capacitor);
-    line(ctx, cx - ux * 8 + (x2 - x1) * 0.06, cy - uy * 8 + (y2 - y1) * 0.06,
-      cx + ux * 8 + (x2 - x1) * 0.06, cy + uy * 8 + (y2 - y1) * 0.06, 3, COLORS.capacitor);
-    line(ctx, cx + ux * 8 + (x2 - x1) * 0.06, cy + uy * 8 + (y2 - y1) * 0.06, x2, y2, 2, COLORS.capacitor);
+    const length = Math.hypot(x2 - x1, y2 - y1);
+    const plateOffset = Math.min(5, length / 4);
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(a);
+    line(ctx, -length / 2, 0, -plateOffset, 0, 2, COLORS.capacitor);
+    line(ctx, -plateOffset, -8, -plateOffset, 8, 3, COLORS.capacitor);
+    line(ctx, plateOffset, -8, plateOffset, 8, 3, COLORS.capacitor);
+    line(ctx, plateOffset, 0, length / 2, 0, 2, COLORS.capacitor);
+    ctx.restore();
     label(ctx, `${formatValue(element.params.capacitance_f)}F`, cx + 24, cy - 18, COLORS.capacitor);
     if (element.params?.polarized === 1) {
-      label(ctx, "+", cx - Math.cos(a) * 22 - ux * 12, cy - Math.sin(a) * 22 - uy * 12, COLORS.capacitor);
+      const plusX = cx - 18 * Math.cos(a) + 13 * Math.sin(a);
+      const plusY = cy - 18 * Math.sin(a) - 13 * Math.cos(a);
+      label(ctx, "+", plusX, plusY, COLORS.capacitor);
     }
   },
   inductor(ctx, element) {
@@ -1260,6 +1258,10 @@ export function hitTest(element, x, y) {
   }
   for (const point of terminalAnchorPoints(element)) {
     if (Math.hypot(x - point.x, y - point.y) <= 9) return true;
+  }
+  const chipBody = controlledSourceBodyBox(element);
+  if (chipBody && x >= chipBody.minX && x <= chipBody.maxX && y >= chipBody.minY && y <= chipBody.maxY) {
+    return true;
   }
   const dx = element.x2 - element.x;
   const dy = element.y2 - element.y;

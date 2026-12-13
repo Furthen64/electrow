@@ -2,7 +2,7 @@
 
 use crate::circuit_doc::{CircuitDocument, CircuitElement, Geometry};
 use crate::import_common::{
-    controlled_current_input_posts, post_points, CONTROLLED_CHIP_FLIP_FLAGS,
+    controlled_current_input_posts, post_points, vcvs_for_circuitjs, CONTROLLED_CHIP_FLIP_FLAGS,
 };
 use crate::models;
 
@@ -1038,6 +1038,8 @@ pub fn export_xml(document: &CircuitDocument) -> XmlExport {
             .to_string(),
     ];
     for element in &document.elements {
+        let grid_chip = vcvs_for_circuitjs(element);
+        let element = grid_chip.as_ref().map_or(element, |(chip, _)| chip);
         let Some(geometry) = &element.geometry else {
             skipped.push(SkippedElement {
                 id: element.id.clone(),
@@ -1070,6 +1072,11 @@ pub fn export_xml(document: &CircuitDocument) -> XmlExport {
                     ));
                 }
                 text.push_str(&line);
+                if let Some((_, leads)) = grid_chip {
+                    for lead in leads {
+                        text.push_str(&attrs("w", &lead, &[]));
+                    }
+                }
             }
             Err(reason) => skipped.push(SkippedElement {
                 id: element.id.clone(),
@@ -1376,6 +1383,36 @@ mod tests {
             params_by_kind["cccs"].control_element_id.as_deref(),
             Some("e1")
         );
+    }
+
+    #[test]
+    fn grid_aligned_vcvs_keeps_output_connected_in_both_circuitjs_formats() {
+        let mut chip = element("chip", "vcvs", None, &[]);
+        chip.nodes = vec!["out".into(), "ref".into(), "a".into(), "b".into()];
+        chip.geometry.as_mut().unwrap().flags = 1 << 16;
+        let mut load = element("load", "resistor", None, &[("resistance_ohm", 1000.0)]);
+        load.nodes = vec!["out".into(), "end".into()];
+        load.geometry.as_mut().unwrap().x1 = 100;
+        load.geometry.as_mut().unwrap().x2 = 160;
+        let document = CircuitDocument {
+            elements: vec![chip, load],
+            ..CircuitDocument::default()
+        };
+        let xml = export_xml(&document);
+        let text = crate::falstad::export_falstad_text(&document);
+        assert!(xml.skipped.is_empty());
+        assert!(text.skipped.is_empty());
+        let xml = crate::xml_import::parse_xml_import(&xml.text).unwrap();
+        let text = crate::falstad::parse_falstad_text(&text.text).unwrap();
+        assert!(xml.unsupported.is_empty());
+        assert!(text.unsupported.is_empty());
+        for document in [xml.document, text.document] {
+            let chip = document.elements.iter().find(|e| e.kind == "vcvs").unwrap();
+            let load = document.elements.iter().find(|e| e.kind == "resistor").unwrap();
+            assert!(document.elements.iter().any(|e| {
+                e.kind == "wire" && e.nodes == [chip.nodes[0].clone(), load.nodes[0].clone()]
+            }));
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-import { GRID, snap, nodeId, terminalPoints, elementBox, routeOrthogonal, movePostGeometry } from "./circuit.js";
+import { GRID, snap, nodeId, terminalPoints, elementBox, routeOrthogonal, movePostGeometry, placementFlags } from "./circuit.js";
 import { drawSymbol, hitTest, COLORS } from "./symbols.js";
 import { canvasTheme } from "./theme.js";
 
@@ -174,7 +174,7 @@ export class SchematicView {
     }
     if (this.tool === "wire") {
       this.pointerWorld = world;
-      const point = this.snapToTerminal(world);
+      const point = this.snapToTerminal(world, null, true);
       if (!this.wireStart) {
         this.wireStart = point;
       } else {
@@ -396,7 +396,7 @@ export class SchematicView {
     this.box = null;
   }
 
-  snapToTerminal(world, excludeElementId = null) {
+  snapToTerminal(world, excludeElementId = null, exact = false) {
     let best = null;
     if (this.document) {
       for (const element of this.document.elements) {
@@ -406,8 +406,8 @@ export class SchematicView {
           const distance = Math.hypot(world.x - point.x, world.y - point.y);
           if (distance <= 14 && (!best || distance < best.distance)) {
             best = {
-              x: snap(point.x),
-              y: snap(point.y),
+              x: exact ? point.x : snap(point.x),
+              y: exact ? point.y : snap(point.y),
               elementId: element.id,
               postIndex,
               nodeId: element.nodes?.[postIndex] || null,
@@ -571,6 +571,7 @@ export class SchematicView {
       const ghost = {
         id: "__placement",
         kind,
+        flags: placementFlags(kind),
         x: point.x,
         y: point.y,
         x2: point.x + GRID * 5,
@@ -596,8 +597,15 @@ export class SchematicView {
     }
     if (this.wireStart) {
       const rawEnd = this.pointerWorld || this.wireStart;
-      const end = this.snapToTerminal(rawEnd);
-      const points = routeOrthogonal(this.wireStart.x, this.wireStart.y, end.x, end.y);
+      const end = this.snapToTerminal(rawEnd, null, true);
+      const points = routeOrthogonal(
+        this.wireStart.x,
+        this.wireStart.y,
+        end.x,
+        end.y,
+        this.wireStart.postIndex !== null,
+        end.postIndex !== null,
+      );
       ctx.save();
       ctx.setLineDash([6 / this.zoom, 5 / this.zoom]);
       ctx.strokeStyle = COLORS.wire || this.t.wire;

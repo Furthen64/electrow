@@ -1,4 +1,11 @@
 export const GRID = 20;
+// Persist the placement layout separately from CircuitJS's chip flags.
+const VCVS_GRID_PINS = 1 << 16;
+
+export function placementFlags(kind) {
+  if (kind === "vcvs") return VCVS_GRID_PINS;
+  return kind === "timer_555" ? 6 : 0;
+}
 
 export function snap(value) {
   return Math.round(value / GRID) * GRID;
@@ -565,7 +572,7 @@ export function terminalPoints(element) {
 }
 
 function controlledChipPinPost(element, sizeY, side, position) {
-  const flags = Number(element.flags ?? 0);
+  const flags = Number(element.flags ?? element.geometry?.flags ?? 0);
   const spacing = (flags & 1) !== 0 ? 16 : 32;
   const sizeX = 2;
   const flippedSizeX = (flags & (1 << 12)) !== 0 ? sizeY : sizeX;
@@ -595,7 +602,11 @@ function controlledChipPinPost(element, sizeY, side, position) {
   }
   const xa = px + spacing * dx * position + sx;
   const ya = py + spacing * dy * position + sy;
-  return { x: xa + spacing * dax, y: ya + spacing * day };
+  const x = xa + spacing * dax;
+  const y = ya + spacing * day;
+  return element.kind === "vcvs" && (flags & VCVS_GRID_PINS) !== 0
+    ? { x: snap(x), y: snap(y) }
+    : { x, y };
 }
 
 function analogMuxPosts(element, selectBits) {
@@ -840,10 +851,10 @@ function clone(elements) {
 }
 
 // Orthogonal route between two posts: straight if axis-aligned, otherwise an
-// L-route (horizontal first). Returns grid-snapped points.
-export function routeOrthogonal(sx, sy, ex, ey) {
-  const start = { x: snap(sx), y: snap(sy) };
-  const end = { x: snap(ex), y: snap(ey) };
+// L-route (horizontal first). Exact terminal endpoints can stay off-grid.
+export function routeOrthogonal(sx, sy, ex, ey, exactStart = false, exactEnd = false) {
+  const start = { x: exactStart ? sx : snap(sx), y: exactStart ? sy : snap(sy) };
+  const end = { x: exactEnd ? ex : snap(ex), y: exactEnd ? ey : snap(ey) };
   if (start.x === end.x || start.y === end.y) return [start, end];
   return [start, { x: end.x, y: start.y }, end];
 }
@@ -905,11 +916,35 @@ export function elementBox(element) {
     minY = Math.min(minY, point.y);
     maxY = Math.max(maxY, point.y);
   }
+  const chipBody = controlledSourceBodyBox(element);
+  if (chipBody) {
+    minX = Math.min(minX, chipBody.minX);
+    minY = Math.min(minY, chipBody.minY);
+    maxX = Math.max(maxX, chipBody.maxX);
+    maxY = Math.max(maxY, chipBody.maxY);
+  }
   if (element.kind === "ground") {
     minX -= 18; maxX += 18; minY -= 4; maxY += 26;
   }
   const pad = 8;
   return { minX: minX - pad, minY: minY - pad, maxX: maxX + pad, maxY: maxY + pad };
+}
+
+export function controlledSourceBodyBox(element) {
+  if (!element || !["vcvs", "vccs", "ccvs", "cccs"].includes(element.kind)) return null;
+  const flags = Number(element.flags ?? element.geometry?.flags ?? 0);
+  const spacing = (flags & 1) !== 0 ? 16 : 32;
+  const inputCount = Math.max(terminalPoints(element).length - 2, 0);
+  const sizeY = Math.max(inputCount, 2);
+  const flipXy = (flags & (1 << 12)) !== 0;
+  const minX = element.x + spacing / 2;
+  const minY = element.y - spacing / 2;
+  return {
+    minX,
+    minY,
+    maxX: minX + (flipXy ? sizeY : 2) * spacing,
+    maxY: minY + (flipXy ? 2 : sizeY) * spacing,
+  };
 }
 
 function geometryOf(element) {
@@ -1072,7 +1107,7 @@ export class CircuitDocument {
   }
 
   nodesFor(kind, x, y, x2, y2) {
-    const element = { kind, x, y, x2, y2 };
+    const element = { kind, x, y, x2, y2, flags: placementFlags(kind) };
     return terminalPoints(element).map((point) => nodeId(point.x, point.y));
   }
 
@@ -1136,6 +1171,7 @@ export class CircuitDocument {
       const element = {
         id,
         kind,
+        flags: placementFlags(kind),
         x: snap(x),
         y: snap(y),
         x2: snap(x2),
@@ -1374,16 +1410,19 @@ export class CircuitDocument {
   // - crossings without a junction stay disconnected.
   // `routed` synthesizes an orthogonal L-route (two segments + shared junction).
   addWireWithJunctions(start, end, nodeStart = null, nodeEnd = null, routed = false) {
-    const s = { x: snap(start.x), y: snap(start.y) };
-    const e = { x: snap(end.x), y: snap(end.y) };
+    const isPost = (point) => this.elements.some((element) =>
+      terminalPoints(element).some((post) => post.x === point.x && post.y === point.y));
+    const points = routeOrthogonal(start.x, start.y, end.x, end.y, isPost(start), isPost(end));
+    const s = points[0];
+    const e = points.at(-1);
     if (s.x === e.x && s.y === e.y) return null;
     return this.commit((elements) => {
       const freshId = () => `d${this.nextId++}`;
       const startNode = resolveJunctionNode(elements, s, nodeStart, freshId);
       const endNode = resolveJunctionNode(elements, e, nodeEnd, freshId);
-      if (routed && s.x !== e.x && s.y !== e.y) {
-        const corner = { x: e.x, y: s.y };
-        const junction = nodeId(corner.x, corner.y);
+      if (routed && points.length === 3) {
+        const corner = points[1];
+        const junction = `n${corner.x}_${corner.y}`;
         pushWire(elements, this, s, corner, startNode, junction);
         pushWire(elements, this, corner, e, junction, endNode);
       } else {
