@@ -16,6 +16,7 @@ const COLORS = {
   fm_source: "#7ad7ff",
   noise_source: "#7ad7ff",
   current_source: "#ff9ecb",
+  controlled_source: "#c5a6ff",
   capacitor: "#a8e6a1",
   inductor: "#c3a6ff",
   diode: "#ffb07a",
@@ -199,6 +200,56 @@ function drawAnalogMux(ctx, element, selectBits) {
   label(ctx, `${inputCount}:1 MUX`, (left + right) / 2, (top + bottom) / 2 + 5, c);
 }
 
+function drawControlledSource(ctx, element, name) {
+  const points = terminalPoints(element);
+  if (points.length < 2) return;
+  const flags = Number(element.flags ?? 0);
+  const spacing = (flags & 1) !== 0 ? 16 : 32;
+  const outputPlus = points[0];
+  const outputMinus = points[1];
+  const inputCount = points.length - 2;
+  const sizeY = Math.max(inputCount, 2);
+  const flipXy = (flags & (1 << 12)) !== 0;
+  const bodyLeft = element.x + spacing / 2;
+  const bodyTop = element.y - spacing / 2;
+  const bodyWidth = (flipXy ? sizeY : 2) * spacing;
+  const bodyHeight = (flipXy ? 2 : sizeY) * spacing;
+  const bodyRight = bodyLeft + bodyWidth;
+  const bodyBottom = bodyTop + bodyHeight;
+  const color = COLORS.controlled_source;
+
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.strokeRect(bodyLeft, bodyTop, bodyWidth, bodyHeight);
+  const leadToBody = (point, pinLabel) => {
+    let edge;
+    let textPoint;
+    if (point.x < bodyLeft) {
+      edge = { x: bodyLeft, y: point.y };
+      textPoint = { x: bodyLeft + 8, y: point.y - 6 };
+    } else if (point.x > bodyRight) {
+      edge = { x: bodyRight, y: point.y };
+      textPoint = { x: bodyRight - 8, y: point.y - 6 };
+    } else if (point.y < bodyTop) {
+      edge = { x: point.x, y: bodyTop };
+      textPoint = { x: point.x, y: bodyTop + 12 };
+    } else {
+      edge = { x: point.x, y: bodyBottom };
+      textPoint = { x: point.x, y: bodyBottom - 4 };
+    }
+    line(ctx, point.x, point.y, edge.x, edge.y, 2, color);
+    label(ctx, pinLabel, textPoint.x, textPoint.y, color);
+  };
+  if (inputCount > 0) {
+    for (let input = 0; input < inputCount; input += 1) {
+      leadToBody(points[input + 2], String.fromCharCode(65 + input));
+    }
+  }
+  leadToBody(outputPlus, "+");
+  leadToBody(outputMinus, "−");
+  label(ctx, name, (bodyLeft + bodyRight) / 2, (bodyTop + bodyBottom) / 2 + 5, color);
+}
+
 const symbols = {
   wire(ctx, element) {
     const [x1, y1, x2, y2] = endpoints(element);
@@ -311,6 +362,10 @@ const symbols = {
     line(ctx, cx + ux * 4 - px * 6, cy + uy * 4 - py * 6, cx + ux * 4 + px * 6, cy + uy * 4 + py * 6, 3, COLORS.voltage_source);
     label(ctx, `${formatValue(element.params.voltage_v)}V`, cx + 28, cy - 18, COLORS.voltage_source);
   },
+  vcvs(ctx, element) { drawControlledSource(ctx, element, "VCVS"); },
+  vccs(ctx, element) { drawControlledSource(ctx, element, "VCCS"); },
+  ccvs(ctx, element) { drawControlledSource(ctx, element, "CCVS"); },
+  cccs(ctx, element) { drawControlledSource(ctx, element, "CCCS"); },
   voltage_rail(ctx, element) {
     drawRail(ctx, element, `${formatValue(element.params.voltage_v)}V`);
   },
@@ -657,6 +712,28 @@ const symbols = {
     label(ctx, "−", cx - 6, cy + 13, c);
     label(ctx, "OTA", cx, cy - 25, c);
   },
+  ota_circuitjs(ctx, element) {
+    const [plus, minus, outA, bias, outB] = terminalPoints(element);
+    const cx = (plus.x + outB.x) / 2;
+    const cy = (plus.y + minus.y) / 2;
+    const c = "#8de0c1";
+    ctx.beginPath();
+    ctx.moveTo(cx - 12, cy - 18);
+    ctx.lineTo(cx - 12, cy + 18);
+    ctx.lineTo(cx + 18, cy);
+    ctx.closePath();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = c;
+    ctx.stroke();
+    line(ctx, plus.x, plus.y, cx - 12, cy - 9, 2, c);
+    line(ctx, minus.x, minus.y, cx - 12, cy + 9, 2, c);
+    line(ctx, outA.x, outA.y, cx - 12, cy, 2, c);
+    line(ctx, bias.x, bias.y, cx + 18, cy - 9, 2, c);
+    line(ctx, cx + 18, cy + 9, outB.x, outB.y, 2, c);
+    label(ctx, "+", cx - 6, cy - 5, c);
+    label(ctx, "−", cx - 6, cy + 13, c);
+    label(ctx, "OTA", cx, cy - 25, c);
+  },
   norton_amp(ctx, element) {
     const [plus, minus, output] = terminalPoints(element);
     const cx = (plus.x + output.x) / 2;
@@ -775,6 +852,46 @@ const symbols = {
     label(ctx, "MONO", centerX, centerY, c);
     label(ctx, "Q", right - 7, q.y - 5, c);
     label(ctx, "Q̅", right - 7, qbar.y - 5, c);
+  },
+  phase_comparator(ctx, element) {
+    const [input1, input2, output] = terminalPoints(element);
+    const left = Math.min(input1.x, output.x) + 16;
+    const right = Math.max(input1.x, output.x) - 16;
+    const top = Math.min(input1.y, input2.y) - 8;
+    const bottom = Math.max(input1.y, input2.y) + 8;
+    const centerX = (left + right) / 2;
+    const centerY = (top + bottom) / 2;
+    const c = "#d8b8ff";
+    ctx.strokeStyle = c;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(left, top, right - left, bottom - top);
+    line(ctx, input1.x, input1.y, left, input1.y, 2, c);
+    line(ctx, input2.x, input2.y, left, input2.y, 2, c);
+    line(ctx, right, output.y, output.x, output.y, 2, c);
+    label(ctx, "I1", left + 10, input1.y - 5, c);
+    label(ctx, "I2", left + 10, input2.y - 5, c);
+    label(ctx, "PHASE", centerX, centerY + 4, c);
+    label(ctx, "OUT", right - 10, output.y - 5, c);
+  },
+  vco(ctx, element) {
+    const [input, output, capA, capB, r1, r2] = terminalPoints(element);
+    const left = Math.min(input.x, capA.x) + 16;
+    const right = Math.max(input.x, capA.x) - 16;
+    const top = Math.min(input.y, output.y) + 8;
+    const bottom = Math.max(input.y, output.y) - 8;
+    const centerX = (left + right) / 2;
+    const centerY = (top + bottom) / 2;
+    const c = "#d8b8ff";
+    ctx.strokeStyle = c;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(left, top, right - left, bottom - top);
+    for (const [pin, labelText] of [[input, "VI"], [capA, "C"], [capB, "C"], [r1, "R1"], [r2, "R2"], [output, "OUT"]]) {
+      const onLeft = pin.x <= left;
+      const edgeX = onLeft ? left : right;
+      line(ctx, pin.x, pin.y, edgeX, pin.y, 2, c);
+      label(ctx, labelText, edgeX + (onLeft ? 10 : -10), pin.y - 5, c);
+    }
+    label(ctx, "VCO", centerX, centerY, c);
   },
   comparator(ctx, element) {
     const [plus, minus, output] = terminalPoints(element);

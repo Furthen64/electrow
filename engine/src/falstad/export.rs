@@ -7,6 +7,7 @@
 //! substituted. Every record it writes re-imports to the same parameters.
 
 use crate::circuit_doc::{CircuitDocument, CircuitElement, Geometry};
+use crate::import_common::CONTROLLED_CHIP_FLIP_FLAGS;
 use crate::models;
 use std::collections::HashMap;
 
@@ -346,9 +347,9 @@ fn controlled_source_text_line(
     geometry: &Geometry,
 ) -> Result<String, SkipOrEmit> {
     let allowed_flags = if matches!(element.kind.as_str(), "ccvs" | "cccs") {
-        3
+        3 | CONTROLLED_CHIP_FLIP_FLAGS
     } else {
-        1
+        1 | CONTROLLED_CHIP_FLIP_FLAGS
     };
     if geometry.flags & !allowed_flags != 0 {
         return Err(SkipOrEmit::Skip(
@@ -369,8 +370,22 @@ fn controlled_source_text_line(
         "vccs" | "cccs" => (-gain, -offset),
         _ => (gain, offset),
     };
+    let input_b_trim = if matches!(element.kind.as_str(), "vcvs" | "vccs") {
+        param(element, "input_b_trim").unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    if input_b_trim.abs() > 1e12 {
+        return Err(SkipOrEmit::Skip(
+            "controlled-source input B coefficient exceeds the supported range".to_string(),
+        ));
+    }
+    let input_count = param(element, "input_count").unwrap_or(2.0) as usize;
     let (input_type, input) = if matches!(element.kind.as_str(), "vcvs" | "vccs") {
-        (if element.kind == "vcvs" { "212" } else { "213" }, "(a-b)")
+        (
+            if element.kind == "vcvs" { "212" } else { "213" },
+            if input_b_trim == 0.0 { "(a-b)" } else { "" },
+        )
     } else {
         let control_id = element.control_element_id.as_deref().ok_or_else(|| {
             SkipOrEmit::Skip("missing controlling voltage-source reference".to_string())
@@ -398,7 +413,68 @@ fn controlled_source_text_line(
         }
         (if element.kind == "ccvs" { "214" } else { "215" }, "a")
     };
-    let expression = if constant == 0.0 {
+    let expression = if matches!(element.kind.as_str(), "vcvs" | "vccs") {
+        let native_b = -gain + input_b_trim;
+        if input_count == 2 && input_b_trim == 0.0 {
+            let base = format!("{}*(a-b)", fmt_number(coefficient));
+            if constant < 0.0 {
+                format!("{base}-{}", fmt_number(-constant))
+            } else if constant > 0.0 {
+                format!("{base}+{}", fmt_number(constant))
+            } else {
+                base
+            }
+        } else {
+            let mut terms = Vec::new();
+            for input_index in 0..input_count {
+                let native = match input_index {
+                    0 => gain,
+                    1 => native_b,
+                    index => param(
+                        element,
+                        &format!("input_{}_gain", (b'a' + index as u8) as char),
+                    )
+                    .unwrap_or(0.0),
+                };
+                let value = if element.kind == "vccs" {
+                    -native
+                } else {
+                    native
+                };
+                let variable = (b'a' + input_index as u8) as char;
+                if value == 0.0 {
+                    continue;
+                }
+                let term = format!("{}*{}", fmt_number(value.abs()), variable);
+                terms.push(if terms.is_empty() {
+                    if value < 0.0 {
+                        format!("-{term}")
+                    } else {
+                        term
+                    }
+                } else if value < 0.0 {
+                    format!("-{term}")
+                } else {
+                    format!("+{term}")
+                });
+            }
+            if constant != 0.0 || terms.is_empty() {
+                let term = fmt_number(constant.abs());
+                terms.push(if terms.is_empty() {
+                    if constant < 0.0 {
+                        format!("-{term}")
+                    } else {
+                        term
+                    }
+                } else if constant < 0.0 {
+                    format!("-{term}")
+                } else {
+                    format!("+{term}")
+                });
+            }
+            terms.concat()
+        }
+    } else if constant == 0.0 {
         format!("{}*{}", fmt_number(coefficient), input)
     } else if constant < 0.0 {
         format!(
@@ -420,8 +496,13 @@ fn controlled_source_text_line(
     } else {
         geometry.flags
     };
+    let count = if matches!(element.kind.as_str(), "vcvs" | "vccs") {
+        input_count
+    } else {
+        2
+    };
     Ok(format!(
-        "{input_type} {} {} {} {} {flags} 2 {expression}",
+        "{input_type} {} {} {} {} {flags} {count} {expression}",
         geometry.x1, geometry.y1, geometry.x2, geometry.y2
     ))
 }
@@ -932,6 +1013,86 @@ fn emit_element_line(
             "165 {} {} {} {} {}",
             geometry.x1, geometry.y1, geometry.x2, geometry.y2, geometry.flags
         )),
+        "monostable" => {
+            let defaults = default_params("monostable");
+            for key in ["threshold_v", "high_voltage_v", "output_resistance_ohm"] {
+                let value = param(element, key)
+                    .or_else(|| defaults.get(key).copied())
+                    .unwrap_or(0.0);
+                if !is_close(value, defaults.get(key).copied().unwrap_or(0.0)) {
+                    return Err(SkipOrEmit::Skip(format!(
+                        "{key} is not represented by CircuitJS text"
+                    )));
+                }
+            }
+            let retriggerable = param(element, "retriggerable").unwrap_or(0.0);
+            let delay = param(element, "delay_s").unwrap_or(0.01);
+            if !matches!(retriggerable, 0.0 | 1.0) || !delay.is_finite() || delay <= 0.0 {
+                return Err(SkipOrEmit::Skip(
+                    "monostable retriggerable must be 0 or 1 and period must be positive"
+                        .to_string(),
+                ));
+            }
+            Ok(format!(
+                "194 {} {} {} {} {} {} {}",
+                geometry.x1,
+                geometry.y1,
+                geometry.x2,
+                geometry.y2,
+                geometry.flags,
+                if retriggerable == 1.0 {
+                    "true"
+                } else {
+                    "false"
+                },
+                fmt_number(delay)
+            ))
+        }
+        "phase_comparator" => {
+            let defaults = default_params("phase_comparator");
+            let resistance = param(element, "output_resistance_ohm")
+                .or_else(|| defaults.get("output_resistance_ohm").copied())
+                .unwrap_or(1.0);
+            if !is_close(
+                resistance,
+                defaults
+                    .get("output_resistance_ohm")
+                    .copied()
+                    .unwrap_or(1.0),
+            ) {
+                return Err(SkipOrEmit::Skip(
+                    "output_resistance_ohm is not represented by CircuitJS; Electrow uses a finite driver approximation".to_string(),
+                ));
+            }
+            let high_voltage = param(element, "high_voltage_v").unwrap_or(5.0);
+            if !high_voltage.is_finite() || high_voltage <= 0.0 {
+                return Err(SkipOrEmit::Skip(
+                    "phase-comparator high voltage must be positive".to_string(),
+                ));
+            }
+            let mut flags = geometry.flags & !(1 << 13);
+            let voltage = if is_close(high_voltage, 5.0) {
+                String::new()
+            } else {
+                flags |= 1 << 13;
+                format!(" {}", fmt_number(high_voltage))
+            };
+            Ok(format!(
+                "161 {} {} {} {} {}{}",
+                geometry.x1, geometry.y1, geometry.x2, geometry.y2, flags, voltage
+            ))
+        }
+        "vco" => {
+            if geometry.flags & (1 << 13) != 0 {
+                return Err(SkipOrEmit::Skip(
+                    "CircuitJS VCO custom chip voltage is not modeled; export with the default 5 V chip level".to_string(),
+                ));
+            }
+            Ok(format!(
+                "158 {} {} {} {} {}",
+                geometry.x1, geometry.y1, geometry.x2, geometry.y2, geometry.flags
+            ))
+        }
         "analog_switch_spst" | "analog_switch_spdt" => {
             let ron = param(element, "on_resistance_ohm").unwrap_or(1.0);
             let roff = param(element, "off_resistance_ohm").unwrap_or(1e9);
@@ -1289,9 +1450,9 @@ mod tests {
         let mut ccvs = el(
             "ccvs",
             "ccvs",
-            164,
+            196,
             100,
-            228,
+            260,
             132,
             props(&[("gain", 4.0), ("offset_v", -3.0)]),
         );
@@ -1318,7 +1479,7 @@ mod tests {
         assert!(exported
             .text
             .contains("213 200 100 264 132 0 2 0.5*(a-b)-0.02"));
-        assert!(exported.text.contains("214 164 100 228 132 2 2 4*a-3"));
+        assert!(exported.text.contains("214 196 100 260 132 2 2 4*a-3"));
         assert!(exported.text.contains("215 300 100 364 132 2 2 3*a+0.04"));
 
         let imported = crate::falstad::parse_falstad_text(&exported.text).unwrap();
@@ -1344,6 +1505,76 @@ mod tests {
         assert_eq!(by_kind["cccs"].params["gain"], -3.0);
         assert_eq!(by_kind["cccs"].params["offset_a"], -0.04);
         assert_eq!(by_kind["cccs"].control_element_id.as_deref(), Some("e1"));
+    }
+
+    #[test]
+    fn controlled_voltage_sources_round_trip_independent_affine_inputs() {
+        let mut vcvs = el(
+            "vcvs",
+            "vcvs",
+            100,
+            100,
+            164,
+            100,
+            props(&[
+                ("input_count", 3.0),
+                ("gain", 2.0),
+                ("input_b_trim", 5.0),
+                ("input_c_gain", 4.0),
+                ("offset_v", 1.0),
+            ]),
+        );
+        vcvs.nodes = vec![
+            "o+".into(),
+            "o-".into(),
+            "i+".into(),
+            "i-".into(),
+            "ic".into(),
+        ];
+        let mut vccs = el(
+            "vccs",
+            "vccs",
+            200,
+            100,
+            264,
+            100,
+            props(&[("gain", 0.25), ("input_b_trim", 0.75), ("offset_a", -0.125)]),
+        );
+        vccs.nodes = vec!["io+".into(), "io-".into(), "ii+".into(), "ii-".into()];
+        let document = document(vec![vcvs, vccs]);
+        let exported = export_falstad_text(&document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported
+            .text
+            .contains("212 100 100 164 100 0 3 2*a+3*b+4*c+1"));
+        assert!(
+            exported
+                .text
+                .contains("213 200 100 264 100 0 2 -0.25*a-0.5*b+0.125"),
+            "{}",
+            exported.text
+        );
+        let imported = crate::falstad::parse_falstad_text(&exported.text).unwrap();
+        let parsed = imported
+            .document
+            .elements
+            .iter()
+            .find(|element| element.kind == "vcvs")
+            .unwrap();
+        assert_eq!(parsed.params["gain"], 2.0);
+        assert_eq!(parsed.params["input_b_trim"], 5.0);
+        assert_eq!(parsed.params["input_c_gain"], 4.0);
+        assert_eq!(parsed.nodes.len(), 5);
+        assert_eq!(parsed.params["offset_v"], 1.0);
+        let parsed_vccs = imported
+            .document
+            .elements
+            .iter()
+            .find(|element| element.kind == "vccs")
+            .unwrap();
+        assert_eq!(parsed_vccs.params["gain"], 0.25);
+        assert_eq!(parsed_vccs.params["input_b_trim"], 0.75);
+        assert_eq!(parsed_vccs.params["offset_a"], -0.125);
     }
 
     fn document(elements: Vec<CircuitElement>) -> CircuitDocument {

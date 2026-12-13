@@ -61,6 +61,8 @@ export const PALETTE = [
   { label: "Norton amplifier", group: "Sources", kind: "norton_amp", defaults: {} },
   { label: "555 timer", group: "Sources", kind: "timer_555", defaults: {} },
   { label: "Monostable", group: "Sources", kind: "monostable", defaults: {} },
+  { label: "Phase comparator", group: "Sources", kind: "phase_comparator", defaults: {} },
+  { label: "VCO", group: "Sources", kind: "vco", defaults: {} },
   { label: "Ideal op-amp", group: "Sources", kind: "opamp", defaults: {} },
   { label: "Powered op-amp", group: "Sources", kind: "opamp_powered", defaults: {} },
   { label: "Delayed buffer", group: "Sources", kind: "delay_buffer", defaults: {} },
@@ -894,7 +896,9 @@ export class Editor {
     const terminals = panel.querySelector("[data-terminals]");
     if (terminals) {
       terminals.replaceChildren();
-      const names = element.kind === "custom_transformer"
+      const names = ["vcvs", "vccs"].includes(element.kind)
+        ? ["out+", "out-", ...Array.from({ length: Math.max(1, Math.min(8, Math.trunc(Number(element.params?.input_count ?? 2)))) }, (_, i) => `control ${String.fromCharCode(65 + i)}`)]
+        : element.kind === "custom_transformer"
         ? customTransformerTerminalNames(element.winding_description || "1:1")
         : registry?.terminals || element.nodes.map((n, i) => `t${i}`);
       element.nodes.forEach((node, index) => {
@@ -1134,6 +1138,12 @@ export class Editor {
       input.classList.add("invalid");
       return;
     }
+    if (["vcvs", "vccs"].includes(elementNow.kind) && param.key === "input_count" &&
+        (!Number.isInteger(value) || value < 1 || value > 8)) {
+      error.textContent = "must be an integer from 1 through 8";
+      input.classList.add("invalid");
+      return;
+    }
     if (param.positive && value <= 0) {
       error.textContent = "must be positive";
       input.classList.add("invalid");
@@ -1150,6 +1160,9 @@ export class Editor {
     if (before === value) return;
     const token = this.document.setParams(elementNow.id, { [param.key]: value });
     if (!token) return;
+    if (["vcvs", "vccs"].includes(elementNow.kind) && param.key === "input_count") {
+      this.refreshPropertiesPanel();
+    }
     const result = await this.sync();
     if (result && !result.ok) {
       const code = result.error?.code;

@@ -28,9 +28,12 @@ export const TERMINALS = {
   current_source: 2,
   current_conveyor: 3,
   ota: 3,
+  ota_circuitjs: 5,
   norton_amp: 3,
   timer_555: 8,
   monostable: 3,
+  phase_comparator: 3,
+  vco: 6,
   opamp_powered: 5,
   delay_buffer: 2,
   capacitor: 2,
@@ -251,8 +254,37 @@ function currentConveyorPosts(element) {
 export function terminalPoints(element) {
   const { kind, x, y, x2, y2 } = element;
   if (kind === "ground") return [{ x, y }];
+  if (["vcvs", "vccs"].includes(kind)) {
+    const inputCount = Math.max(1, Math.min(8, Math.trunc(Number(element.params?.input_count ?? 2))));
+    const sizeY = Math.max(inputCount, 2);
+    return [
+      controlledChipPinPost(element, sizeY, 3, 0),
+      controlledChipPinPost(element, sizeY, 3, 1),
+      ...Array.from({ length: inputCount }, (_, index) => controlledChipPinPost(element, sizeY, 2, index)),
+    ];
+  }
+  if (["ccvs", "cccs"].includes(kind)) {
+    return [controlledChipPinPost(element, 2, 3, 0), controlledChipPinPost(element, 2, 3, 1)];
+  }
   if (kind === "current_conveyor") {
     return currentConveyorPosts(element);
+  }
+  if (kind === "ota_circuitjs") {
+    const start = { x, y };
+    const end = { x: x2, y: y2 };
+    const distance = Math.hypot(x2 - x, y2 - y) || 1;
+    const totalWidth = 94;
+    const lead1 = distance > totalWidth ? offsetPoint(start, end, 1 - totalWidth / distance, 0) : start;
+    const lead2 = distance > totalWidth ? end : offsetPoint(start, end, totalWidth / distance, 0);
+    const point2bis = distance > totalWidth ? end : lead2;
+    const direction = y === y2 ? Math.sign(x2 - x) : Math.sign(y2 - y);
+    return [
+      offsetPoint(start, point2bis, 0, -32 * direction),
+      offsetPoint(start, point2bis, 0, 32 * direction),
+      start,
+      offsetPoint(lead1, lead2, 1 - 16 / totalWidth, -32),
+      point2bis,
+    ];
   }
   if (kind === "potentiometer") {
     // The control moves along the symbol; the electrical post stays fixed.
@@ -340,6 +372,50 @@ export function terminalPoints(element) {
   }
   if (kind === "comparator" || kind === "schmitt_trigger") {
     return [{ x, y }, { x, y: y + GRID * 2 }, { x: x2, y: y2 }];
+  }
+  if (kind === "phase_comparator") {
+    const flags = Number(element.flags ?? element.geometry?.flags ?? 0);
+    const spacing = (flags & 1) !== 0 ? 16 : 32;
+    const flipX = (flags & (1 << 10)) !== 0;
+    const flipY = (flags & (1 << 11)) !== 0;
+    const flipXY = (flags & (1 << 12)) !== 0;
+    const pin = (position, initialSide) => {
+      const side = flipXY ? [2, 3, 0, 1][initialSide] : initialSide;
+      let [dx, dy, dax, day, sx, sy] = [
+        [1, 0, 0, -1, 0, 0], [1, 0, 0, 1, 0, spacing],
+        [0, 1, -1, 0, 0, 0], [0, 1, 1, 0, spacing, 0],
+      ][side];
+      let px = x + spacing;
+      let py = y;
+      if (flipX) { dx = -dx; dax = -dax; px += spacing; sx = -sx; }
+      if (flipY) { dy = -dy; day = -day; py += spacing; sy = -sy; }
+      return { x: px + spacing * dx * position + sx + dax * spacing, y: py + spacing * dy * position + sy + day * spacing };
+    };
+    return [pin(0, 2), pin(1, 2), pin(0, 3)];
+  }
+  if (kind === "vco") {
+    const flags = Number(element.flags ?? element.geometry?.flags ?? 0);
+    const spacing = (flags & 1) !== 0 ? 16 : 32;
+    const flipX = (flags & (1 << 10)) !== 0;
+    const flipY = (flags & (1 << 11)) !== 0;
+    const flipXY = (flags & (1 << 12)) !== 0;
+    const sizeX = flipXY ? 4 : 2;
+    const sizeY = flipXY ? 2 : 4;
+    const width = sizeX * spacing;
+    const height = sizeY * spacing;
+    const pin = (position, initialSide) => {
+      const side = flipXY ? [2, 3, 0, 1][initialSide] : initialSide;
+      let [dx, dy, dax, day, sx, sy] = [
+        [1, 0, 0, -1, 0, 0], [1, 0, 0, 1, 0, height - spacing],
+        [0, 1, -1, 0, 0, 0], [0, 1, 1, 0, width - spacing, 0],
+      ][side];
+      let px = x + spacing;
+      let py = y;
+      if (flipX) { dx = -dx; dax = -dax; px += spacing * (sizeX - 1); sx = -sx; }
+      if (flipY) { dy = -dy; day = -day; py += spacing * (sizeY - 1); sy = -sy; }
+      return { x: px + spacing * dx * position + sx + dax * spacing, y: py + spacing * dy * position + sy + day * spacing };
+    };
+    return [pin(0, 2), pin(3, 2), pin(0, 3), pin(1, 3), pin(2, 3), pin(3, 3)];
   }
   if (kind === "ota") return [{ x, y }, { x, y: y + GRID * 2 }, { x: x2, y: y2 }];
   if (kind === "norton_amp") return [{ x, y }, { x, y: y + GRID * 2 }, { x: x2, y: y2 }];
@@ -435,6 +511,26 @@ export function terminalPoints(element) {
     element.y2 += dy;
     return;
   }
+  if (kind === "phase_comparator") {
+    const current = terminalPoints(element)[postIndex];
+    const dx = nx - current.x;
+    const dy = ny - current.y;
+    element.x += dx;
+    element.y += dy;
+    element.x2 += dx;
+    element.y2 += dy;
+    return;
+  }
+  if (kind === "vco") {
+    const current = terminalPoints(element)[postIndex];
+    const dx = nx - current.x;
+    const dy = ny - current.y;
+    element.x += dx;
+    element.y += dy;
+    element.x2 += dx;
+    element.y2 += dy;
+    return;
+  }
   if (
     kind === "voltage_rail" || kind === "variable_rail" || kind === "clock_source" ||
     kind === "sweep_source" || kind === "am_source" || kind === "fm_source" || kind === "noise_source"
@@ -466,6 +562,40 @@ export function terminalPoints(element) {
   if (kind === "custom_transformer") return customTransformerPosts(element);
   if (kind === "transmission_line") return transmissionLinePosts(element);
   return [{ x, y }, { x: x2, y: y2 }];
+}
+
+function controlledChipPinPost(element, sizeY, side, position) {
+  const flags = Number(element.flags ?? 0);
+  const spacing = (flags & 1) !== 0 ? 16 : 32;
+  const sizeX = 2;
+  const flippedSizeX = (flags & (1 << 12)) !== 0 ? sizeY : sizeX;
+  const flippedSizeY = (flags & (1 << 12)) !== 0 ? sizeX : sizeY;
+  const sideFlipXy = [2, 3, 0, 1];
+  if ((flags & (1 << 12)) !== 0) side = sideFlipXy[side];
+  const geometry = [
+    [1, 0, 0, -1, 0, 0],
+    [1, 0, 0, 1, 0, flippedSizeY * spacing - spacing],
+    [0, 1, -1, 0, 0, 0],
+    [0, 1, 1, 0, flippedSizeX * spacing - spacing, 0],
+  ][side];
+  let [dx, dy, dax, day, sx, sy] = geometry;
+  let px = element.x + spacing;
+  let py = element.y;
+  if ((flags & (1 << 10)) !== 0) {
+    dx = -dx;
+    dax = -dax;
+    px += spacing * (flippedSizeX - 1);
+    sx = -sx;
+  }
+  if ((flags & (1 << 11)) !== 0) {
+    dy = -dy;
+    day = -day;
+    py += spacing * (flippedSizeY - 1);
+    sy = -sy;
+  }
+  const xa = px + spacing * dx * position + sx;
+  const ya = py + spacing * dy * position + sy;
+  return { x: xa + spacing * dax, y: ya + spacing * day };
 }
 
 function analogMuxPosts(element, selectBits) {
@@ -589,10 +719,12 @@ export const DEFAULT_PARAMS = {
     invert_inputs: 0,
   },
   ota: { bias_current_a: 0.001, thermal_voltage_v: 0.026, output_resistance_ohm: 1e9 },
+  ota_circuitjs: { positive_supply_v: 9, negative_supply_v: -9, thermal_voltage_v: 0.026, output_resistance_ohm: 1e9 },
   norton_amp: { transimpedance_ohm: 1e6 },
   timer_555: {},
   delay_buffer: { delay_s: 0.001, threshold_v: 2.5, high_voltage_v: 5 },
   monostable: { delay_s: 0.01, retriggerable: 0, threshold_v: 2.5, high_voltage_v: 5, output_resistance_ohm: 1 },
+  phase_comparator: { high_voltage_v: 5, output_resistance_ohm: 1 },
   voltage_rail: { voltage_v: 5 },
   variable_rail: { min_voltage_v: 0, max_voltage_v: 5, voltage_v: 5 },
   clock_source: { amplitude_v: 2.5, frequency_hz: 100, bias_v: 2.5, phase_rad: 0, duty_cycle: 0.5 },
@@ -865,6 +997,19 @@ export function movePostGeometry(element, postIndex, nx, ny) {
   }
   if (kind === "opamp_powered") {
     if (postIndex === 2) { element.x2 = nx; element.y2 = ny; }
+    else {
+      const current = terminalPoints(element)[postIndex];
+      const dx = nx - current.x;
+      const dy = ny - current.y;
+      element.x += dx;
+      element.y += dy;
+      element.x2 += dx;
+      element.y2 += dy;
+    }
+    return;
+  }
+  if (kind === "ota_circuitjs") {
+    if (postIndex === 4) { element.x2 = nx; element.y2 = ny; }
     else {
       const current = terminalPoints(element)[postIndex];
       const dx = nx - current.x;

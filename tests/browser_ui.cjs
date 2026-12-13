@@ -243,7 +243,7 @@ async function main() {
     JSON.stringify(scopeWorkspace)));
 
   const paletteLabels = await evaluate("[...document.querySelectorAll('#palette button')].map(b => b.textContent.trim())");
-  const expectedPalette = ["NPN", "PNP", "NMOS", "PMOS", "Vactrol", "Phototransistor optocoupler", "SCR", "DIAC", "TRIAC", "Varactor", "Unijunction transistor", "Triode", "Tunnel diode", "Ideal op-amp", "Monostable", "Resistor", "Sweep source", "Diode", "LED", "Zener", "Switch", "Potentiometer", "Momentary push-button", "DPDT switch (provisional)", "Ground"];
+  const expectedPalette = ["NPN", "PNP", "NMOS", "PMOS", "Vactrol", "Phototransistor optocoupler", "SCR", "DIAC", "TRIAC", "Varactor", "Unijunction transistor", "Triode", "Tunnel diode", "Ideal op-amp", "Monostable", "Phase comparator", "VCO", "Resistor", "Sweep source", "Diode", "LED", "Zener", "Switch", "Potentiometer", "Momentary push-button", "DPDT switch (provisional)", "Ground"];
   const palette = paletteLabels.length;
   results.push(report("palette renders NPN/PNP/NMOS/PMOS/Vactrol/SCR and existing components",
     expectedPalette.every((label) => paletteLabels.includes(label)), paletteLabels.join("|")));
@@ -554,6 +554,39 @@ async function main() {
   ));
   await evaluate("window.__electrow.editor.newCircuit()");
   await wait(250);
+  await placeOnCanvas("VCVS");
+  await placeOnCanvas("VCCS", 120, 80);
+  await placeOnCanvas("CCVS", 240, 80);
+  await placeOnCanvas("CCCS", 360, 80);
+  const controlledVoltageChipEditor = await evaluate(`(async () => {
+    const e = window.__electrow.editor;
+    const items = e.document.elements.filter((item) => ["vcvs", "vccs", "ccvs", "cccs"].includes(item.kind));
+    const vcvs = items.find((item) => item.kind === "vcvs");
+    e.selected = vcvs.id; e.view.selected = vcvs.id; e.openProperties();
+    const fields = [...document.querySelectorAll("#properties-panel .prop-input")];
+    const count = fields.find((field) => field.dataset.key === "input_count");
+    count.value = "3";
+    count.dispatchEvent(new Event("change", { bubbles: true }));
+    let terminals = [];
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      terminals = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((node) => node.textContent);
+      if (terminals.some((pin) => pin.startsWith("control C:"))) break;
+    }
+    e.refreshPropertiesPanel();
+    terminals = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((node) => node.textContent);
+    return { kinds: items.map((item) => item.kind), nodeCounts: items.map((item) => item.nodes.length), inputCount: vcvs.params.input_count, fields: fields.map((field) => field.dataset.key), terminals };
+  })()`);
+  results.push(report(
+    "Controlled-source placement exposes affine coefficients and input-count editing adds a control pin",
+    controlledVoltageChipEditor.kinds.join(",") === "vcvs,vccs,ccvs,cccs" &&
+      JSON.stringify(controlledVoltageChipEditor.nodeCounts) === JSON.stringify([5, 4, 2, 2]) &&
+      controlledVoltageChipEditor.inputCount === 3 && controlledVoltageChipEditor.fields.includes("input_b_trim") &&
+      controlledVoltageChipEditor.terminals.some((pin) => pin.startsWith("control C:")),
+    JSON.stringify(controlledVoltageChipEditor)
+  ));
+  await evaluate("window.__electrow.editor.newCircuit()");
+  await wait(250);
   await placeOnCanvas("CCII+");
   await placeOnCanvas("CCII−", 120, 80);
   const conveyorEditor = await evaluate(`(() => {
@@ -642,6 +675,38 @@ async function main() {
 
   await evaluate("window.__electrow.editor.newCircuit()");
   await wait(250);
+  await placeOnCanvas("Phase comparator");
+  const phaseComparatorEditor = await evaluate(`(() => {
+    const item = window.__electrow.editor.document.elements.find((candidate) => candidate.kind === "phase_comparator");
+    const terminals = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((node) => node.textContent);
+    const keys = [...document.querySelectorAll("#properties-panel .prop-input")].map((field) => field.dataset.key);
+    return { kind: item?.kind, nodes: item?.nodes?.length, terminals, keys };
+  })()`);
+  results.push(report(
+    "phase comparator palette placement exposes two phase inputs and editable output level",
+    phaseComparatorEditor.kind === "phase_comparator" && phaseComparatorEditor.nodes === 3 &&
+      ["input_1:", "input_2:", "out:"].every((prefix) => phaseComparatorEditor.terminals.some((pin) => pin.startsWith(prefix))) &&
+      phaseComparatorEditor.keys.includes("high_voltage_v"),
+    JSON.stringify(phaseComparatorEditor)
+  ));
+
+  await evaluate("window.__electrow.editor.newCircuit()");
+  await wait(250);
+  await placeOnCanvas("VCO");
+  const vcoEditor = await evaluate(`(() => {
+    const item = window.__electrow.editor.document.elements.find((candidate) => candidate.kind === "vco");
+    const terminals = [...document.querySelectorAll("#properties-panel [data-terminals] .terminal-chip")].map((node) => node.textContent);
+    return { kind: item?.kind, nodes: item?.nodes?.length, terminals };
+  })()`);
+  results.push(report(
+    "VCO palette placement exposes all six reference pins",
+    vcoEditor.kind === "vco" && vcoEditor.nodes === 6 &&
+      ["input:", "out:", "cap_a:", "cap_b:", "r1:", "r2:"].every((prefix) => vcoEditor.terminals.some((pin) => pin.startsWith(prefix))),
+    JSON.stringify(vcoEditor)
+  ));
+
+  await evaluate("window.__electrow.editor.newCircuit()");
+  await wait(250);
   await placeOnCanvas("Ideal op-amp");
   const opampEditor = await evaluate(`(async () => {
     const e = window.__electrow.editor;
@@ -679,11 +744,12 @@ async function main() {
   })()`);
   const poweredOpampSaved = (await exportElements()).find((item) => item.kind === "opamp_powered");
   results.push(report(
-    "powered op-amp exposes five named terminals and editable output headroom",
+    "powered op-amp exposes five named terminals, output headroom and current limit",
     poweredOpampEditor.kind === "opamp_powered" && poweredOpampEditor.terminalCount === 5 &&
       ["plus:", "minus:", "out:", "v+:", "v-:"].every((prefix) => poweredOpampEditor.terminals.some((pin) => pin.startsWith(prefix))) &&
-      poweredOpampEditor.keys.includes("output_headroom_v") && poweredOpampSaved?.params?.output_headroom_v === 1.5,
-    JSON.stringify({ poweredOpampEditor, headroom: poweredOpampSaved?.params?.output_headroom_v })
+      ["output_headroom_v", "output_current_limit_a"].every((key) => poweredOpampEditor.keys.includes(key)) &&
+      poweredOpampSaved?.params?.output_headroom_v === 1.5 && poweredOpampSaved?.params?.output_current_limit_a === 0,
+    JSON.stringify({ poweredOpampEditor, headroom: poweredOpampSaved?.params?.output_headroom_v, currentLimit: poweredOpampSaved?.params?.output_current_limit_a })
   ));
 
   await evaluate("window.__electrow.editor.newCircuit()");
@@ -1376,6 +1442,32 @@ async function main() {
     "CircuitJS XML imports and displays a single-ended 2:1 analog mux",
     singleSelectMux.kind === "analog_mux_2to1_single_ended" && singleSelectMux.nodeCount === 4,
     JSON.stringify(singleSelectMux)
+  ));
+
+  const otaXml = '<circuit f="0" ts="5.0E-6" vr="18"><OTA x="512 528 624 528" f="0" pv="12" nv="-15"/></circuit>';
+  await evaluate(`document.getElementById('dump-input').value = ${JSON.stringify(otaXml)}`);
+  await click("btn-load-dump");
+  let importedOta = null;
+  for (let attempt = 0; attempt < 40; attempt++) {
+    importedOta = await evaluate(`(() => {
+      const element = window.__electrow.editor.document.elements[0];
+      return {
+        kind: element?.kind || null,
+        nodes: element?.nodes?.length || 0,
+        positiveSupply: element?.params?.positive_supply_v,
+        negativeSupply: element?.params?.negative_supply_v,
+        reportVisible: !document.getElementById("import-report").hidden,
+      };
+    })()`);
+    if (importedOta.kind === "ota_circuitjs") break;
+    if (importedOta.reportVisible) await evaluate("document.getElementById('btn-import-confirm').click()");
+    else if (await evaluate("!document.getElementById('discard-warning').hidden")) await evaluate("document.getElementById('btn-discard-confirm').click()");
+    await wait(100);
+  }
+  results.push(report(
+    "CircuitJS XML OTA import retains five pins and hidden supply settings",
+    importedOta.kind === "ota_circuitjs" && importedOta.nodes === 5 && importedOta.positiveSupply === 12 && importedOta.negativeSupply === -15,
+    JSON.stringify(importedOta)
   ));
 
   const beforeMenu = await exportCount();

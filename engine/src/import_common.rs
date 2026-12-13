@@ -472,11 +472,57 @@ pub(crate) fn potentiometer_geometry(
     Ok(offset as f64)
 }
 
+pub(crate) const CONTROLLED_CHIP_FLIP_FLAGS: u32 = (1 << 10) | (1 << 11) | (1 << 12);
+
 fn controlled_chip_spacing(geometry: &Geometry, allowed_flags: u32) -> Result<i64, String> {
-    if geometry.flags & !allowed_flags != 0 {
+    if geometry.flags & !(allowed_flags | CONTROLLED_CHIP_FLIP_FLAGS) != 0 {
         return Err("unsupported controlled-source orientation flags".to_string());
     }
     Ok(if geometry.flags & 1 != 0 { 16 } else { 32 })
+}
+
+fn controlled_chip_pin_post(
+    geometry: &Geometry,
+    size_y: i64,
+    side: usize,
+    position: i64,
+) -> (i64, i64) {
+    const SIDE_FLIP_XY: [usize; 4] = [2, 3, 0, 1];
+    let spacing = if geometry.flags & 1 != 0 { 16 } else { 32 };
+    let size_x = 2;
+    let (flipped_size_x, flipped_size_y) = if geometry.flags & (1 << 12) != 0 {
+        (size_y, size_x)
+    } else {
+        (size_x, size_y)
+    };
+    let side = if geometry.flags & (1 << 12) != 0 {
+        SIDE_FLIP_XY[side]
+    } else {
+        side
+    };
+    let (mut dx, mut dy, mut dax, mut day, mut sx, mut sy) = match side {
+        0 => (1, 0, 0, -1, 0, 0),
+        1 => (1, 0, 0, 1, 0, flipped_size_y * spacing - spacing),
+        2 => (0, 1, -1, 0, 0, 0),
+        _ => (0, 1, 1, 0, flipped_size_x * spacing - spacing, 0),
+    };
+    let mut px = geometry.x1 + spacing;
+    let mut py = geometry.y1;
+    if geometry.flags & (1 << 10) != 0 {
+        dx = -dx;
+        dax = -dax;
+        px += spacing * (flipped_size_x - 1);
+        sx = -sx;
+    }
+    if geometry.flags & (1 << 11) != 0 {
+        dy = -dy;
+        day = -day;
+        py += spacing * (flipped_size_y - 1);
+        sy = -sy;
+    }
+    let xa = px + spacing * dx * position + sx;
+    let ya = py + spacing * dy * position + sy;
+    (xa + spacing * dax, ya + spacing * day)
 }
 
 pub(crate) fn controlled_current_input_posts(
@@ -489,10 +535,10 @@ pub(crate) fn controlled_current_input_posts(
     if !coords_in_range(geometry) {
         return Err(format!("coordinate outside ±{MAX_COORD}"));
     }
-    let spacing = controlled_chip_spacing(geometry, 3)?;
+    controlled_chip_spacing(geometry, 3)?;
     Ok([
-        (geometry.x1, geometry.y1),
-        (geometry.x1, geometry.y1 + spacing),
+        controlled_chip_pin_post(geometry, 2, 2, 0),
+        controlled_chip_pin_post(geometry, 2, 2, 1),
     ])
 }
 
@@ -505,6 +551,190 @@ pub(crate) fn post_points(element: &CircuitElement) -> Result<Vec<(i64, i64)>, S
         return Err(format!("coordinate outside ±{MAX_COORD}"));
     }
     match element.kind.as_str() {
+        "ota_circuitjs" => {
+            if geometry.flags != 0 {
+                return Err("unsupported CircuitJS OTA orientation flags".to_string());
+            }
+            let dx = geometry.x2 - geometry.x1;
+            let dy = geometry.y2 - geometry.y1;
+            if (dx == 0) == (dy == 0) {
+                return Err(
+                    "CircuitJS OTA requires nonzero horizontal or vertical geometry".to_string(),
+                );
+            }
+            let distance = ((dx * dx + dy * dy) as f64).sqrt();
+            let start = (geometry.x1, geometry.y1);
+            let end = (geometry.x2, geometry.y2);
+            let total_width = 94.0;
+            let (lead1, lead2, point2bis) = if distance > total_width {
+                let lead1 = interp_point(start, end, 1.0 - total_width / distance);
+                (lead1, end, end)
+            } else {
+                let lead2 = interp_point(start, end, total_width / distance);
+                (start, lead2, lead2)
+            };
+            let direction = if dy == 0 { dx.signum() } else { dy.signum() } as f64;
+            let inputs = interp_point2(start, point2bis, 0.0, 32.0 * direction);
+            let bias = interp_point2(lead1, lead2, 1.0 - 16.0 / total_width, 32.0)[0];
+            Ok(vec![inputs[0], inputs[1], start, bias, point2bis])
+        }
+        "norton_amp" => {
+            if geometry.flags & !3 != 0 {
+                return Err("unsupported Norton-amplifier orientation flags".to_string());
+            }
+            if geometry.x1 == geometry.x2 && geometry.y1 == geometry.y2 {
+                return Err("zero-length Norton amplifier".to_string());
+            }
+            if geometry.x1 != geometry.x2 && geometry.y1 != geometry.y2 {
+                return Err("diagonal Norton-amplifier geometry is unsupported".to_string());
+            }
+            let half_height = if geometry.flags & 2 != 0 { 8.0 } else { 16.0 };
+            let swap = if geometry.flags & 1 != 0 { -1.0 } else { 1.0 };
+            let start = (geometry.x1, geometry.y1);
+            let end = (geometry.x2, geometry.y2);
+            let inputs = interp_point2(start, end, 0.0, half_height * swap);
+            Ok(vec![inputs[0], inputs[1], end])
+        }
+        "vco" => {
+            // CircuitJS VCOElm has four rows, with Vi/Vo on the west and
+            // C/C/R1/R2 on the east. Its oscillator levels remain fixed at 5 V.
+            let small = geometry.flags & 1 != 0;
+            let cspc = if small { 8 } else { 16 };
+            let spacing = 2 * cspc;
+            let flip_x = geometry.flags & (1 << 10) != 0;
+            let flip_y = geometry.flags & (1 << 11) != 0;
+            let flip_xy = geometry.flags & (1 << 12) != 0;
+            let size_x = if flip_xy { 4 } else { 2 };
+            let size_y = if flip_xy { 2 } else { 4 };
+            let width = size_x * spacing;
+            let height = size_y * spacing;
+            let x0 = geometry.x1 + spacing;
+            let y0 = geometry.y1;
+            let pin_post = |position: i64, mut side: i64| {
+                if flip_xy {
+                    side = [2, 3, 0, 1][side as usize];
+                }
+                let (mut dx, mut dy, mut dax, mut day, mut sx, mut sy) = match side {
+                    0 => (1, 0, 0, -1, 0, 0),
+                    1 => (1, 0, 0, 1, 0, height - spacing),
+                    2 => (0, 1, -1, 0, 0, 0),
+                    _ => (0, 1, 1, 0, width - spacing, 0),
+                };
+                let (mut px, mut py) = (x0, y0);
+                if flip_x {
+                    dx = -dx;
+                    dax = -dax;
+                    px += spacing * (size_x - 1);
+                    sx = -sx;
+                }
+                if flip_y {
+                    dy = -dy;
+                    day = -day;
+                    py += spacing * (size_y - 1);
+                    sy = -sy;
+                }
+                (
+                    px + spacing * dx * position + sx + dax * spacing,
+                    py + spacing * dy * position + sy + day * spacing,
+                )
+            };
+            Ok(vec![
+                pin_post(0, 2),
+                pin_post(3, 2),
+                pin_post(0, 3),
+                pin_post(1, 3),
+                pin_post(2, 3),
+                pin_post(3, 3),
+            ])
+        }
+        "phase_comparator" => {
+            // CircuitJS PhaseCompElm is a 2×2 ChipElm with two west-side
+            // inputs and one east-side output.
+            let small = geometry.flags & 1 != 0;
+            let cspc = if small { 8 } else { 16 };
+            let spacing = 2 * cspc;
+            let flip_x = geometry.flags & (1 << 10) != 0;
+            let flip_y = geometry.flags & (1 << 11) != 0;
+            let flip_xy = geometry.flags & (1 << 12) != 0;
+            let width = 2 * spacing;
+            let height = 2 * spacing;
+            let x0 = geometry.x1 + spacing;
+            let y0 = geometry.y1;
+            let pin_post = |position: i64, mut side: i64| {
+                if flip_xy {
+                    side = [2, 3, 0, 1][side as usize];
+                }
+                let (mut dx, mut dy, mut dax, mut day, mut sx, mut sy) = match side {
+                    0 => (1, 0, 0, -1, 0, 0),
+                    1 => (1, 0, 0, 1, 0, height - spacing),
+                    2 => (0, 1, -1, 0, 0, 0),
+                    _ => (0, 1, 1, 0, width - spacing, 0),
+                };
+                let (mut px, mut py) = (x0, y0);
+                if flip_x {
+                    dx = -dx;
+                    dax = -dax;
+                    px += spacing;
+                    sx = -sx;
+                }
+                if flip_y {
+                    dy = -dy;
+                    day = -day;
+                    py += spacing;
+                    sy = -sy;
+                }
+                (
+                    px + spacing * dx * position + sx + dax * spacing,
+                    py + spacing * dy * position + sy + day * spacing,
+                )
+            };
+            Ok(vec![pin_post(0, 2), pin_post(1, 2), pin_post(0, 3)])
+        }
+        "monostable" => {
+            // CircuitJS MonostableElm is a 2×2 chip: trigger enters at the
+            // west side of row 0 and Q/Q̅ leave the east side of rows 0/1.
+            let small = geometry.flags & 1 != 0;
+            let cspc = if small { 8 } else { 16 };
+            let spacing = 2 * cspc;
+            let flip_x = geometry.flags & (1 << 10) != 0;
+            let flip_y = geometry.flags & (1 << 11) != 0;
+            let flip_xy = geometry.flags & (1 << 12) != 0;
+            let size_x = 2;
+            let size_y = 2;
+            let width = size_x * spacing;
+            let height = size_y * spacing;
+            let x0 = geometry.x1 + spacing;
+            let y0 = geometry.y1;
+            let pin_post = |position: i64, mut side: i64| {
+                if flip_xy {
+                    side = [2, 3, 0, 1][side as usize];
+                }
+                let (mut dx, mut dy, mut dax, mut day, mut sx, mut sy) = match side {
+                    0 => (1, 0, 0, -1, 0, 0),
+                    1 => (1, 0, 0, 1, 0, height - spacing),
+                    2 => (0, 1, -1, 0, 0, 0),
+                    _ => (0, 1, 1, 0, width - spacing, 0),
+                };
+                let (mut px, mut py) = (x0, y0);
+                if flip_x {
+                    dx = -dx;
+                    dax = -dax;
+                    px += spacing * (size_x - 1);
+                    sx = -sx;
+                }
+                if flip_y {
+                    dy = -dy;
+                    day = -day;
+                    py += spacing * (size_y - 1);
+                    sy = -sy;
+                }
+                (
+                    px + spacing * dx * position + sx + dax * spacing,
+                    py + spacing * dy * position + sy + day * spacing,
+                )
+            };
+            Ok(vec![pin_post(0, 2), pin_post(0, 3), pin_post(1, 3)])
+        }
         "current_conveyor" => {
             // CircuitJS CC2Elm uses a 2×3 chip footprint; X and Y are on
             // the west side and Z is on the east side. Reproduce ChipElm's
@@ -903,22 +1133,27 @@ pub(crate) fn post_points(element: &CircuitElement) -> Result<Vec<(i64, i64)>, S
             ])
         }
         "vcvs" | "vccs" => {
-            let pin_spacing = controlled_chip_spacing(geometry, 1)?;
-            let left = (geometry.x1, geometry.y1);
-            let right = (geometry.x1 + 2 * pin_spacing, geometry.y1);
+            controlled_chip_spacing(geometry, 1)?;
+            let input_count = element.params.get("input_count").copied().unwrap_or(2.0) as usize;
             // CircuitJS VCVS/VCCS pin order is A, B, C+, C-. Electrow's
             // four-terminal controlled sources order output pins first.
-            Ok(vec![
-                right,
-                (right.0, right.1 + pin_spacing),
-                left,
-                (left.0, left.1 + pin_spacing),
-            ])
+            let chip_height = input_count.max(2) as i64;
+            let mut posts = vec![
+                controlled_chip_pin_post(geometry, chip_height, 3, 0),
+                controlled_chip_pin_post(geometry, chip_height, 3, 1),
+            ];
+            posts.extend(
+                (0..input_count)
+                    .map(|input| controlled_chip_pin_post(geometry, chip_height, 2, input as i64)),
+            );
+            Ok(posts)
         }
         "ccvs" | "cccs" => {
-            let pin_spacing = controlled_chip_spacing(geometry, 3)?;
-            let out_plus = (geometry.x1 + 2 * pin_spacing, geometry.y1);
-            Ok(vec![out_plus, (out_plus.0, out_plus.1 + pin_spacing)])
+            controlled_chip_spacing(geometry, 3)?;
+            Ok(vec![
+                controlled_chip_pin_post(geometry, 2, 3, 0),
+                controlled_chip_pin_post(geometry, 2, 3, 1),
+            ])
         }
         "potentiometer" => {
             let start = (geometry.x1, geometry.y1);

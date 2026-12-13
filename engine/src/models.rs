@@ -850,6 +850,7 @@ static RESISTOR_PARAMS: &[ParamSpec] = &[ParamSpec {
 }];
 
 static VCVS_PARAMS: &[ParamSpec] = &[
+    ParamSpec { key: "input_count", default: 2.0, positive: false, binary: false, description: "Number of voltage control inputs (1–8)", label: "Input count", unit: "1" },
     ParamSpec {
         key: "gain",
         default: 1.0,
@@ -859,6 +860,21 @@ static VCVS_PARAMS: &[ParamSpec] = &[
         label: "Gain",
         unit: "1",
     },
+    ParamSpec {
+        key: "input_b_trim",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Additional coefficient on control input B; total B coefficient is -gain plus this value",
+        label: "B input trim",
+        unit: "1",
+    },
+    ParamSpec { key: "input_c_gain", default: 0.0, positive: false, binary: false, description: "Coefficient on control input C", label: "Input C gain", unit: "1" },
+    ParamSpec { key: "input_d_gain", default: 0.0, positive: false, binary: false, description: "Coefficient on control input D", label: "Input D gain", unit: "1" },
+    ParamSpec { key: "input_e_gain", default: 0.0, positive: false, binary: false, description: "Coefficient on control input E", label: "Input E gain", unit: "1" },
+    ParamSpec { key: "input_f_gain", default: 0.0, positive: false, binary: false, description: "Coefficient on control input F", label: "Input F gain", unit: "1" },
+    ParamSpec { key: "input_g_gain", default: 0.0, positive: false, binary: false, description: "Coefficient on control input G", label: "Input G gain", unit: "1" },
+    ParamSpec { key: "input_h_gain", default: 0.0, positive: false, binary: false, description: "Coefficient on control input H", label: "Input H gain", unit: "1" },
     ParamSpec {
         key: "offset_v",
         default: 0.0,
@@ -871,6 +887,7 @@ static VCVS_PARAMS: &[ParamSpec] = &[
 ];
 
 static VCCS_PARAMS: &[ParamSpec] = &[
+    ParamSpec { key: "input_count", default: 2.0, positive: false, binary: false, description: "Number of voltage control inputs (1–8)", label: "Input count", unit: "1" },
     ParamSpec {
         key: "gain",
         default: 1.0,
@@ -880,6 +897,21 @@ static VCCS_PARAMS: &[ParamSpec] = &[
         label: "Transconductance",
         unit: "S",
     },
+    ParamSpec {
+        key: "input_b_trim",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Additional coefficient on control input B; total B coefficient is -gain plus this value",
+        label: "B input trim",
+        unit: "S",
+    },
+    ParamSpec { key: "input_c_gain", default: 0.0, positive: false, binary: false, description: "Coefficient on control input C", label: "Input C gain", unit: "S" },
+    ParamSpec { key: "input_d_gain", default: 0.0, positive: false, binary: false, description: "Coefficient on control input D", label: "Input D gain", unit: "S" },
+    ParamSpec { key: "input_e_gain", default: 0.0, positive: false, binary: false, description: "Coefficient on control input E", label: "Input E gain", unit: "S" },
+    ParamSpec { key: "input_f_gain", default: 0.0, positive: false, binary: false, description: "Coefficient on control input F", label: "Input F gain", unit: "S" },
+    ParamSpec { key: "input_g_gain", default: 0.0, positive: false, binary: false, description: "Coefficient on control input G", label: "Input G gain", unit: "S" },
+    ParamSpec { key: "input_h_gain", default: 0.0, positive: false, binary: false, description: "Coefficient on control input H", label: "Input H gain", unit: "S" },
     ParamSpec {
         key: "offset_a",
         default: 0.0,
@@ -973,6 +1005,45 @@ static OTA_PARAMS: &[ParamSpec] = &[
     },
 ];
 
+static OTA_CIRCUITJS_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "positive_supply_v",
+        default: 9.0,
+        positive: true,
+        binary: false,
+        description: "Positive rail used by the hidden CircuitJS OTA composite",
+        label: "Positive supply",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "negative_supply_v",
+        default: -9.0,
+        positive: false,
+        binary: false,
+        description: "Negative rail used by the hidden CircuitJS OTA composite",
+        label: "Negative supply",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "thermal_voltage_v",
+        default: 0.026,
+        positive: true,
+        binary: false,
+        description: "Thermal voltage setting the differential-pair transfer curve",
+        label: "Thermal voltage",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "output_resistance_ohm",
+        default: 1e9,
+        positive: true,
+        binary: false,
+        description: "Finite differential output resistance",
+        label: "Output resistance",
+        unit: "ohm",
+    },
+];
+
 static NORTON_AMP_PARAMS: &[ParamSpec] = &[ParamSpec {
     key: "transimpedance_ohm",
     default: 1_000_000.0,
@@ -1050,6 +1121,15 @@ static OPAMP_PARAMS: &[ParamSpec] = &[
 ];
 
 static POWERED_OPAMP_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "output_current_limit_a",
+        default: 0.0,
+        positive: false,
+        binary: false,
+        description: "Maximum sourced or sunk output current; zero disables current limiting",
+        label: "Output current limit",
+        unit: "A",
+    },
     ParamSpec {
         key: "open_loop_gain",
         default: 100000.0,
@@ -1197,6 +1277,27 @@ static MONOSTABLE_PARAMS: &[ParamSpec] = &[
         positive: true,
         binary: false,
         description: "Finite output driver resistance",
+        label: "Output resistance",
+        unit: "ohm",
+    },
+];
+
+static PHASE_COMPARATOR_PARAMS: &[ParamSpec] = &[
+    ParamSpec {
+        key: "high_voltage_v",
+        default: 5.0,
+        positive: true,
+        binary: false,
+        description: "High output level and twice the input transition threshold",
+        label: "High logic voltage",
+        unit: "V",
+    },
+    ParamSpec {
+        key: "output_resistance_ohm",
+        default: 1.0,
+        positive: true,
+        binary: false,
+        description: "Finite output-driver resistance used by Electrow's analog model",
         label: "Output resistance",
         unit: "ohm",
     },
@@ -2656,6 +2757,14 @@ pub static MODELS: &[ModelSpec] = &[
         params: OTA_PARAMS,
     },
     ModelSpec {
+        kind: "ota_circuitjs",
+        label: "CircuitJS OTA composite",
+        terminals: &["plus", "minus", "out_a", "ibias", "out_b"],
+        nonlinear: true,
+        description: "Five-terminal OTA approximation with an external Iabc input and differential current outputs",
+        params: OTA_CIRCUITJS_PARAMS,
+    },
+    ModelSpec {
         kind: "norton_amp",
         label: "Norton amplifier",
         terminals: &["in+", "in-", "out"],
@@ -2702,6 +2811,22 @@ pub static MODELS: &[ModelSpec] = &[
         nonlinear: true,
         description: "Rising-edge-triggered pulse generator with optional retriggering and complementary outputs",
         params: MONOSTABLE_PARAMS,
+    },
+    ModelSpec {
+        kind: "vco",
+        label: "VCO",
+        terminals: &["input", "out", "cap_a", "cap_b", "r1", "r2"],
+        nonlinear: true,
+        description: "Current-controlled capacitor oscillator with a logic-level output",
+        params: &[],
+    },
+    ModelSpec {
+        kind: "phase_comparator",
+        label: "Phase comparator",
+        terminals: &["input_1", "input_2", "out"],
+        nonlinear: true,
+        description: "Rising-edge phase detector with high, low and high-impedance output states",
+        params: PHASE_COMPARATOR_PARAMS,
     },
     ModelSpec {
         kind: "comparator",
@@ -3540,7 +3665,15 @@ pub fn check_model_param_value(kind: &str, spec: &ParamSpec, value: f64) -> Opti
         return Some(reason);
     }
     match (kind, spec.key) {
+        ("vcvs" | "vccs", "input_count")
+            if !(1.0..=8.0).contains(&value) || value.fract() != 0.0 =>
+        {
+            Some("must be an integer from 1 through 8")
+        }
         ("vcvs" | "ccvs", "offset_v") | ("vccs" | "cccs", "offset_a") if value.abs() > 1e12 => {
+            Some("magnitude must be at most 1e12")
+        }
+        ("vcvs" | "vccs", "input_b_trim") if value.abs() > 1e12 => {
             Some("magnitude must be at most 1e12")
         }
         ("delay_buffer", "delay_s") if value < 0.0 => Some("must be nonnegative"),
@@ -3549,10 +3682,23 @@ pub fn check_model_param_value(kind: &str, spec: &ParamSpec, value: f64) -> Opti
         ("monostable", "high_voltage_v") if value < 0.0 => Some("must be nonnegative"),
         ("phototransistor_opto", "dark_current_a") if value < 0.0 => Some("must be nonnegative"),
         ("opamp_powered", "output_headroom_v") if value < 0.0 => Some("must be nonnegative"),
+        ("opamp_powered", "output_current_limit_a") if value < 0.0 => {
+            Some("must be nonnegative; zero disables current limiting")
+        }
         ("current_conveyor", "gain") if value.abs() > 1e6 => Some("magnitude must be at most 1e6"),
         ("ota", "bias_current_a") if value > 1.0 => Some("must be at most 1 A"),
         ("ota", "thermal_voltage_v") if value > 1.0 => Some("must be at most 1 V"),
         ("ota", "output_resistance_ohm") if value > 1e15 => Some("must be at most 1e15 ohms"),
+        ("ota_circuitjs", "positive_supply_v") if !(5.0..=20.0).contains(&value) => {
+            Some("must be in [5, 20] V")
+        }
+        ("ota_circuitjs", "negative_supply_v") if !(-20.0..=-5.0).contains(&value) => {
+            Some("must be in [-20, -5] V")
+        }
+        ("ota_circuitjs", "thermal_voltage_v") if value > 1.0 => Some("must be at most 1 V"),
+        ("ota_circuitjs", "output_resistance_ohm") if value > 1e15 => {
+            Some("must be at most 1e15 ohms")
+        }
         ("norton_amp", "transimpedance_ohm") if value > 1e15 => Some("must be at most 1e15 ohms"),
         ("diode" | "led" | "zener", "is_a") if value > 1e6 => Some("must be at most 1e6 A"),
         ("diode" | "led" | "zener", "emission") if !(1e-3..=100.0).contains(&value) => {

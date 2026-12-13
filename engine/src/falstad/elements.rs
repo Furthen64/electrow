@@ -3,7 +3,7 @@
 use crate::circuit_doc::{CircuitElement, Geometry};
 use crate::falstad::parser::RawElement;
 use crate::falstad::UnsupportedRecord;
-use crate::import_common::{ImportedBjtModel, ImportedDiodeModel};
+use crate::import_common::{ImportedBjtModel, ImportedDiodeModel, CONTROLLED_CHIP_FLIP_FLAGS};
 use std::collections::HashMap;
 
 pub(crate) fn map_kind(raw: &RawElement) -> Option<&'static str> {
@@ -45,7 +45,11 @@ pub(crate) fn map_kind(raw: &RawElement) -> Option<&'static str> {
         "407" => Some("phototransistor_opto"),
         "177" => Some("scr"),
         "179" => Some("current_conveyor"),
+        "402" => Some("ota_circuitjs"),
         "165" => Some("timer_555"),
+        "194" => Some("monostable"),
+        "161" => Some("phase_comparator"),
+        "158" => Some("vco"),
         "159" => Some("analog_switch_spst"),
         "160" => Some("analog_switch_spdt"),
         _ => None,
@@ -55,45 +59,42 @@ pub(crate) fn map_kind(raw: &RawElement) -> Option<&'static str> {
 #[derive(Clone, Copy, Default)]
 struct LinearExpr {
     constant: f64,
-    a: f64,
-    b: f64,
+    inputs: [f64; 8],
 }
 
 impl LinearExpr {
     fn add(self, other: Self, sign: f64) -> Self {
         Self {
             constant: self.constant + sign * other.constant,
-            a: self.a + sign * other.a,
-            b: self.b + sign * other.b,
+            inputs: std::array::from_fn(|index| self.inputs[index] + sign * other.inputs[index]),
         }
     }
 
     fn multiply(self, other: Self) -> Option<Self> {
-        if self.a != 0.0 || self.b != 0.0 {
-            if other.a != 0.0 || other.b != 0.0 {
+        let self_has_input = self.inputs.iter().any(|coefficient| *coefficient != 0.0);
+        let other_has_input = other.inputs.iter().any(|coefficient| *coefficient != 0.0);
+        if self_has_input {
+            if other_has_input {
                 return None;
             }
             return Some(Self {
                 constant: self.constant * other.constant,
-                a: self.a * other.constant,
-                b: self.b * other.constant,
+                inputs: self.inputs.map(|coefficient| coefficient * other.constant),
             });
         }
         Some(Self {
             constant: self.constant * other.constant,
-            a: self.constant * other.a,
-            b: self.constant * other.b,
+            inputs: other.inputs.map(|coefficient| self.constant * coefficient),
         })
     }
 
     fn divide(self, other: Self) -> Option<Self> {
-        if other.a != 0.0 || other.b != 0.0 || other.constant == 0.0 {
+        if other.inputs.iter().any(|coefficient| *coefficient != 0.0) || other.constant == 0.0 {
             return None;
         }
         Some(Self {
             constant: self.constant / other.constant,
-            a: self.a / other.constant,
-            b: self.b / other.constant,
+            inputs: self.inputs.map(|coefficient| coefficient / other.constant),
         })
     }
 }
@@ -125,9 +126,8 @@ impl<'a> LinearExprParser<'a> {
         let value = self.sum()?;
         self.spaces();
         (self.cursor == self.input.len()
-            && [value.constant, value.a, value.b]
-                .into_iter()
-                .all(f64::is_finite))
+            && value.constant.is_finite()
+            && value.inputs.into_iter().all(f64::is_finite))
         .then_some(value)
     }
 
@@ -191,19 +191,12 @@ impl<'a> LinearExprParser<'a> {
                 self.cursor += 1;
                 Some(value)
             }
-            b'a' => {
+            b'a'..=b'h' => {
+                let input = (self.input[self.cursor] - b'a') as usize;
                 self.cursor += 1;
-                Some(LinearExpr {
-                    a: 1.0,
-                    ..LinearExpr::default()
-                })
-            }
-            b'b' => {
-                self.cursor += 1;
-                Some(LinearExpr {
-                    b: 1.0,
-                    ..LinearExpr::default()
-                })
+                let mut expression = LinearExpr::default();
+                expression.inputs[input] = 1.0;
+                Some(expression)
             }
             b'0'..=b'9' | b'.' => {
                 let start = self.cursor;
@@ -243,10 +236,12 @@ impl<'a> LinearExprParser<'a> {
 pub(crate) fn controlled_source_parameters(
     raw: &RawElement,
     kind: &str,
-) -> Result<(f64, f64), UnsupportedRecord> {
+) -> Result<(usize, Vec<f64>, f64), UnsupportedRecord> {
     match kind {
         "vcvs" | "vccs" => controlled_voltage_gain(raw, kind),
-        "ccvs" | "cccs" => controlled_current_gain(raw, kind),
+        "ccvs" | "cccs" => {
+            controlled_current_gain(raw, kind).map(|(gain, offset)| (1, vec![gain], offset))
+        }
         _ => Err(make_unsupported(
             raw,
             format!("unknown controlled-source kind {kind:?}"),
@@ -254,8 +249,11 @@ pub(crate) fn controlled_source_parameters(
     }
 }
 
-fn controlled_voltage_gain(raw: &RawElement, kind: &str) -> Result<(f64, f64), UnsupportedRecord> {
-    if raw.flags & !1 != 0 {
+fn controlled_voltage_gain(
+    raw: &RawElement,
+    kind: &str,
+) -> Result<(usize, Vec<f64>, f64), UnsupportedRecord> {
+    if raw.flags & !(1 | CONTROLLED_CHIP_FLIP_FLAGS) != 0 {
         return Err(make_unsupported(
             raw,
             "controlled-source orientation/custom-voltage flags are not mapped",
@@ -266,8 +264,11 @@ fn controlled_voltage_gain(raw: &RawElement, kind: &str) -> Result<(f64, f64), U
         .first()
         .and_then(|token| token.parse::<usize>().ok())
         .ok_or_else(|| make_unsupported(raw, "missing controlled-source input count"))?;
-    if input_count != 2 {
-        return Err(make_unsupported(raw, format!("{kind} expression has {input_count} inputs; only a two-input differential expression maps to this model")));
+    if !(1..=8).contains(&input_count) {
+        return Err(make_unsupported(
+            raw,
+            format!("{kind} expression has {input_count} inputs; this model supports one through eight voltage inputs"),
+        ));
     }
     let expression = raw
         .tokens
@@ -282,15 +283,24 @@ fn controlled_voltage_gain(raw: &RawElement, kind: &str) -> Result<(f64, f64), U
             ),
         )
     })?;
-    let tolerance = 1e-12 * affine.a.abs().max(affine.b.abs()).max(1.0);
-    if (affine.a + affine.b).abs() > tolerance {
+    let sign = if kind == "vccs" { -1.0 } else { 1.0 };
+    if affine.inputs[input_count..]
+        .iter()
+        .any(|coefficient| *coefficient != 0.0)
+    {
         return Err(make_unsupported(
             raw,
-            format!("expression {expression:?} is not an affine differential expression of (a-b)"),
+            format!("expression {expression:?} references an input beyond ic={input_count}"),
         ));
     }
-    let gain = if kind == "vccs" { -affine.a } else { affine.a };
-    if !gain.is_finite() || gain.abs() > 1e12 {
+    let coefficients: Vec<f64> = affine.inputs[..input_count]
+        .iter()
+        .map(|coefficient| sign * coefficient)
+        .collect();
+    if coefficients
+        .iter()
+        .any(|coefficient| !coefficient.is_finite() || coefficient.abs() > 1e12)
+    {
         return Err(make_unsupported(
             raw,
             "controlled-source gain is outside the supported finite range",
@@ -302,21 +312,14 @@ fn controlled_voltage_gain(raw: &RawElement, kind: &str) -> Result<(f64, f64), U
             "controlled-source offset is outside the supported finite range",
         ));
     }
-    Ok((
-        gain,
-        if kind == "vccs" {
-            -affine.constant
-        } else {
-            affine.constant
-        },
-    ))
+    Ok((input_count, coefficients, sign * affine.constant))
 }
 
 fn controlled_current_gain(raw: &RawElement, kind: &str) -> Result<(f64, f64), UnsupportedRecord> {
     if raw.flags & 2 == 0 {
         return Err(make_unsupported(raw, "current-controlled expression chip uses an internal zero-volt sensor; only explicit source-linked (SPICE-style) input pairs are imported"));
     }
-    if raw.flags & !3 != 0 {
+    if raw.flags & !(3 | CONTROLLED_CHIP_FLIP_FLAGS) != 0 {
         return Err(make_unsupported(
             raw,
             "current-controlled source orientation flags are not mapped",
@@ -343,8 +346,11 @@ fn controlled_current_gain(raw: &RawElement, kind: &str) -> Result<(f64, f64), U
             ),
         )
     })?;
-    let tolerance = 1e-12 * affine.a.abs().max(affine.b.abs()).max(1.0);
-    if affine.b.abs() > tolerance {
+    let tolerance = 1e-12 * affine.inputs[0].abs().max(1.0);
+    if affine.inputs[1..]
+        .iter()
+        .any(|coefficient| coefficient.abs() > tolerance)
+    {
         return Err(make_unsupported(
             raw,
             format!(
@@ -352,7 +358,11 @@ fn controlled_current_gain(raw: &RawElement, kind: &str) -> Result<(f64, f64), U
             ),
         ));
     }
-    let gain = if kind == "cccs" { -affine.a } else { affine.a };
+    let gain = if kind == "cccs" {
+        -affine.inputs[0]
+    } else {
+        affine.inputs[0]
+    };
     if !gain.is_finite() || gain.abs() > 1e12 {
         return Err(make_unsupported(
             raw,
@@ -705,8 +715,17 @@ pub(crate) fn parse_element(
             }
         }
         "vcvs" | "vccs" => {
-            let (gain, offset) = controlled_source_parameters(raw, kind)?;
+            let (input_count, coefficients, offset) = controlled_source_parameters(raw, kind)?;
+            let gain = coefficients.first().copied().unwrap_or(0.0);
+            params.insert("input_count".to_string(), input_count as f64);
             params.insert("gain".to_string(), gain);
+            if input_count >= 2 {
+                params.insert("input_b_trim".to_string(), gain + coefficients[1]);
+            }
+            for (index, coefficient) in coefficients.iter().enumerate().skip(2) {
+                let key = format!("input_{}_gain", (b'a' + index as u8) as char);
+                params.insert(key, *coefficient);
+            }
             params.insert(
                 if kind == "vcvs" {
                     "offset_v"
@@ -718,7 +737,8 @@ pub(crate) fn parse_element(
             );
         }
         "ccvs" | "cccs" => {
-            let (gain, offset) = controlled_source_parameters(raw, kind)?;
+            let (_, coefficients, offset) = controlled_source_parameters(raw, kind)?;
+            let gain = coefficients.first().copied().unwrap_or(0.0);
             params.insert("gain".to_string(), gain);
             params.insert(
                 if kind == "ccvs" {
@@ -740,10 +760,114 @@ pub(crate) fn parse_element(
             }
             params.insert("gain".to_string(), gain);
         }
+        "ota_circuitjs" => {
+            if raw.flags != 0 {
+                return Err(make_unsupported(
+                    raw,
+                    "CircuitJS OTA orientation flags are unsupported",
+                ));
+            }
+            if !raw.tokens.is_empty() {
+                for (token_index, parameter) in [(0, "negative_supply_v"), (1, "positive_supply_v")]
+                {
+                    if let Some(voltage) = raw
+                        .tokens
+                        .get(token_index)
+                        .and_then(|token| token.split('_').nth(3))
+                        .and_then(|value| value.parse::<f64>().ok())
+                    {
+                        if voltage.is_finite() {
+                            params.insert(parameter.to_string(), voltage);
+                        }
+                    }
+                }
+            }
+            warnings.push(format!(
+                "line {}: CircuitJS OTA transistor-level behavior is approximated by Electrow's five-terminal current-controlled model; serialized child state is ignored",
+                raw.line
+            ));
+        }
         "timer_555" => {
             if raw.tokens.len() > 8 {
                 warnings.push(format!(
                     "line {}: 555 timer saved state values are not imported",
+                    raw.line
+                ));
+            }
+        }
+        "monostable" => {
+            if raw.tokens.len() < 2 {
+                return Err(make_unsupported(
+                    raw,
+                    "monostable requires retriggerable and period fields",
+                ));
+            }
+            let retriggerable = match raw.tokens[0].as_str() {
+                "true" => 1.0,
+                "false" => 0.0,
+                _ => {
+                    return Err(make_unsupported(
+                        raw,
+                        "monostable retriggerable field must be true or false",
+                    ))
+                }
+            };
+            let delay = parse_f64_token(raw, &raw.tokens, 1, "monostable period")?;
+            if !delay.is_finite() || delay <= 0.0 {
+                return Err(make_unsupported(raw, "monostable period must be positive"));
+            }
+            params.insert("retriggerable".to_string(), retriggerable);
+            params.insert("delay_s".to_string(), delay);
+            if raw.tokens.len() > 2 {
+                warnings.push(format!(
+                    "line {}: monostable saved pin voltages are not imported",
+                    raw.line
+                ));
+            }
+        }
+        "phase_comparator" => {
+            let mut index = 0;
+            let high_voltage = if raw.flags & (1 << 13) != 0 {
+                let value = parse_f64_token(raw, &raw.tokens, 0, "phase-comparator high voltage")?;
+                index = 1;
+                value
+            } else {
+                5.0
+            };
+            if !high_voltage.is_finite() || high_voltage <= 0.0 {
+                return Err(make_unsupported(
+                    raw,
+                    "phase-comparator high voltage must be positive",
+                ));
+            }
+            params.insert("high_voltage_v".to_string(), high_voltage);
+            warnings.push(format!(
+                "line {}: phase-comparator output resistance is approximated by Electrow's finite driver",
+                raw.line
+            ));
+            if raw.tokens.len() > index {
+                warnings.push(format!(
+                    "line {}: phase-comparator saved pin voltages are not imported",
+                    raw.line
+                ));
+            }
+        }
+        "vco" => {
+            let mut index = 0;
+            if raw.flags & (1 << 13) != 0 {
+                let high_voltage = parse_f64_token(raw, &raw.tokens, 0, "VCO high voltage")?;
+                if !high_voltage.is_finite() || high_voltage <= 0.0 {
+                    return Err(make_unsupported(raw, "VCO high voltage must be positive"));
+                }
+                index = 1;
+                warnings.push(format!(
+                    "line {}: VCO custom chip high-voltage setting does not affect its fixed 5 V oscillator levels and is not modeled",
+                    raw.line
+                ));
+            }
+            if raw.tokens.len() > index {
+                warnings.push(format!(
+                    "line {}: VCO saved pin voltages are not imported",
                     raw.line
                 ));
             }
@@ -911,6 +1035,7 @@ pub(crate) fn parse_element(
                 return Err(make_unsupported(raw, "invalid real op-amp slew rate"));
             }
             params.insert("slew_rate_v_per_s".to_string(), slew_v_per_us * 1e6);
+            let mut current_limit = 0.0231;
             if raw.tokens.len() > 1
                 && parse_f64_token(raw, &raw.tokens, 1, "internal capacitor state")?.abs() > 1e-12
             {
@@ -920,7 +1045,7 @@ pub(crate) fn parse_element(
                 ));
             }
             if raw.tokens.len() > 2 {
-                let current_limit = parse_f64_token(raw, &raw.tokens, 2, "output current limit")?;
+                current_limit = parse_f64_token(raw, &raw.tokens, 2, "output current limit")?;
                 if !current_limit.is_finite() || current_limit <= 0.0 {
                     return Err(make_unsupported(
                         raw,
@@ -929,21 +1054,31 @@ pub(crate) fn parse_element(
                 }
                 if (current_limit - 0.0231).abs() > 1e-9 {
                     warnings.push(format!(
-                        "line {}: real op-amp output current limit is not represented by the powered op-amp approximation",
+                        "line {}: real op-amp output current limit uses Electrow's hard current-clamp approximation",
                         raw.line
                     ));
                 }
             }
+            params.insert("output_current_limit_a".to_string(), current_limit);
             if raw.tokens.len() > 3 {
                 let model_type = raw.tokens[3]
                     .parse::<i64>()
                     .map_err(|_| make_unsupported(raw, "invalid real op-amp model type"))?;
-                if model_type != 0 {
+                if !(0..=2).contains(&model_type) {
                     return Err(make_unsupported(
                         raw,
-                        "only the LM741 real op-amp composite is supported",
+                        "real op-amp model type must be LM741 (0), LM324 (1), or LM324 v2 (2)",
                     ));
                 }
+                let model_name = match model_type {
+                    0 => "LM741",
+                    1 => "LM324",
+                    _ => "LM324 v2",
+                };
+                warnings.push(format!(
+                    "line {}: CircuitJS {model_name} transistor model is reduced to Electrow's powered op-amp approximation",
+                    raw.line
+                ));
             }
             if raw.tokens.len() > 4 {
                 warnings.push(format!(

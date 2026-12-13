@@ -113,9 +113,12 @@ pub struct Element {
 
 impl Element {
     pub fn new(id: String, kind: String, nodes: Vec<String>) -> Self {
-        let params = models::model_spec(&kind)
+        let mut params = models::model_spec(&kind)
             .map(|spec| spec.default_params())
             .unwrap_or_default();
+        if matches!(kind.as_str(), "vcvs" | "vccs") && (3..=10).contains(&nodes.len()) {
+            params.insert("input_count".to_string(), (nodes.len() - 2) as f64);
+        }
         let winding_description = (kind == "custom_transformer")
             .then(|| models::default_custom_transformer_description(nodes.len()))
             .flatten();
@@ -135,7 +138,16 @@ impl Element {
             element_id: self.id.clone(),
             parameter: "kind".to_string(),
         })?;
-        let expected_terminals = if self.kind == "custom_transformer" {
+        let expected_terminals = if matches!(self.kind.as_str(), "vcvs" | "vccs") {
+            let count = self.params.get("input_count").copied().unwrap_or(2.0);
+            if !(1.0..=8.0).contains(&count) || count.fract() != 0.0 {
+                return Err(Diagnostic::InvalidValue {
+                    element_id: self.id.clone(),
+                    parameter: "input_count".to_string(),
+                });
+            }
+            2 + count as usize
+        } else if self.kind == "custom_transformer" {
             let description =
                 self.winding_description
                     .as_deref()
@@ -188,6 +200,17 @@ impl Element {
             return Err(Diagnostic::InvalidValue {
                 element_id: self.id.clone(),
                 parameter: "output_min_v/output_max_v".to_string(),
+            });
+        }
+        if self.kind == "opamp_powered"
+            && self
+                .params
+                .get("output_current_limit_a")
+                .is_some_and(|limit| !limit.is_finite() || *limit < 0.0)
+        {
+            return Err(Diagnostic::InvalidValue {
+                element_id: self.id.clone(),
+                parameter: "output_current_limit_a".to_string(),
             });
         }
         if matches!(self.kind.as_str(), "comparator" | "schmitt_trigger")
@@ -250,6 +273,7 @@ pub struct ElementState {
     pub g: f64,
     pub v4: f64,
     pub v5: f64,
+    opamp_current_limit_direction: f64,
     pub coil_i: Vec<f64>,
     pub coil_v: Vec<f64>,
     pub scr_latched: bool,
@@ -422,6 +446,31 @@ impl Matrix {
         self.b[row] = offset;
     }
 
+    fn stamp_vcvs_affine(
+        &mut self,
+        a: usize,
+        b: usize,
+        controls: &[(usize, f64)],
+        index: usize,
+        offset: f64,
+    ) {
+        let row = self.node_count - 1 + index;
+        if let Some(i) = self.node_row(a) {
+            self.a[i][row] += 1.0;
+            self.a[row][i] += 1.0;
+        }
+        if let Some(i) = self.node_row(b) {
+            self.a[i][row] -= 1.0;
+            self.a[row][i] -= 1.0;
+        }
+        for (control, gain) in controls {
+            if let Some(i) = self.node_row(*control) {
+                self.a[row][i] -= gain;
+            }
+        }
+        self.b[row] = offset;
+    }
+
     fn stamp_cccs(&mut self, a: usize, b: usize, gain: f64, control_index: usize) {
         let column = self.node_count - 1 + control_index;
         if let Some(i) = self.node_row(a) {
@@ -473,6 +522,23 @@ impl Matrix {
             }
         }
     }
+
+    fn stamp_vccs_affine(&mut self, a: usize, b: usize, controls: &[(usize, f64)]) {
+        if let Some(i) = self.node_row(a) {
+            for (control, gain) in controls {
+                if let Some(j) = self.node_row(*control) {
+                    self.a[i][j] += gain;
+                }
+            }
+        }
+        if let Some(i) = self.node_row(b) {
+            for (control, gain) in controls {
+                if let Some(j) = self.node_row(*control) {
+                    self.a[i][j] -= gain;
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -496,6 +562,16 @@ enum ElementMeta {
     NortonAmp {
         sense_index: usize,
         output_index: usize,
+    },
+    OtaCircuitJs {
+        bias_index: usize,
+    },
+    Vco {
+        r1_index: usize,
+        r2_index: usize,
+        cap_a: usize,
+        cap_b: usize,
+        output: usize,
     },
     Timer555 {
         high: bool,
@@ -604,6 +680,7 @@ pub(crate) fn is_source_kind(kind: &str) -> bool {
             | "delay_buffer"
             | "current_conveyor"
             | "norton_amp"
+            | "vco"
     )
 }
 
@@ -1232,6 +1309,7 @@ impl Circuit {
                                 g: 0.0,
                                 v4: 0.0,
                                 v5: 0.0,
+                                opamp_current_limit_direction: 0.0,
                                 coil_i: Vec::new(),
                                 coil_v: Vec::new(),
                                 scr_latched: false,
@@ -1262,6 +1340,7 @@ impl Circuit {
                                 g: 0.0,
                                 v4: 0.0,
                                 v5: 0.0,
+                                opamp_current_limit_direction: 0.0,
                                 coil_i: Vec::new(),
                                 coil_v: Vec::new(),
                                 scr_latched: false,
@@ -1303,6 +1382,7 @@ impl Circuit {
                                 g: 0.0,
                                 v4: 0.0,
                                 v5: 0.0,
+                                opamp_current_limit_direction: 0.0,
                                 coil_i: Vec::new(),
                                 coil_v: Vec::new(),
                                 scr_latched: false,
@@ -1824,6 +1904,13 @@ impl Circuit {
                                 });
                             }
                             element.nodes = nodes.clone();
+                            if matches!(element.kind.as_str(), "vcvs" | "vccs")
+                                && (3..=10).contains(&nodes.len())
+                            {
+                                element
+                                    .params
+                                    .insert("input_count".to_string(), (nodes.len() - 2) as f64);
+                            }
                             element.validate()?;
                             self.raw_nodes.insert(id, nodes);
                         }
@@ -2059,14 +2146,22 @@ impl Circuit {
             .elements
             .iter()
             .flat_map(|element| {
-                if element.kind == "norton_amp" && element.nodes.len() == 3 {
+                if element.kind == "vco" && element.nodes.len() == 6 {
+                    vec![
+                        format!("{}::output", element.id),
+                        format!("{}::r1", element.id),
+                        format!("{}::r2", element.id),
+                    ]
+                } else if element.kind == "norton_amp" && element.nodes.len() == 3 {
                     vec![
                         format!("{}::sense", element.id),
                         format!("{}::output", element.id),
                     ]
+                } else if element.kind == "ota_circuitjs" && element.nodes.len() == 5 {
+                    vec![format!("{}::ibias", element.id)]
                 } else if is_source_kind(&element.kind)
                     && (element.nodes.len() == 2
-                        || (element.kind == "vcvs" && element.nodes.len() == 4)
+                        || (element.kind == "vcvs" && (3..=10).contains(&element.nodes.len()))
                         || (element.kind == "current_conveyor" && element.nodes.len() == 3)
                         || (is_single_terminal_source(&element.kind) && element.nodes.len() == 1))
                 {
@@ -2870,8 +2965,15 @@ impl Circuit {
                 }
                 "vcvs" => {
                     let gain = element.params.get("gain").copied().unwrap_or(1.0);
+                    let input_b_trim = element.params.get("input_b_trim").copied().unwrap_or(0.0);
+                    let input_count =
+                        element.params.get("input_count").copied().unwrap_or(2.0) as usize;
                     let offset = element.params.get("offset_v").copied().unwrap_or(0.0);
-                    if !gain.is_finite() || !offset.is_finite() || idxs.len() != 4 {
+                    if !gain.is_finite()
+                        || !input_b_trim.is_finite()
+                        || !offset.is_finite()
+                        || idxs.len() != 2 + input_count
+                    {
                         return Err(Diagnostic::InvalidValue {
                             element_id: element.id.clone(),
                             parameter: "gain/nodes".to_string(),
@@ -2882,7 +2984,18 @@ impl Circuit {
                         .iter()
                         .position(|id| id == &element.id)
                         .unwrap_or(0);
-                    matrix.stamp_vcvs(a, b, idxs[2], idxs[3], gain, index, offset);
+                    let mut controls = vec![(idxs[2], gain)];
+                    if input_count >= 2 {
+                        controls.push((idxs[3], -gain + input_b_trim));
+                    }
+                    for control in 2..input_count {
+                        let key = format!("input_{}_gain", (b'a' + control as u8) as char);
+                        controls.push((
+                            idxs[2 + control],
+                            element.params.get(&key).copied().unwrap_or(0.0),
+                        ));
+                    }
+                    matrix.stamp_vcvs_affine(a, b, &controls, index, offset);
                     meta.insert(element.id.clone(), ElementMeta::VoltageSource { index });
                 }
                 "current_conveyor" => {
@@ -2947,6 +3060,66 @@ impl Circuit {
                     matrix.stamp_vccs(idxs[2], 0, idxs[0], idxs[1], gm);
                     matrix.stamp_current(idxs[2], 0, output_current - gm * input_voltage);
                     meta.insert(element.id.clone(), ElementMeta::None);
+                }
+                "ota_circuitjs" => {
+                    let positive_supply = element
+                        .params
+                        .get("positive_supply_v")
+                        .copied()
+                        .unwrap_or(9.0);
+                    let negative_supply = element
+                        .params
+                        .get("negative_supply_v")
+                        .copied()
+                        .unwrap_or(-9.0);
+                    let thermal_voltage = element
+                        .params
+                        .get("thermal_voltage_v")
+                        .copied()
+                        .unwrap_or(0.026);
+                    let output_resistance = element
+                        .params
+                        .get("output_resistance_ohm")
+                        .copied()
+                        .unwrap_or(1e9);
+                    if idxs.len() != 5
+                        || !(5.0..=20.0).contains(&positive_supply)
+                        || !(-20.0..=-5.0).contains(&negative_supply)
+                        || thermal_voltage <= 0.0
+                        || output_resistance <= 0.0
+                        || !thermal_voltage.is_finite()
+                        || !output_resistance.is_finite()
+                    {
+                        return Err(Diagnostic::InvalidValue {
+                            element_id: element.id.clone(),
+                            parameter: "OTA supply/thermal voltage/output resistance".to_string(),
+                        });
+                    }
+                    let bias_name = format!("{}::ibias", element.id);
+                    let bias_index = self
+                        .voltage_sources
+                        .iter()
+                        .position(|id| id == &bias_name)
+                        .unwrap_or(0);
+                    let input_voltage = state
+                        .elements
+                        .get(&element.id)
+                        .map(|state| state.v)
+                        .unwrap_or(0.0);
+                    let bias_current = state
+                        .elements
+                        .get(&element.id)
+                        .map(|state| state.i)
+                        .unwrap_or(0.0);
+                    let normalized = (input_voltage / (2.0 * thermal_voltage)).clamp(-40.0, 40.0);
+                    let transfer = normalized.tanh();
+                    let gm = bias_current * (1.0 - transfer * transfer) / (2.0 * thermal_voltage);
+                    matrix.stamp_voltage_source(idxs[3], 0, negative_supply + 0.7, bias_index);
+                    matrix.stamp_conductance(idxs[2], idxs[4], 1.0 / output_resistance);
+                    matrix.stamp_cccs(idxs[2], idxs[4], transfer, bias_index);
+                    matrix.stamp_vccs(idxs[2], idxs[4], idxs[0], idxs[1], gm);
+                    matrix.stamp_current(idxs[2], idxs[4], -gm * input_voltage);
+                    meta.insert(element.id.clone(), ElementMeta::OtaCircuitJs { bias_index });
                 }
                 "norton_amp" => {
                     let transimpedance = element
@@ -3055,6 +3228,69 @@ impl Circuit {
                     }
                     meta.insert(element.id.clone(), ElementMeta::None);
                 }
+                "vco" => {
+                    if idxs.len() != 6 {
+                        return Err(Diagnostic::InvalidValue {
+                            element_id: element.id.clone(),
+                            parameter: "terminal_count".to_string(),
+                        });
+                    }
+                    let output_index = self
+                        .voltage_sources
+                        .iter()
+                        .position(|id| id == &format!("{}::output", element.id))
+                        .unwrap_or(0);
+                    let r1_index = self
+                        .voltage_sources
+                        .iter()
+                        .position(|id| id == &format!("{}::r1", element.id))
+                        .unwrap_or(0);
+                    let r2_index = self
+                        .voltage_sources
+                        .iter()
+                        .position(|id| id == &format!("{}::r2", element.id))
+                        .unwrap_or(0);
+                    let high = state
+                        .elements
+                        .get(&element.id)
+                        .is_some_and(|state| state.v5 == 1.0);
+                    let direction = state
+                        .elements
+                        .get(&element.id)
+                        .map(|state| state.v4)
+                        .filter(|direction| direction.abs() == 1.0)
+                        .unwrap_or(1.0);
+                    // Reference VCOElm ties Vi to R1, holds R2 at 5 V,
+                    // drives Vo between 0 and 5 V, and couples the two
+                    // resistor branch currents into the external timing cap.
+                    matrix.stamp_voltage_source(
+                        idxs[1],
+                        0,
+                        if high { 5.0 } else { 0.0 },
+                        output_index,
+                    );
+                    matrix.stamp_voltage_source(idxs[0], idxs[4], 0.0, r1_index);
+                    matrix.stamp_voltage_source(idxs[5], 0, 5.0, r2_index);
+                    matrix.stamp_conductance(idxs[2], idxs[3], 1.0 / 1e6);
+                    // The two timing-capacitor pins have no ground reference
+                    // in the reference circuit. Give their common mode a very
+                    // weak path to ground so the dense MNA system is solvable;
+                    // it leaves the differential charge path effectively unchanged.
+                    matrix.stamp_conductance(idxs[2], 0, 1e-9);
+                    matrix.stamp_conductance(idxs[3], 0, 1e-9);
+                    matrix.stamp_cccs(idxs[2], idxs[3], direction, r1_index);
+                    matrix.stamp_cccs(idxs[2], idxs[3], direction, r2_index);
+                    meta.insert(
+                        element.id.clone(),
+                        ElementMeta::Vco {
+                            r1_index,
+                            r2_index,
+                            cap_a: idxs[2],
+                            cap_b: idxs[3],
+                            output: idxs[1],
+                        },
+                    );
+                }
                 "opamp" | "opamp_powered" => {
                     let gain = element
                         .params
@@ -3101,12 +3337,66 @@ impl Circuit {
                     let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
                     let alpha = opamp_pole_fraction(gain_bandwidth, gain, dt, dc);
                     let gout = 1.0 / resistance;
-                    matrix.stamp_conductance(idxs[2], 0, gout);
-                    if previous.v3 == 1.0 {
-                        matrix.stamp_rhs(idxs[2], gout * previous.v2);
+                    let current_limit = element
+                        .params
+                        .get("output_current_limit_a")
+                        .copied()
+                        .unwrap_or(0.0);
+                    if element.kind == "opamp_powered"
+                        && current_limit > 0.0
+                        && previous.opamp_current_limit_direction.abs() == 1.0
+                    {
+                        matrix.stamp_current(
+                            0,
+                            idxs[2],
+                            previous.opamp_current_limit_direction * current_limit,
+                        );
                     } else {
-                        matrix.stamp_vccs(idxs[2], 0, plus, minus, -gain * alpha * gout);
-                        matrix.stamp_rhs(idxs[2], gout * (1.0 - alpha) * previous.v5);
+                        matrix.stamp_conductance(idxs[2], 0, gout);
+                        if previous.v3 == 1.0 {
+                            matrix.stamp_rhs(idxs[2], gout * previous.v2);
+                        } else {
+                            matrix.stamp_vccs(idxs[2], 0, plus, minus, -gain * alpha * gout);
+                            matrix.stamp_rhs(idxs[2], gout * (1.0 - alpha) * previous.v5);
+                        }
+                    }
+                    meta.insert(element.id.clone(), ElementMeta::None);
+                }
+                "phase_comparator" => {
+                    if idxs.len() != 3 {
+                        return Err(Diagnostic::InvalidValue {
+                            element_id: element.id.clone(),
+                            parameter: "terminal_count".to_string(),
+                        });
+                    }
+                    let high_voltage = element.params.get("high_voltage_v").copied().unwrap_or(5.0);
+                    let output_resistance = element
+                        .params
+                        .get("output_resistance_ohm")
+                        .copied()
+                        .unwrap_or(1.0);
+                    if high_voltage <= 0.0
+                        || !high_voltage.is_finite()
+                        || output_resistance <= 0.0
+                        || !output_resistance.is_finite()
+                    {
+                        return Err(Diagnostic::InvalidValue {
+                            element_id: element.id.clone(),
+                            parameter: "high_voltage/output_resistance".to_string(),
+                        });
+                    }
+                    let previous = state.elements.get(&element.id).cloned().unwrap_or_default();
+                    let output = if previous.v3 == 1.0 {
+                        Some(high_voltage)
+                    } else if previous.v4 == 1.0 {
+                        Some(0.0)
+                    } else {
+                        None
+                    };
+                    if let Some(output) = output {
+                        let conductance = 1.0 / output_resistance;
+                        matrix.stamp_conductance(idxs[2], 0, conductance);
+                        matrix.stamp_rhs(idxs[2], conductance * output);
                     }
                     meta.insert(element.id.clone(), ElementMeta::None);
                 }
@@ -3289,14 +3579,32 @@ impl Circuit {
                 }
                 "vccs" => {
                     let gain = element.params.get("gain").copied().unwrap_or(1.0);
+                    let input_b_trim = element.params.get("input_b_trim").copied().unwrap_or(0.0);
+                    let input_count =
+                        element.params.get("input_count").copied().unwrap_or(2.0) as usize;
                     let offset = element.params.get("offset_a").copied().unwrap_or(0.0);
-                    if !gain.is_finite() || !offset.is_finite() || idxs.len() != 4 {
+                    if !gain.is_finite()
+                        || !input_b_trim.is_finite()
+                        || !offset.is_finite()
+                        || idxs.len() != 2 + input_count
+                    {
                         return Err(Diagnostic::InvalidValue {
                             element_id: element.id.clone(),
                             parameter: "gain/nodes".to_string(),
                         });
                     }
-                    matrix.stamp_vccs(a, b, idxs[2], idxs[3], gain);
+                    let mut controls = vec![(idxs[2], gain)];
+                    if input_count >= 2 {
+                        controls.push((idxs[3], -gain + input_b_trim));
+                    }
+                    for control in 2..input_count {
+                        let key = format!("input_{}_gain", (b'a' + control as u8) as char);
+                        controls.push((
+                            idxs[2 + control],
+                            element.params.get(&key).copied().unwrap_or(0.0),
+                        ));
+                    }
+                    matrix.stamp_vccs_affine(a, b, &controls);
                     matrix.stamp_current(b, a, offset);
                     meta.insert(element.id.clone(), ElementMeta::None);
                 }
@@ -4202,6 +4510,32 @@ impl Circuit {
         voltages
     }
 
+    fn update_ota_bias_currents(&self, solution: &[f64], state: &mut State) -> f64 {
+        let unknown_offset = self.node_ids.len().saturating_sub(1);
+        let mut change: f64 = 0.0;
+        for element in self
+            .elements
+            .iter()
+            .filter(|element| element.kind == "ota_circuitjs" && element.nodes.len() == 5)
+        {
+            let source_name = format!("{}::ibias", element.id);
+            let Some(index) = self
+                .voltage_sources
+                .iter()
+                .position(|id| id == &source_name)
+            else {
+                continue;
+            };
+            let current = solution.get(unknown_offset + index).copied().unwrap_or(0.0);
+            let entry = state.elements.entry(element.id.clone()).or_default();
+            if (current - entry.i).abs() > 1e-12 {
+                change = self.settings.convergence_tolerance_v * 2.0;
+            }
+            entry.i = current;
+        }
+        change
+    }
+
     fn commit(
         &mut self,
         mut state: State,
@@ -4237,6 +4571,12 @@ impl Circuit {
                 .get(&element.id)
                 .map(|state| state.g)
                 .unwrap_or(0.0);
+            let updated_vco_direction = state
+                .elements
+                .get(&element.id)
+                .map(|state| state.v4)
+                .filter(|direction| direction.abs() == 1.0)
+                .unwrap_or(1.0);
             let entry = state.elements.entry(element.id.clone()).or_default();
             match assembly.meta.get(&element.id) {
                 Some(ElementMeta::VoltageSource { index }) => {
@@ -4265,6 +4605,39 @@ impl Circuit {
                         .get(unknown_offset + sense_index)
                         .copied()
                         .unwrap_or(0.0);
+                }
+                Some(ElementMeta::OtaCircuitJs { bias_index }) => {
+                    entry.i = solution
+                        .get(unknown_offset + bias_index)
+                        .copied()
+                        .unwrap_or(0.0);
+                    let plus = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
+                    let minus = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
+                    entry.v = voltages.get(plus).copied().unwrap_or(0.0)
+                        - voltages.get(minus).copied().unwrap_or(0.0);
+                }
+                Some(ElementMeta::Vco {
+                    r1_index,
+                    r2_index,
+                    cap_a,
+                    cap_b,
+                    output,
+                }) => {
+                    let r1_current = solution
+                        .get(unknown_offset + r1_index)
+                        .copied()
+                        .unwrap_or(0.0);
+                    let r2_current = solution
+                        .get(unknown_offset + r2_index)
+                        .copied()
+                        .unwrap_or(0.0);
+                    let cap_voltage = voltages.get(*cap_b).copied().unwrap_or(0.0)
+                        - voltages.get(*cap_a).copied().unwrap_or(0.0);
+                    entry.v = voltages.get(*output).copied().unwrap_or(0.0);
+                    entry.i = -r1_current;
+                    entry.v2 =
+                        updated_vco_direction * (r1_current + r2_current) + cap_voltage / 1e6;
+                    entry.v3 = cap_voltage;
                 }
                 Some(ElementMeta::Timer555 {
                     high,
@@ -4970,6 +5343,15 @@ impl Circuit {
                 change = (new_voltage - previous.v).abs();
                 previous.v = new_voltage;
             }
+            "ota_circuitjs" => {
+                let plus = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
+                let minus = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
+                let new_voltage = voltages.get(plus).copied().unwrap_or(0.0)
+                    - voltages.get(minus).copied().unwrap_or(0.0);
+                let previous = working.elements.entry(id).or_default();
+                change = (new_voltage - previous.v).abs();
+                previous.v = new_voltage;
+            }
             "timer_555" => {
                 let pin_voltage = |pin: usize| {
                     self.node_index
@@ -5030,6 +5412,57 @@ impl Circuit {
                 };
                 previous.v = if input_high { 1.0 } else { 0.0 };
             }
+            "vco" => {
+                let cap_a = self.node_index.get(&element.nodes[2]).copied().unwrap_or(0);
+                let cap_b = self.node_index.get(&element.nodes[3]).copied().unwrap_or(0);
+                let output = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
+                let cap_voltage = voltages.get(cap_b).copied().unwrap_or(0.0)
+                    - voltages.get(cap_a).copied().unwrap_or(0.0);
+                let output_voltage = voltages.get(output).copied().unwrap_or(0.0);
+                let previous = working.elements.entry(id).or_default();
+                let was_high = previous.v5 == 1.0;
+                let was_direction = previous.v4;
+                let mut high = was_high;
+                if output_voltage < 2.5 && cap_voltage > 4.5 {
+                    high = true;
+                } else if output_voltage > 2.5 && cap_voltage < 0.5 {
+                    high = false;
+                }
+                let direction = if high { -1.0 } else { 1.0 };
+                if high != was_high || direction != was_direction {
+                    change = self.settings.convergence_tolerance_v * 2.0;
+                }
+                previous.v = output_voltage;
+                previous.v3 = cap_voltage;
+                previous.v4 = direction;
+                previous.v5 = if high { 1.0 } else { 0.0 };
+            }
+            "phase_comparator" => {
+                let first = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
+                let second = self.node_index.get(&element.nodes[1]).copied().unwrap_or(0);
+                let threshold = element.params.get("high_voltage_v").copied().unwrap_or(5.0) * 0.5;
+                let first_high = voltages.get(first).copied().unwrap_or(0.0) > threshold;
+                let second_high = voltages.get(second).copied().unwrap_or(0.0) > threshold;
+                let previous = working.elements.entry(id).or_default();
+                let was_output = (previous.v3 == 1.0, previous.v4 == 1.0);
+                let first_rising = dt > 0.0 && first_high && previous.v != 1.0;
+                let second_rising = dt > 0.0 && second_high && previous.v2 != 1.0;
+                if first_rising {
+                    previous.v3 = 1.0;
+                }
+                if second_rising {
+                    previous.v4 = 1.0;
+                }
+                if previous.v3 == 1.0 && previous.v4 == 1.0 {
+                    previous.v3 = 0.0;
+                    previous.v4 = 0.0;
+                }
+                if was_output != (previous.v3 == 1.0, previous.v4 == 1.0) {
+                    change = self.settings.convergence_tolerance_v * 2.0;
+                }
+                previous.v = if first_high { 1.0 } else { 0.0 };
+                previous.v2 = if second_high { 1.0 } else { 0.0 };
+            }
             "opamp" | "opamp_powered" => {
                 let out = self.node_index.get(&element.nodes[2]).copied().unwrap_or(0);
                 let output_v = voltages.get(out).copied().unwrap_or(0.0).clamp(-1e9, 1e9);
@@ -5050,6 +5483,20 @@ impl Circuit {
                     .get("slew_rate_v_per_s")
                     .copied()
                     .unwrap_or(500_000.0);
+                let output_resistance = element
+                    .params
+                    .get("output_resistance_ohm")
+                    .copied()
+                    .unwrap_or(0.01);
+                let current_limit = if element.kind == "opamp_powered" {
+                    element
+                        .params
+                        .get("output_current_limit_a")
+                        .copied()
+                        .unwrap_or(0.0)
+                } else {
+                    0.0
+                };
                 let output_headroom = element
                     .params
                     .get("output_headroom_v")
@@ -5105,14 +5552,28 @@ impl Circuit {
                     rail_limited.clamp(previous_output - max_delta, previous_output + max_delta);
                 let is_limited = (limited_target - raw_target).abs()
                     > self.settings.convergence_tolerance_v * 0.1;
+                let current_limit_direction = if current_limit > 0.0 {
+                    let demanded_current = (limited_target - output_v) / output_resistance;
+                    if demanded_current > current_limit * 1.0001 {
+                        1.0
+                    } else if demanded_current < -current_limit * 1.0001 {
+                        -1.0
+                    } else {
+                        0.0
+                    }
+                } else {
+                    0.0
+                };
                 if (previous.v3 == 1.0) != is_limited
                     || (previous.v2 - limited_target).abs() > self.settings.convergence_tolerance_v
+                    || previous.opamp_current_limit_direction != current_limit_direction
                 {
                     change = change.max(self.settings.convergence_tolerance_v * 2.0);
                 }
                 previous.v4 = output_v;
                 previous.v2 = limited_target;
                 previous.v3 = if is_limited { 1.0 } else { 0.0 };
+                previous.opamp_current_limit_direction = current_limit_direction;
             }
             "comparator" | "schmitt_trigger" => {
                 let plus = self.node_index.get(&element.nodes[0]).copied().unwrap_or(0);
@@ -5754,6 +6215,11 @@ impl Circuit {
                 entry.v5 = entry.v4;
                 entry.v2 = 0.0;
                 entry.v3 = 0.0;
+                entry.opamp_current_limit_direction = 0.0;
+            } else if element.kind == "ota_circuitjs" {
+                let entry = working.elements.entry(element.id.clone()).or_default();
+                entry.v = 0.0;
+                entry.i = 0.0;
             }
         }
         if let Some(start) = clone_start {
@@ -5782,8 +6248,11 @@ impl Circuit {
                         | "mosfet"
                         | "mosfet_body"
                         | "ota"
+                        | "ota_circuitjs"
                         | "timer_555"
                         | "monostable"
+                        | "vco"
+                        | "phase_comparator"
                         | "opamp"
                         | "opamp_powered"
                         | "comparator"
@@ -5840,6 +6309,7 @@ impl Circuit {
                     max_change = change;
                 }
             }
+            max_change = max_change.max(self.update_ota_bias_currents(&solution, &mut working));
             if let Some(element) = self.elements.iter().find(|element| {
                 element.kind == "opamp_powered"
                     && working
@@ -5879,6 +6349,11 @@ impl Circuit {
                 entry.v5 = entry.v4;
                 entry.v2 = 0.0;
                 entry.v3 = 0.0;
+                entry.opamp_current_limit_direction = 0.0;
+            } else if element.kind == "ota_circuitjs" {
+                let entry = working.elements.entry(element.id.clone()).or_default();
+                entry.v = 0.0;
+                entry.i = 0.0;
             }
         }
         let nonlinear_indices: Vec<usize> = self
@@ -5904,8 +6379,11 @@ impl Circuit {
                         | "mosfet"
                         | "mosfet_body"
                         | "ota"
+                        | "ota_circuitjs"
                         | "timer_555"
                         | "monostable"
+                        | "vco"
+                        | "phase_comparator"
                         | "opamp"
                         | "opamp_powered"
                         | "comparator"
@@ -5947,6 +6425,7 @@ impl Circuit {
                     max_change = change;
                 }
             }
+            max_change = max_change.max(self.update_ota_bias_currents(&solution, &mut working));
             if let Some(element) = self.elements.iter().find(|element| {
                 element.kind == "opamp_powered"
                     && working
@@ -6421,6 +6900,95 @@ mod tests {
     }
 
     #[test]
+    fn voltage_controlled_sources_support_independent_affine_inputs() {
+        for kind in ["vcvs", "vccs"] {
+            let mut circuit = Circuit::new();
+            circuit
+                .apply_operations(vec![
+                    op_add("ground", "ground", &["gnd"]),
+                    op_add("control_a", "voltage_source", &["a", "gnd"]),
+                    op_add("control_b", "voltage_source", &["b", "gnd"]),
+                    op_add("amp", kind, &["out", "gnd", "a", "b"]),
+                    op_add("load", "resistor", &["out", "gnd"]),
+                ])
+                .unwrap();
+            param(&mut circuit, "control_a", VOLT, 2.0);
+            param(&mut circuit, "control_b", VOLT, 1.0);
+            param(&mut circuit, "amp", "gain", 2.0);
+            param(&mut circuit, "amp", "input_b_trim", 5.0);
+            param(&mut circuit, "load", OHM, 1000.0);
+            if kind == "vcvs" {
+                param(&mut circuit, "amp", "offset_v", 1.0);
+            } else {
+                param(&mut circuit, "amp", "gain", -0.001);
+                param(&mut circuit, "amp", "input_b_trim", -0.003);
+                param(&mut circuit, "amp", "offset_a", 0.0005);
+            }
+            let outcome = circuit.step(5e-6, 1);
+            assert!(!outcome.failed, "{kind}: {:?}", outcome.diagnostics);
+            let expected = if kind == "vcvs" { 8.0 } else { 4.5 };
+            assert!(
+                (voltage(&circuit, "out") - expected).abs() < 1e-8,
+                "{kind}: out={} expected={expected}",
+                voltage(&circuit, "out")
+            );
+        }
+    }
+
+    #[test]
+    fn voltage_controlled_sources_stamp_three_independent_inputs() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("control_a", "voltage_source", &["a", "gnd"]),
+                op_add("control_b", "voltage_source", &["b", "gnd"]),
+                op_add("control_c", "voltage_source", &["c", "gnd"]),
+                op_add("amp", "vcvs", &["out", "gnd", "a", "b", "c"]),
+                op_add("load", "resistor", &["out", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "control_a", VOLT, 2.0);
+        param(&mut circuit, "control_b", VOLT, 1.0);
+        param(&mut circuit, "control_c", VOLT, 0.5);
+        param(&mut circuit, "amp", "input_count", 3.0);
+        param(&mut circuit, "amp", "gain", 2.0);
+        param(&mut circuit, "amp", "input_b_trim", 5.0);
+        param(&mut circuit, "amp", "input_c_gain", 4.0);
+        param(&mut circuit, "amp", "offset_v", 1.0);
+        param(&mut circuit, "load", OHM, 1000.0);
+        let outcome = circuit.step(5e-6, 1);
+        assert!(!outcome.failed, "{:?}", outcome.diagnostics);
+        assert!(
+            (voltage(&circuit, "out") - 10.0).abs() < 1e-8,
+            "out={}",
+            voltage(&circuit, "out")
+        );
+    }
+
+    #[test]
+    fn controlled_source_reconnect_updates_input_count_atomically() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![op_add("amp", "vcvs", &["out", "gnd", "a", "b"])])
+            .unwrap();
+        circuit
+            .apply_operations(vec![Operation::Connect {
+                id: "amp".to_string(),
+                nodes: ["out", "gnd", "a", "b", "c"].map(str::to_string).to_vec(),
+            }])
+            .unwrap();
+        let amp = circuit
+            .elements
+            .iter()
+            .find(|element| element.id == "amp")
+            .unwrap();
+        assert_eq!(amp.params["input_count"], 3.0);
+        assert_eq!(amp.nodes.len(), 5);
+        assert!(amp.validate().is_ok());
+    }
+
+    #[test]
     fn ota_differential_pair_has_analytic_small_signal_gain_and_current_limit() {
         let mut circuit = Circuit::new();
         circuit
@@ -6450,6 +7018,42 @@ mod tests {
         let outcome = circuit.step(5e-6, 1);
         assert!(!outcome.failed, "{:?}", outcome.diagnostics);
         assert!((voltage(&circuit, "out") + 1.0).abs() < 2e-5);
+    }
+
+    #[test]
+    fn circuitjs_ota_uses_its_external_bias_current_and_differential_outputs() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("input", "voltage_source", &["plus", "gnd"]),
+                op_add("bias", "current_source", &["gnd", "ibias"]),
+                op_add(
+                    "ota",
+                    "ota_circuitjs",
+                    &["plus", "gnd", "out", "ibias", "gnd"],
+                ),
+                op_add("load", "resistor", &["out", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "input", VOLT, 0.001);
+        param(&mut circuit, "bias", "current_a", 0.001);
+        param(&mut circuit, "load", OHM, 1000.0);
+
+        let outcome = circuit.step(5e-6, 1);
+        assert!(!outcome.failed, "{:?}", outcome.diagnostics);
+        let expected = -0.001 * (0.001_f64 / 0.052).tanh() * 1000.0;
+        assert!(
+            (voltage(&circuit, "out") - expected).abs() < 5e-6,
+            "out={} expected={} ota_state={:?} nodes={:?} iterations={}",
+            voltage(&circuit, "out"),
+            expected,
+            circuit.state.elements.get("ota"),
+            circuit.node_voltages(),
+            circuit.last_step_iterations
+        );
+        assert!((voltage(&circuit, "ibias") + 8.3).abs() < 1e-9);
+        assert!((circuit.state.elements["ota"].i - 0.001).abs() < 1e-9);
     }
 
     #[test]
@@ -6818,6 +7422,45 @@ mod tests {
     }
 
     #[test]
+    fn powered_opamp_limits_both_sourced_and_sunk_output_current() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("input", "voltage_source", &["vin", "gnd"]),
+                op_add("positive", "voltage_source", &["vplus", "gnd"]),
+                op_add("negative", "voltage_source", &["vminus", "gnd"]),
+                op_add(
+                    "amp",
+                    "opamp_powered",
+                    &["vin", "gnd", "out", "vplus", "vminus"],
+                ),
+                op_add("load", "resistor", &["out", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "input", VOLT, 10.0);
+        param(&mut circuit, "positive", VOLT, 5.0);
+        param(&mut circuit, "negative", VOLT, -5.0);
+        param(&mut circuit, "load", OHM, 100.0);
+        param(&mut circuit, "amp", "gain_bandwidth_hz", 1e9);
+        param(&mut circuit, "amp", "slew_rate_v_per_s", 1e9);
+        param(&mut circuit, "amp", "output_current_limit_a", 0.02);
+
+        let sourced = circuit.step(5e-6, 4);
+        assert!(!sourced.failed, "{:?}", sourced.diagnostics);
+        assert!(
+            (voltage(&circuit, "out") - 2.0).abs() < 0.03,
+            "sourced output was {}",
+            voltage(&circuit, "out")
+        );
+
+        param(&mut circuit, "input", VOLT, -10.0);
+        let sunk = circuit.step(5e-6, 4);
+        assert!(!sunk.failed, "{:?}", sunk.diagnostics);
+        assert!((voltage(&circuit, "out") + 2.0).abs() < 0.03);
+    }
+
+    #[test]
     fn delayed_buffer_delays_stable_edges_and_rejects_short_pulses() {
         let mut circuit = Circuit::new();
         circuit
@@ -7030,6 +7673,103 @@ mod tests {
         param(&mut comparator, "input", VOLT, 0.01);
         assert!(!comparator.step(5e-6, 1).failed);
         assert!((voltage(&comparator, "out") - 5.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn phase_comparator_drives_phase_lead_then_releases_high_impedance() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("supply", "voltage_source", &["vcc", "gnd"]),
+                op_add("input_1", "voltage_source", &["in1", "gnd"]),
+                op_add("input_2", "voltage_source", &["in2", "gnd"]),
+                op_add("phase", "phase_comparator", &["in1", "in2", "out"]),
+                op_add("pullup", "resistor", &["vcc", "out"]),
+                op_add("pulldown", "resistor", &["out", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "supply", VOLT, 5.0);
+        param(&mut circuit, "input_1", VOLT, 0.0);
+        param(&mut circuit, "input_2", VOLT, 0.0);
+        param(&mut circuit, "pullup", OHM, 10_000.0);
+        param(&mut circuit, "pulldown", OHM, 10_000.0);
+        assert!(!circuit.step(1e-5, 1).failed);
+        assert!((voltage(&circuit, "out") - 2.5).abs() < 0.01);
+
+        param(&mut circuit, "input_1", VOLT, 5.0);
+        assert!(!circuit.step(1e-5, 1).failed);
+        assert!(
+            voltage(&circuit, "out") > 4.9,
+            "out={}",
+            voltage(&circuit, "out")
+        );
+
+        param(&mut circuit, "input_2", VOLT, 5.0);
+        assert!(!circuit.step(1e-5, 1).failed);
+        assert!((voltage(&circuit, "out") - 2.5).abs() < 0.02);
+
+        param(&mut circuit, "input_1", VOLT, 0.0);
+        param(&mut circuit, "input_2", VOLT, 0.0);
+        assert!(!circuit.step(1e-5, 1).failed);
+        param(&mut circuit, "input_2", VOLT, 5.0);
+        assert!(!circuit.step(1e-5, 1).failed);
+        assert!(
+            voltage(&circuit, "out") < 0.02,
+            "out={}",
+            voltage(&circuit, "out")
+        );
+        param(&mut circuit, "input_1", VOLT, 5.0);
+        assert!(!circuit.step(1e-5, 1).failed);
+        assert!((voltage(&circuit, "out") - 2.5).abs() < 0.02);
+
+        param(&mut circuit, "input_1", VOLT, 0.0);
+        param(&mut circuit, "input_2", VOLT, 0.0);
+        assert!(!circuit.step(1e-5, 1).failed);
+        param(&mut circuit, "input_1", VOLT, 5.0);
+        param(&mut circuit, "input_2", VOLT, 5.0);
+        assert!(!circuit.step(1e-5, 1).failed);
+        assert!((voltage(&circuit, "out") - 2.5).abs() < 0.02);
+    }
+
+    #[test]
+    fn vco_uses_external_capacitor_and_r1_r2_branches_to_oscillate() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ground", "ground", &["gnd"]),
+                op_add("control", "voltage_source", &["control_v", "gnd"]),
+                op_add(
+                    "vco",
+                    "vco",
+                    &["control_v", "out", "cap_a", "cap_b", "r1", "r2"],
+                ),
+                op_add("timing_cap", "capacitor", &["cap_a", "cap_b"]),
+                op_add("r1_load", "resistor", &["r1", "gnd"]),
+                op_add("r2_load", "resistor", &["r2", "gnd"]),
+                op_add("out_load", "resistor", &["out", "gnd"]),
+            ])
+            .unwrap();
+        param(&mut circuit, "control", VOLT, 2.5);
+        param(&mut circuit, "timing_cap", "capacitance_f", 1e-6);
+        param(&mut circuit, "r1_load", OHM, 3_000.0);
+        param(&mut circuit, "r2_load", OHM, 100_000.0);
+        param(&mut circuit, "out_load", OHM, 100_000.0);
+        let mut previous = false;
+        let mut transitions = 0;
+        for _ in 0..10_000 {
+            let result = circuit.step(5e-6, 1);
+            assert!(!result.failed, "{:?}", result.diagnostics);
+            let current = voltage(&circuit, "out") > 2.5;
+            if current != previous {
+                transitions += 1;
+                previous = current;
+            }
+        }
+        assert!(
+            transitions >= 4,
+            "only {transitions} VCO output transitions"
+        );
     }
 
     #[test]

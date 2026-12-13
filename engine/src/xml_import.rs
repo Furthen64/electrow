@@ -1116,6 +1116,46 @@ fn process_element(
                 ))
             }
             "Timer" => Ok(make_element(tag, "timer_555", geometry, params)),
+            "Monostable" => {
+                let delay = number_attr("dl", 0.01)?;
+                if !delay.is_finite() || delay <= 0.0 {
+                    return unsupported(index, tag, "monostable period must be positive");
+                }
+                let retriggerable = match node.attr("rt").unwrap_or("false") {
+                    "true" => 1.0,
+                    "false" => 0.0,
+                    _ => return unsupported(index, tag, "Monostable rt must be true or false"),
+                };
+                params.insert("retriggerable".to_string(), retriggerable);
+                params.insert("delay_s".to_string(), delay);
+                Ok(make_element(tag, "monostable", geometry, params))
+            }
+            "PhaseComp" => {
+                let high_voltage = number_attr("hv", 5.0)?;
+                if !high_voltage.is_finite() || high_voltage <= 0.0 {
+                    return unsupported(
+                        index,
+                        tag,
+                        "phase-comparator high voltage must be positive",
+                    );
+                }
+                params.insert("high_voltage_v".to_string(), high_voltage);
+                warnings.push(format!(
+                    "element {index}: CircuitJS phase-comparator output is approximated with Electrow's finite output resistance"
+                ));
+                Ok(make_element(tag, "phase_comparator", geometry, params))
+            }
+            "VCO" => {
+                if let Some(high_voltage) = node.attr_f64("hv") {
+                    if !high_voltage.is_finite() || high_voltage <= 0.0 {
+                        return unsupported(index, tag, "VCO high voltage must be positive");
+                    }
+                    warnings.push(format!(
+                        "element {index}: VCO custom chip high-voltage setting does not affect its fixed 5 V oscillator levels and is not modeled"
+                    ));
+                }
+                Ok(make_element(tag, "vco", geometry, params))
+            }
             "OpAmp" => {
                 let max_output = number_attr("ma", 15.0)?;
                 let min_output = number_attr("mi", -15.0)?;
@@ -1142,17 +1182,18 @@ fn process_element(
                 {
                     return unsupported(index, tag, "invalid real op-amp settings");
                 }
-                if model_type != 0 {
+                if !(0..=2).contains(&model_type) {
                     return unsupported(
                         index,
                         tag,
-                        "only the LM741 real op-amp composite is supported",
+                        "real op-amp model type must be LM741 (0), LM324 (1), or LM324 v2 (2)",
                     );
                 }
                 params.insert("slew_rate_v_per_s".to_string(), slew_v_per_us * 1e6);
+                params.insert("output_current_limit_a".to_string(), current_limit);
                 if (current_limit - 0.0231).abs() > 1e-9 {
                     warnings.push(format!(
-                        "element {index}: real op-amp output current limit is not represented by Electrow's powered-op-amp approximation"
+                        "element {index}: real op-amp output current limit uses Electrow's hard current-clamp approximation"
                     ));
                 }
                 if node
@@ -1164,7 +1205,12 @@ fn process_element(
                     ));
                 }
                 warnings.push(format!(
-                    "element {index}: transistor-level op-amp behavior is approximated by Electrow's powered-op-amp model"
+                    "element {index}: CircuitJS {} transistor-level op-amp behavior is approximated by Electrow's powered-op-amp model",
+                    match model_type {
+                        0 => "LM741",
+                        1 => "LM324",
+                        _ => "LM324 v2",
+                    }
                 ));
                 Ok(make_element(tag, "opamp_powered", geometry, params))
             }
@@ -1176,6 +1222,26 @@ fn process_element(
                 }
                 params.insert("gain".to_string(), gain);
                 Ok(make_element(tag, "current_conveyor", geometry, params))
+            }
+            "nor" => {
+                // CircuitJS's Norton amplifier is a composite (two diodes,
+                // a CCCS and an op-amp) with three exposed terminals. The
+                // default composite implements a 100 kΩ transimpedance.
+                if geometry.x1 != geometry.x2 && geometry.y1 != geometry.y2 {
+                    return unsupported(
+                        index,
+                        tag,
+                        "diagonal Norton-amplifier geometry is unsupported",
+                    );
+                }
+                if geometry.x1 == geometry.x2 && geometry.y1 == geometry.y2 {
+                    return unsupported(index, tag, "zero-length Norton-amplifier geometry");
+                }
+                params.insert("transimpedance_ohm".to_string(), 100_000.0);
+                warnings.push(format!(
+                    "element {index}: CircuitJS Norton-amplifier diode/CCCS/op-amp composite is approximated by Electrow's three-terminal transimpedance model"
+                ));
+                Ok(make_element(tag, "norton_amp", geometry, params))
             }
             "AnalogMux" => {
                 let select_bits = integer_attr("sb", 2)?;
@@ -1210,6 +1276,25 @@ fn process_element(
                 params.insert("threshold_on_v".to_string(), threshold);
                 params.insert("threshold_off_v".to_string(), threshold);
                 Ok(make_element(tag, kind, geometry, params))
+            }
+            "OTA" => {
+                let positive_supply = number_attr("pv", 9.0)?;
+                let negative_supply = number_attr("nv", -9.0)?;
+                if !(5.0..=20.0).contains(&positive_supply)
+                    || !(-20.0..=-5.0).contains(&negative_supply)
+                {
+                    return unsupported(
+                        index,
+                        tag,
+                        "OTA supplies must be in [5, 20] V and [-20, -5] V",
+                    );
+                }
+                params.insert("positive_supply_v".to_string(), positive_supply);
+                params.insert("negative_supply_v".to_string(), negative_supply);
+                warnings.push(format!(
+                    "element {index}: CircuitJS OTA transistor composite is approximated by Electrow's five-terminal current-controlled model; output compliance and device details are simplified"
+                ));
+                Ok(make_element(tag, "ota_circuitjs", geometry, params))
             }
             "Optocoupler" => {
                 let ctr = number_attr("ctr", 1.0)?;
@@ -1272,7 +1357,9 @@ fn process_element(
                     _ => "cccs",
                 };
                 let input_count = integer_attr("ic", 2)?;
-                if !(0..=4096).contains(&input_count) {
+                if matches!(kind, "vcvs" | "vccs") && !(1..=8).contains(&input_count)
+                    || matches!(kind, "ccvs" | "cccs") && input_count != 2
+                {
                     return unsupported(index, tag, "invalid controlled-source input count");
                 }
                 let default_expression = if matches!(kind, "ccvs" | "cccs") {
@@ -1291,8 +1378,20 @@ fn process_element(
                     flags: geometry.flags,
                     tokens: vec![input_count.to_string(), expression.to_string()],
                 };
-                let (gain, offset) = crate::falstad::controlled_source_parameters(&raw, kind)?;
+                let (input_count, coefficients, offset) =
+                    crate::falstad::controlled_source_parameters(&raw, kind)?;
+                let gain = coefficients.first().copied().unwrap_or(0.0);
                 params.insert("gain".to_string(), gain);
+                if matches!(kind, "vcvs" | "vccs") {
+                    params.insert("input_count".to_string(), input_count as f64);
+                    if input_count >= 2 {
+                        params.insert("input_b_trim".to_string(), gain + coefficients[1]);
+                    }
+                    for (input, coefficient) in coefficients.iter().enumerate().skip(2) {
+                        let key = format!("input_{}_gain", (b'a' + input as u8) as char);
+                        params.insert(key, *coefficient);
+                    }
+                }
                 params.insert(
                     if matches!(kind, "vcvs" | "ccvs") {
                         "offset_v"
@@ -2136,6 +2235,170 @@ w 112 368 240 368 0
     }
 
     #[test]
+    fn monostable_xml_round_trip_preserves_timing_and_pin_geometry() {
+        let xml = r#"<circuit f="0" ts="0.000005" vr="10">
+  <Monostable x="100 100 164 164" f="1024" rt="true" dl="0.025"/>
+</circuit>"#;
+        let imported = parse_xml_import(xml).unwrap();
+        assert!(
+            imported.unsupported.is_empty(),
+            "{:?}",
+            imported.unsupported
+        );
+        let mono = &imported.document.elements[0];
+        assert_eq!(mono.kind, "monostable");
+        assert_eq!(mono.nodes.len(), 3);
+        assert_eq!(mono.params["retriggerable"], 1.0);
+        assert_eq!(mono.params["delay_s"], 0.025);
+        let posts = crate::import_common::post_points(mono).unwrap();
+        assert_eq!(posts, vec![(196, 100), (100, 100), (100, 132)]);
+        let exported = crate::xml_export::export_xml(&imported.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported.text.contains("<Monostable "));
+        let reparsed = parse_xml_import(&exported.text).unwrap();
+        assert_eq!(reparsed.document.elements[0].nodes, mono.nodes);
+        assert_eq!(reparsed.document.elements[0].params, mono.params);
+        assert_eq!(reparsed.document.elements[0].geometry, mono.geometry);
+    }
+
+    #[test]
+    fn phase_comparator_xml_round_trip_preserves_custom_level_and_posts() {
+        let xml = r#"<circuit f="0" ts="0.000005" vr="10">
+  <PhaseComp x="100 100 164 164" f="8192" hv="12"/>
+</circuit>"#;
+        let imported = parse_xml_import(xml).unwrap();
+        assert!(
+            imported.unsupported.is_empty(),
+            "{:?}",
+            imported.unsupported
+        );
+        assert!(imported
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("finite output resistance")));
+        let phase = &imported.document.elements[0];
+        assert_eq!(phase.kind, "phase_comparator");
+        assert_eq!(phase.nodes.len(), 3);
+        assert_eq!(phase.params["high_voltage_v"], 12.0);
+        assert_eq!(
+            crate::import_common::post_points(phase).unwrap(),
+            vec![(100, 100), (100, 132), (196, 100)]
+        );
+        let exported = crate::xml_export::export_xml(&imported.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported.text.contains("<PhaseComp "));
+        assert!(exported.text.contains("hv=\"12.0\""));
+        let reparsed = parse_xml_import(&exported.text).unwrap();
+        assert_eq!(reparsed.document.elements[0].nodes, phase.nodes);
+        assert_eq!(reparsed.document.elements[0].params, phase.params);
+        assert_eq!(reparsed.document.elements[0].geometry, phase.geometry);
+    }
+
+    #[test]
+    fn vco_xml_round_trip_preserves_pin_order_and_geometry() {
+        let xml = r#"<circuit f="0" ts="0.000005" vr="10">
+  <VCO x="100 100 132 228" f="0"/>
+</circuit>"#;
+        let imported = parse_xml_import(xml).unwrap();
+        assert!(
+            imported.unsupported.is_empty(),
+            "{:?}",
+            imported.unsupported
+        );
+        let vco = &imported.document.elements[0];
+        assert_eq!(vco.kind, "vco");
+        assert_eq!(vco.nodes.len(), 6);
+        assert_eq!(
+            crate::import_common::post_points(vco).unwrap(),
+            vec![
+                (100, 100),
+                (100, 196),
+                (196, 100),
+                (196, 132),
+                (196, 164),
+                (196, 196),
+            ]
+        );
+        let exported = crate::xml_export::export_xml(&imported.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported.text.contains("<VCO "));
+        let reparsed = parse_xml_import(&exported.text).unwrap();
+        assert_eq!(reparsed.document.elements[0].nodes, vco.nodes);
+        assert_eq!(reparsed.document.elements[0].geometry, vco.geometry);
+    }
+
+    #[test]
+    fn norton_composite_xml_import_maps_default_transfer_and_pin_geometry() {
+        let xml = r#"<circuit f="0" ts="0.000005" vr="5">
+  <nor x="192 192 336 192" f="1"/>
+</circuit>"#;
+        let imported = parse_xml_import(xml).unwrap();
+        assert!(
+            imported.unsupported.is_empty(),
+            "{:?}",
+            imported.unsupported
+        );
+        assert!(imported
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("composite is approximated")));
+        let amp = &imported.document.elements[0];
+        assert_eq!(amp.kind, "norton_amp");
+        assert_eq!(amp.nodes.len(), 3);
+        assert_eq!(amp.params["transimpedance_ohm"], 100_000.0);
+        assert_eq!(
+            crate::import_common::post_points(amp).unwrap(),
+            vec![(192, 208), (192, 176), (336, 192)]
+        );
+
+        let exported = crate::xml_export::export_xml(&imported.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported
+            .text
+            .contains("<nor x=\"192 192 336 192\" f=\"1\"/>"));
+        let reparsed = parse_xml_import(&exported.text).unwrap();
+        assert_eq!(reparsed.document.elements[0].nodes, amp.nodes);
+        assert_eq!(reparsed.document.elements[0].params, amp.params);
+        assert_eq!(reparsed.document.elements[0].geometry, amp.geometry);
+    }
+
+    #[test]
+    fn ota_composite_xml_round_trip_preserves_five_posts_and_supplies() {
+        let xml = r#"<circuit f="0" ts="0.000005" vr="18">
+  <OTA x="512 528 624 528" f="0" pv="12" nv="-15"/>
+</circuit>"#;
+        let imported = parse_xml_import(xml).unwrap();
+        assert!(
+            imported.unsupported.is_empty(),
+            "{:?}",
+            imported.unsupported
+        );
+        assert!(imported
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("transistor composite is approximated")));
+        let ota = &imported.document.elements[0];
+        assert_eq!(ota.kind, "ota_circuitjs");
+        assert_eq!(ota.nodes.len(), 5);
+        assert_eq!(ota.params["positive_supply_v"], 12.0);
+        assert_eq!(ota.params["negative_supply_v"], -15.0);
+        assert_eq!(
+            crate::import_common::post_points(ota).unwrap(),
+            vec![(512, 496), (512, 560), (512, 528), (608, 496), (624, 528)]
+        );
+
+        let exported = crate::xml_export::export_xml(&imported.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported
+            .text
+            .contains("<OTA x=\"512 528 624 528\" f=\"0\" pv=\"12.0\" nv=\"-15.0\"/>"));
+        let reparsed = parse_xml_import(&exported.text).unwrap();
+        assert_eq!(reparsed.document.elements[0].nodes, ota.nodes);
+        assert_eq!(reparsed.document.elements[0].params, ota.params);
+        assert_eq!(reparsed.document.elements[0].geometry, ota.geometry);
+    }
+
+    #[test]
     fn opamp_xml_round_trip_preserves_gain_limits_flags_and_pin_polarity() {
         let xml = r#"<circuit f="0" ts="0.000005" vr="10">
   <OpAmp x="100 100 300 100" f="8" ma="12" mi="-9" ga="50000"/>
@@ -2172,17 +2435,40 @@ w 112 368 240 368 0
         assert_eq!(opamp.kind, "opamp_powered");
         assert_eq!(opamp.nodes.len(), 5);
         assert_eq!(opamp.params["slew_rate_v_per_s"], 600_000.0);
+        assert_eq!(opamp.params["output_current_limit_a"], 0.0231);
         assert_eq!(
             crate::import_common::post_points(opamp).unwrap(),
             vec![(304, 384), (304, 352), (432, 368), (368, 336), (368, 400)]
         );
 
-        let unsupported = parse_xml_import(
-            r#"<circuit f="0"><OpAmpReal x="304 368 432 368" f="0" mt="1"/></circuit>"#,
+        for (model_type, model_name) in [(1, "LM324"), (2, "LM324 v2")] {
+            let xml = format!(
+                r#"<circuit f="0"><OpAmpReal x="304 368 432 368" f="0" cl="0.02" mt="{model_type}"/></circuit>"#
+            );
+            let imported = parse_xml_import(&xml).unwrap();
+            assert!(
+                imported.unsupported.is_empty(),
+                "{:?}",
+                imported.unsupported
+            );
+            assert!(imported
+                .warnings
+                .iter()
+                .any(|warning| warning.contains(model_name)));
+            assert_eq!(imported.document.elements[0].kind, "opamp_powered");
+            assert_eq!(imported.document.elements[0].nodes.len(), 5);
+            assert_eq!(
+                imported.document.elements[0].params["output_current_limit_a"],
+                0.02
+            );
+        }
+
+        let invalid = parse_xml_import(
+            r#"<circuit f="0"><OpAmpReal x="304 368 432 368" f="0" mt="3"/></circuit>"#,
         )
         .unwrap();
-        assert_eq!(unsupported.unsupported.len(), 1);
-        assert!(unsupported.unsupported[0].reason.contains("only the LM741"));
+        assert_eq!(invalid.unsupported.len(), 1);
+        assert!(invalid.unsupported[0].reason.contains("model type must be"));
     }
 
     #[test]
@@ -2663,8 +2949,10 @@ w 112 368 240 368 0
     fn xml_imports_linear_controlled_source_chips_and_source_link() {
         let xml = r#"<circuit f="0" ts="5.0E-6" vr="10">
   <v x="100 100 100 132" f="0" wf="0" maxv="1"/>
-  <VCVS x="200 100 264 100" f="0" ic="2" ex=".1*(a-b)+2"/>
-  <VCCS x="300 100 364 100" f="0" ic="2" ex="-.1*(a-b)+.02"/>
+  <VCVS x="200 100 264 100" f="0" ic="2" ex=".1*a+.2*b+2"/>
+  <VCCS x="300 100 364 100" f="0" ic="2" ex="-.1*a-.2*b+.02"/>
+  <VCVS x="400 100 464 100" f="0" ic="3" ex="2*a+3*b+4*c+1"/>
+  <VCVS x="500 100 564 100" f="0" ic="8" ex="a+b+c+d+e+f+g+h"/>
   <CCVS x="100 100 164 100" f="2" ic="2" ex="2*a+3"/>
   <CCCS x="100 100 164 100" f="2" ic="2" ex="-2*a+4"/>
 </circuit>"#;
@@ -2681,6 +2969,7 @@ w 112 368 240 368 0
             .find(|element| element.kind == "vcvs")
             .unwrap();
         assert!((vcvs.params["gain"] - 0.1).abs() < 1e-12);
+        assert!((vcvs.params["input_b_trim"] - 0.3).abs() < 1e-12);
         assert_eq!(vcvs.params["offset_v"], 2.0);
         let vccs = imported
             .document
@@ -2689,7 +2978,30 @@ w 112 368 240 368 0
             .find(|element| element.kind == "vccs")
             .unwrap();
         assert_eq!(vccs.params["gain"], 0.1);
+        assert!((vccs.params["input_b_trim"] - 0.3).abs() < 1e-12);
         assert_eq!(vccs.params["offset_a"], -0.02);
+        let three_input = imported
+            .document
+            .elements
+            .iter()
+            .find(|element| {
+                element.kind == "vcvs" && element.params.get("input_count") == Some(&3.0)
+            })
+            .unwrap();
+        assert_eq!(three_input.params["gain"], 2.0);
+        assert_eq!(three_input.params["input_b_trim"], 5.0);
+        assert_eq!(three_input.params["input_c_gain"], 4.0);
+        assert_eq!(three_input.nodes.len(), 5);
+        let eight_input = imported
+            .document
+            .elements
+            .iter()
+            .find(|element| {
+                element.kind == "vcvs" && element.params.get("input_count") == Some(&8.0)
+            })
+            .unwrap();
+        assert_eq!(eight_input.nodes.len(), 10);
+        assert_eq!(eight_input.params["input_h_gain"], 1.0);
         let ccvs = imported
             .document
             .elements

@@ -324,7 +324,23 @@ fn validate_element(
         ));
         return;
     };
-    let expected_terminals = if kind == "custom_transformer" {
+    let expected_terminals = if matches!(kind, "vcvs" | "vccs") {
+        let count = element
+            .get("params")
+            .and_then(|params| params.get("input_count"))
+            .and_then(Value::as_f64)
+            .unwrap_or(2.0);
+        if !(1.0..=8.0).contains(&count) || count.fract() != 0.0 {
+            diagnostics.push(DocDiagnostic::for_element(
+                "invalid_parameter",
+                "input_count must be an integer from 1 through 8",
+                id,
+            ));
+            2
+        } else {
+            2 + count as usize
+        }
+    } else if kind == "custom_transformer" {
         match element.get("winding_description").and_then(Value::as_str) {
             Some(description) => match models::parse_custom_transformer_description(description) {
                 Ok(parsed) => parsed.node_count,

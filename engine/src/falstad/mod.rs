@@ -357,6 +357,89 @@ w 112 368 240 368 0
     }
 
     #[test]
+    fn controlled_voltage_source_chips_map_independent_affine_inputs() {
+        let text = "$ 1 5e-6 10 63 10 62\n212 100 100 164 100 0 3 2*a+3*b+4*c+1\n213 200 100 264 100 0 2 -.004*a-.007*b+.002\n212 300 100 364 100 0 8 a+b+c+d+e+f+g+h\n";
+        let import = parse_falstad_text(text).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        let vcvs = import
+            .document
+            .elements
+            .iter()
+            .find(|element| element.kind == "vcvs")
+            .unwrap();
+        assert_eq!(vcvs.params["gain"], 2.0);
+        assert_eq!(vcvs.params["input_b_trim"], 5.0);
+        assert_eq!(vcvs.params["input_count"], 3.0);
+        assert_eq!(vcvs.params["input_c_gain"], 4.0);
+        assert_eq!(vcvs.nodes.len(), 5);
+        let eight_input = import
+            .document
+            .elements
+            .iter()
+            .find(|element| element.kind == "vcvs" && element.params["input_count"] == 8.0)
+            .unwrap();
+        assert_eq!(eight_input.nodes.len(), 10);
+        assert_eq!(eight_input.params["input_h_gain"], 1.0);
+        assert_eq!(vcvs.params["offset_v"], 1.0);
+        let vccs = import
+            .document
+            .elements
+            .iter()
+            .find(|element| element.kind == "vccs")
+            .unwrap();
+        assert_eq!(vccs.params["gain"], 0.004);
+        assert_eq!(vccs.params["input_b_trim"], 0.011);
+        assert_eq!(vccs.params["offset_a"], -0.002);
+    }
+
+    #[test]
+    fn controlled_voltage_chips_preserve_circuitjs_flip_flags_and_pin_order() {
+        let text = "$ 1 5e-6 10 63 10 62\n212 100 100 164 100 1024 2 .1*(a-b)\n212 300 100 364 100 2048 2 .1*(a-b)\n212 500 100 564 100 4096 2 .1*(a-b)\n";
+        let imported = parse_falstad_text(text).unwrap();
+        assert!(
+            imported.unsupported.is_empty(),
+            "{:?}",
+            imported.unsupported
+        );
+        let expected = [
+            (1024, [(100, 100), (100, 132), (196, 100), (196, 132)]),
+            (2048, [(396, 132), (396, 100), (300, 132), (300, 100)]),
+            (4096, [(532, 164), (564, 164), (532, 68), (564, 68)]),
+        ];
+        for (flags, nodes) in expected {
+            let element = imported
+                .document
+                .elements
+                .iter()
+                .find(|element| element.geometry.as_ref().unwrap().flags == flags)
+                .unwrap();
+            assert_eq!(crate::import_common::post_points(element).unwrap(), nodes);
+            let exported = export_falstad_text(&CircuitDocument {
+                elements: vec![element.clone()],
+                ..CircuitDocument::default()
+            });
+            assert!(
+                exported.skipped.is_empty(),
+                "{flags}: {:?}",
+                exported.skipped
+            );
+            let reimported = parse_falstad_text(&exported.text).unwrap();
+            assert_eq!(
+                crate::import_common::post_points(&reimported.document.elements[0]).unwrap(),
+                nodes
+            );
+            assert_eq!(
+                reimported.document.elements[0]
+                    .geometry
+                    .as_ref()
+                    .unwrap()
+                    .flags,
+                flags
+            );
+        }
+    }
+
+    #[test]
     fn spice_style_controlled_current_chips_link_their_sensed_voltage_source() {
         let text =
             include_str!("../../../tests/fixtures/20-controlled-current-source-circuits.txt");
@@ -756,6 +839,105 @@ w 112 368 240 368 0
     }
 
     #[test]
+    fn circuitjs_monostable_text_round_trips_parameters_and_geometry() {
+        let dump = "$ 0 5.0E-6 10 63 10.0 62\n194 100 100 164 164 1024 true 0.025 0 5 0\n";
+        let import = parse_falstad_text(dump).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        assert_eq!(import.warnings.len(), 1);
+        let mono = &import.document.elements[0];
+        assert_eq!(mono.kind, "monostable");
+        assert_eq!(mono.nodes.len(), 3);
+        assert_eq!(mono.params["retriggerable"], 1.0);
+        assert_eq!(mono.params["delay_s"], 0.025);
+        let posts = crate::import_common::post_points(mono).unwrap();
+        assert_eq!(posts, vec![(196, 100), (100, 100), (100, 132)]);
+        let exported = export_falstad_text(&import.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported
+            .text
+            .contains("194 100 100 164 164 1024 true 0.025"));
+        let reparsed = parse_falstad_text(&exported.text).unwrap();
+        assert_eq!(reparsed.document.elements[0].nodes, mono.nodes);
+        assert_eq!(reparsed.document.elements[0].params, mono.params);
+        assert_eq!(reparsed.document.elements[0].geometry, mono.geometry);
+    }
+
+    #[test]
+    fn circuitjs_phase_comparator_text_round_trips_voltage_and_chip_posts() {
+        let dump = "$ 0 5.0E-6 10 63 10.0 62\n161 100 100 164 164 8192 12 0 0\n";
+        let import = parse_falstad_text(dump).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        assert_eq!(import.warnings.len(), 2);
+        assert!(import
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("finite driver")));
+        let phase = &import.document.elements[0];
+        assert_eq!(phase.kind, "phase_comparator");
+        assert_eq!(phase.nodes.len(), 3);
+        assert_eq!(phase.params["high_voltage_v"], 12.0);
+        assert_eq!(
+            crate::import_common::post_points(phase).unwrap(),
+            vec![(100, 100), (100, 132), (196, 100)]
+        );
+        let exported = export_falstad_text(&import.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported.text.contains("161 100 100 164 164 8192 12"));
+        let reparsed = parse_falstad_text(&exported.text).unwrap();
+        assert_eq!(reparsed.document.elements[0].nodes, phase.nodes);
+        assert_eq!(reparsed.document.elements[0].params, phase.params);
+        assert_eq!(reparsed.document.elements[0].geometry, phase.geometry);
+    }
+
+    #[test]
+    fn circuitjs_vco_text_round_trips_pin_order_and_geometry() {
+        let dump = "$ 0 5.0E-6 10 63 10.0 62\n158 100 100 132 228 0\n";
+        let import = parse_falstad_text(dump).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        let vco = &import.document.elements[0];
+        assert_eq!(vco.kind, "vco");
+        assert_eq!(vco.nodes.len(), 6);
+        assert_eq!(
+            crate::import_common::post_points(vco).unwrap(),
+            vec![
+                (100, 100),
+                (100, 196),
+                (196, 100),
+                (196, 132),
+                (196, 164),
+                (196, 196),
+            ]
+        );
+        let exported = export_falstad_text(&import.document);
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported.text.contains("158 100 100 132 228 0"));
+        let reparsed = parse_falstad_text(&exported.text).unwrap();
+        assert_eq!(reparsed.document.elements[0].nodes, vco.nodes);
+        assert_eq!(reparsed.document.elements[0].geometry, vco.geometry);
+    }
+
+    #[test]
+    fn circuitjs_ota_composite_text_imports_five_pins_and_hidden_rails() {
+        let dump =
+            "$ 0 5.0E-6 10 63 10.0 62\n402 512 528 624 528 0 0_0_40_-9_0_0_0.5 0_0_40_12_0_0_0.5\n";
+        let import = parse_falstad_text(dump).unwrap();
+        assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+        assert!(import
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("transistor-level behavior is approximated")));
+        let ota = &import.document.elements[0];
+        assert_eq!(ota.kind, "ota_circuitjs");
+        assert_eq!(ota.nodes.len(), 5);
+        assert_eq!(ota.params["positive_supply_v"], 12.0);
+        assert_eq!(ota.params["negative_supply_v"], -9.0);
+        assert_eq!(
+            crate::import_common::post_points(ota).unwrap(),
+            vec![(512, 496), (512, 560), (512, 528), (608, 496), (624, 528)]
+        );
+    }
+
+    #[test]
     fn circuitjs_opamp_text_round_trips_polarity_gain_and_limits() {
         let dump = "$ 0 5.0E-6 10 63 10.0 62\na 100 100 300 100 8 12 -9 1000000 0 0 50000\n";
         let import = parse_falstad_text(dump).unwrap();
@@ -799,18 +981,37 @@ w 112 368 240 368 0
         assert_eq!(opamp.kind, "opamp_powered");
         assert_eq!(opamp.nodes.len(), 5);
         assert_eq!(opamp.params["slew_rate_v_per_s"], 600_000.0);
+        assert_eq!(opamp.params["output_current_limit_a"], 0.0231);
         assert_eq!(
             crate::import_common::post_points(opamp).unwrap(),
             vec![(304, 384), (304, 352), (432, 368), (368, 336), (368, 400)]
         );
 
-        let unsupported_model =
-            parse_falstad_text("$ 0 5.0E-6 10 63 10.0 62\n409 304 368 432 368 0 0.6 0 0.0231 1\n")
+        for (model_type, model_name) in [(1, "LM324"), (2, "LM324 v2")] {
+            let import = parse_falstad_text(&format!(
+                "$ 0 5.0E-6 10 63 10.0 62\n409 304 368 432 368 0 0.55 0 0.02 {model_type}\n"
+            ))
+            .unwrap();
+            assert!(import.unsupported.is_empty(), "{:?}", import.unsupported);
+            assert!(import
+                .warnings
+                .iter()
+                .any(|warning| warning.contains(model_name)));
+            assert_eq!(import.document.elements[0].kind, "opamp_powered");
+            assert_eq!(import.document.elements[0].nodes.len(), 5);
+            assert_eq!(
+                import.document.elements[0].params["output_current_limit_a"],
+                0.02
+            );
+        }
+
+        let invalid_model =
+            parse_falstad_text("$ 0 5.0E-6 10 63 10.0 62\n409 304 368 432 368 0 0.6 0 0.0231 3\n")
                 .unwrap();
-        assert_eq!(unsupported_model.unsupported.len(), 1);
-        assert!(unsupported_model.unsupported[0]
+        assert_eq!(invalid_model.unsupported.len(), 1);
+        assert!(invalid_model.unsupported[0]
             .reason
-            .contains("only the LM741"));
+            .contains("model type must be"));
     }
 
     #[test]

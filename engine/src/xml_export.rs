@@ -1,7 +1,9 @@
 //! CircuitJS XML export for the subset supported by the XML importer.
 
 use crate::circuit_doc::{CircuitDocument, CircuitElement, Geometry};
-use crate::import_common::{controlled_current_input_posts, post_points};
+use crate::import_common::{
+    controlled_current_input_posts, post_points, CONTROLLED_CHIP_FLIP_FLAGS,
+};
 use crate::models;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -96,6 +98,10 @@ fn attr_num(name: &str, value: f64) -> (&str, String) {
     (name, number(value))
 }
 
+fn attr_bool(name: &str, value: bool) -> (&str, String) {
+    (name, value.to_string())
+}
+
 fn close(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1e-10 * a.abs().max(b.abs()).max(1e-300)
 }
@@ -177,9 +183,35 @@ fn encode_element(
         Ok(attrs(tag, geometry, &attributes))
     };
     match element.kind.as_str() {
+        "ota_circuitjs" => {
+            if geometry.flags != 0 {
+                return Err("CircuitJS OTA orientation flags are unsupported".to_string());
+            }
+            numeric(
+                "OTA",
+                &[
+                    ("pv", p("positive_supply_v", 9.0)?),
+                    ("nv", p("negative_supply_v", -9.0)?),
+                ],
+            )
+        }
+        "norton_amp" => {
+            if geometry.flags & !3 != 0 {
+                return Err(
+                    "Norton-amplifier orientation flags are not represented by CircuitJS XML"
+                        .to_string(),
+                );
+            }
+            let transimpedance = p("transimpedance_ohm", 100_000.0)?;
+            if !close(transimpedance, 100_000.0) {
+                return Err("CircuitJS Norton-amplifier composite only supports its default 100 kΩ transimpedance".to_string());
+            }
+            Ok(attrs("nor", geometry, &[]))
+        }
         "vcvs" | "vccs" | "ccvs" | "cccs" => {
             let current_controlled = matches!(element.kind.as_str(), "ccvs" | "cccs");
-            let allowed_flags = if current_controlled { 3 } else { 1 };
+            let allowed_flags =
+                (if current_controlled { 3 } else { 1 }) | CONTROLLED_CHIP_FLIP_FLAGS;
             if geometry.flags & !allowed_flags != 0 {
                 return Err(
                     "controlled-source orientation flags are not represented by CircuitJS XML"
@@ -209,6 +241,21 @@ fn encode_element(
                 "vccs" | "cccs" => -gain,
                 _ => gain,
             };
+            let input_b_trim = if matches!(element.kind.as_str(), "vcvs" | "vccs") {
+                p("input_b_trim", 0.0)?
+            } else {
+                0.0
+            };
+            if input_b_trim.abs() > 1e12 {
+                return Err(
+                    "controlled-source input B coefficient exceeds the supported range".to_string(),
+                );
+            }
+            let input_count = if current_controlled {
+                2
+            } else {
+                p("input_count", 2.0)? as usize
+            };
             let with_constant = |base: String| {
                 if constant < 0.0 {
                     format!("{}-{}", base, number(-constant))
@@ -217,10 +264,57 @@ fn encode_element(
                 }
             };
             let expression = if matches!(element.kind.as_str(), "vcvs" | "vccs") {
-                if constant == 0.0 {
-                    format!("{}*(a-b)", number(coefficient))
+                let coefficient = if element.kind == "vccs" { -gain } else { gain };
+                if input_count == 2 && input_b_trim == 0.0 {
+                    let base = format!("{}*(a-b)", number(coefficient));
+                    if constant == 0.0 {
+                        base
+                    } else {
+                        with_constant(base)
+                    }
                 } else {
-                    with_constant(format!("{}*(a-b)", number(coefficient)))
+                    let mut terms = Vec::new();
+                    for input in 0..input_count {
+                        let native = if input == 0 {
+                            gain
+                        } else if input == 1 {
+                            -gain + input_b_trim
+                        } else {
+                            let key = format!("input_{}_gain", (b'a' + input as u8) as char);
+                            element.params.get(&key).copied().unwrap_or(0.0)
+                        };
+                        let value = if element.kind == "vccs" {
+                            -native
+                        } else {
+                            native
+                        };
+                        if value == 0.0 {
+                            continue;
+                        }
+                        let magnitude =
+                            format!("{}*{}", number(value.abs()), (b'a' + input as u8) as char);
+                        terms.push(if terms.is_empty() {
+                            if value < 0.0 {
+                                format!("-{magnitude}")
+                            } else {
+                                magnitude
+                            }
+                        } else if value < 0.0 {
+                            format!("-{magnitude}")
+                        } else {
+                            format!("+{magnitude}")
+                        });
+                    }
+                    if constant != 0.0 || terms.is_empty() {
+                        terms.push(if terms.is_empty() {
+                            number(constant)
+                        } else if constant < 0.0 {
+                            format!("-{}", number(-constant))
+                        } else {
+                            format!("+{}", number(constant))
+                        });
+                    }
+                    terms.concat()
                 }
             } else {
                 if constant == 0.0 {
@@ -263,7 +357,7 @@ fn encode_element(
                     _ => "CCCS",
                 },
                 &g,
-                &[("ic", "2".to_string()), ("ex", expression)],
+                &[("ic", input_count.to_string()), ("ex", expression)],
             ))
         }
         "wire" => Ok(attrs("w", geometry, &[])),
@@ -611,6 +705,41 @@ fn encode_element(
         "timer_555" => {
             require_default_parameters(element, &[])?;
             Ok(attrs("Timer", geometry, &[]))
+        }
+        "monostable" => {
+            require_default_parameters(
+                element,
+                &["threshold_v", "high_voltage_v", "output_resistance_ohm"],
+            )?;
+            let delay = positive(p("delay_s", 0.01)?, "monostable period")?;
+            let retriggerable = p("retriggerable", 0.0)?;
+            if !matches!(retriggerable, 0.0 | 1.0) {
+                return Err("monostable retriggerable must be 0 or 1".to_string());
+            }
+            Ok(attrs(
+                "Monostable",
+                geometry,
+                &[attr_bool("rt", retriggerable == 1.0), attr_num("dl", delay)],
+            ))
+        }
+        "phase_comparator" => {
+            require_default_parameters(element, &["output_resistance_ohm"])?;
+            let high_voltage =
+                positive(p("high_voltage_v", 5.0)?, "phase-comparator high voltage")?;
+            let attributes = if close(high_voltage, 5.0) {
+                vec![]
+            } else {
+                vec![attr_num("hv", high_voltage)]
+            };
+            Ok(attrs("PhaseComp", geometry, &attributes))
+        }
+        "vco" => {
+            if geometry.flags & (1 << 13) != 0 {
+                return Err(
+                    "CircuitJS VCO custom chip voltage is not modeled; export with the default 5 V chip level".to_string(),
+                );
+            }
+            Ok(attrs("VCO", geometry, &[]))
         }
         "opamp" => {
             require_default_parameters(
@@ -1247,6 +1376,114 @@ mod tests {
             params_by_kind["cccs"].control_element_id.as_deref(),
             Some("e1")
         );
+    }
+
+    #[test]
+    fn controlled_voltage_sources_round_trip_independent_affine_inputs() {
+        let mut vcvs = element(
+            "vcvs",
+            "vcvs",
+            None,
+            &[
+                ("input_count", 3.0),
+                ("gain", 2.0),
+                ("input_b_trim", 5.0),
+                ("input_c_gain", 4.0),
+                ("offset_v", 1.0),
+            ],
+        );
+        vcvs.nodes = vec![
+            "o+".into(),
+            "o-".into(),
+            "i+".into(),
+            "i-".into(),
+            "ic".into(),
+        ];
+        let mut vccs = element(
+            "vccs",
+            "vccs",
+            None,
+            &[("gain", 0.25), ("input_b_trim", 0.75), ("offset_a", -0.125)],
+        );
+        vccs.nodes = vec!["io+".into(), "io-".into(), "ii+".into(), "ii-".into()];
+        let exported = export_xml(&CircuitDocument {
+            elements: vec![vcvs, vccs],
+            ..CircuitDocument::default()
+        });
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        assert!(exported.text.contains("ex=\"2.0*a+3.0*b+4.0*c+1.0\""));
+        assert!(exported.text.contains("ex=\"-0.25*a-0.5*b+0.125\""));
+        let imported = crate::xml_import::parse_xml_import(&exported.text).unwrap();
+        assert!(
+            imported.unsupported.is_empty(),
+            "{:?}",
+            imported.unsupported
+        );
+        let parsed = imported
+            .document
+            .elements
+            .iter()
+            .find(|element| element.kind == "vcvs")
+            .unwrap();
+        assert_eq!(parsed.params["gain"], 2.0);
+        assert_eq!(parsed.params["input_b_trim"], 5.0);
+        assert_eq!(parsed.params["input_c_gain"], 4.0);
+        assert_eq!(parsed.nodes.len(), 5);
+        assert_eq!(parsed.params["offset_v"], 1.0);
+        let parsed_vccs = imported
+            .document
+            .elements
+            .iter()
+            .find(|element| element.kind == "vccs")
+            .unwrap();
+        assert_eq!(parsed_vccs.params["gain"], 0.25);
+        assert_eq!(parsed_vccs.params["input_b_trim"], 0.75);
+        assert_eq!(parsed_vccs.params["offset_a"], -0.125);
+    }
+
+    #[test]
+    fn controlled_voltage_xml_round_trips_chip_flip_flags_and_pin_positions() {
+        let cases = [
+            (1024, 100, [(100, 100), (100, 132), (196, 100), (196, 132)]),
+            (2048, 300, [(396, 132), (396, 100), (300, 132), (300, 100)]),
+            (4096, 500, [(532, 164), (564, 164), (532, 68), (564, 68)]),
+        ];
+        let elements = cases
+            .iter()
+            .enumerate()
+            .map(|(index, (flags, x, _))| {
+                let mut source = element(
+                    &format!("vcvs{index}"),
+                    "vcvs",
+                    None,
+                    &[("input_count", 2.0), ("gain", 0.1)],
+                );
+                source.nodes = vec!["o+".into(), "o-".into(), "a".into(), "b".into()];
+                source.geometry = Some(Geometry {
+                    x1: *x,
+                    y1: 100,
+                    x2: *x + 64,
+                    y2: 100,
+                    flags: *flags,
+                });
+                source
+            })
+            .collect();
+        let exported = export_xml(&CircuitDocument {
+            elements,
+            ..CircuitDocument::default()
+        });
+        assert!(exported.skipped.is_empty(), "{:?}", exported.skipped);
+        let imported = crate::xml_import::parse_xml_import(&exported.text).unwrap();
+        assert!(
+            imported.unsupported.is_empty(),
+            "{:?}",
+            imported.unsupported
+        );
+        for ((flags, _, expected), element) in cases.iter().zip(&imported.document.elements) {
+            assert_eq!(element.geometry.as_ref().unwrap().flags, *flags);
+            assert_eq!(post_points(element).unwrap(), *expected);
+        }
     }
 
     #[test]
