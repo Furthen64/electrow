@@ -66,6 +66,9 @@ fn parse_options_value(value: Option<&json::Value>) -> CircuitOptions {
     if !matches!(obj, json::Value::Object(_)) {
         return options;
     }
+    if let Some(value) = obj.get("automatic_refs").and_then(json::Value::as_bool) {
+        options.automatic_refs = value;
+    }
     let get_num = |key: &str| obj.get(key).and_then(json::Value::as_f64);
     if let Some(flags) = obj.get("flags").and_then(json::Value::as_u64) {
         options.flags = flags as u32;

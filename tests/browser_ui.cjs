@@ -943,6 +943,19 @@ async function main() {
     nodes: document.getElementById('nodes-body').innerText,
     scopeChannels: window.__electrow.scope.signals.size
   })`);
+  const referencePanel = await evaluate(`(async () => {
+    const checkbox = document.getElementById("automatic-refs");
+    const details = document.getElementById("reference-details").textContent;
+    const transport = window.__electrow.transport;
+    checkbox.click();
+    const strict = await transport.send("export_circuit");
+    checkbox.click();
+    const automatic = await transport.send("export_circuit");
+    return { details, strict: strict.result.options.automatic_refs, automatic: automatic.result.options.automatic_refs };
+  })()`);
+  results.push(report("voltage references panel identifies ground and saves both policies",
+    referencePanel.details.startsWith("Ground 0 V:") && referencePanel.strict === false && referencePanel.automatic === true,
+    JSON.stringify(referencePanel)));
   results.push(report("divider demo builds topology", divider.revision >= 5, `revision ${divider.revision}`));
   results.push(report("divider demo has a healthy solve", divider.diagnostics.includes("None"), divider.diagnostics));
   results.push(report("divider midpoint is 5 V", divider.measurements.includes("5.00000 V") && divider.nodes.includes("5.00000 V")));

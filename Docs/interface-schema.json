@@ -689,6 +689,7 @@
                   "maximum": 1,
                   "description": "Upper bound for the adaptive timestep (must be >= min_dt_s)."
                 },
+                "automatic_refs": { "type": "boolean" },
                 "adaptive": {
                   "type": "boolean",
                   "description": "When true the solver adapts dt; when false dt stays fixed at the requested step size."
@@ -919,6 +920,7 @@
       },
       "set_settings": {
         "type": "settings",
+        "automatic_refs": "boolean",
         "min_dt_s": "number",
         "max_dt_s": "number",
         "adaptive": "boolean"

@@ -312,7 +312,9 @@ def test_solver_round_trip():
             },
         )
         snapshot = client.command("snapshot")
-        kinds = [diagnostic["kind"] for diagnostic in snapshot["diagnostics"]]
+        check(snapshot["weak_refs"] == ["a"], "floating section needs a visible reference")
+        client.command("set_settings", {"automatic_refs": False})
+        kinds = [item["kind"] for item in client.command("snapshot")["diagnostics"]]
         check("floating_node" in kinds, "disconnected resistor must report floating nodes")
     finally:
         client.stop()

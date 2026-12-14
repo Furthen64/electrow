@@ -38,6 +38,10 @@ fn write_options(options: &CircuitOptions) -> Value {
             Value::Number(options.min_time_step_s),
         ),
         (
+            "automatic_refs".to_string(),
+            Value::Bool(options.automatic_refs),
+        ),
+        (
             "adjust_time_step".to_string(),
             Value::Bool(options.adjust_time_step),
         ),

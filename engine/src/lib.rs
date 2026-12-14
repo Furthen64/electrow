@@ -452,6 +452,7 @@ impl Engine {
         }
 
         self.circuit = Circuit::new();
+        self.circuit.automatic_refs = document.options.automatic_refs;
         let (operations, param_edits) = circuit_doc::document_operations(&document);
         if let Err(diagnostic) = self.circuit.apply_operations(operations) {
             return fail(id, "bad_document", format!("{diagnostic:?}"));
@@ -606,12 +607,9 @@ impl Engine {
         let min = args.get("min_dt_s").and_then(Value::as_f64);
         let max = args.get("max_dt_s").and_then(Value::as_f64);
         let adaptive = args.get("adaptive").and_then(Value::as_bool);
-        if min.is_none() && max.is_none() && adaptive.is_none() {
-            return fail(
-                id,
-                "bad_request",
-                "at least one of min_dt_s, max_dt_s or adaptive is required",
-            );
+        let refs = args.get("automatic_refs").and_then(Value::as_bool);
+        if refs.is_none() && min.is_none() && max.is_none() && adaptive.is_none() {
+            return fail(id, "bad_request", "at least one solver setting is required");
         }
         let new_min = min.unwrap_or(self.circuit.settings.min_dt_s);
         let new_max = max.unwrap_or(self.circuit.settings.max_dt_s);
@@ -628,6 +626,11 @@ impl Engine {
         if new_max < new_min {
             return fail(id, "bad_request", "max_dt_s must be >= min_dt_s");
         }
+        if let Some(enabled) = refs {
+            self.circuit.automatic_refs = enabled;
+            self.circuit.analyze();
+            self.refresh_status();
+        }
         self.circuit.settings.min_dt_s = new_min;
         self.circuit.settings.max_dt_s = new_max;
         if let Some(adaptive) = adaptive {
@@ -636,6 +639,7 @@ impl Engine {
         if let Some(document) = self.loaded_document.as_mut() {
             document.options.min_time_step_s = new_min;
             document.options.max_time_step_s = new_max;
+            document.options.automatic_refs = self.circuit.automatic_refs;
             document.options.adjust_time_step = self.circuit.settings.adaptive;
         }
         self.bump_sequence();
@@ -643,6 +647,7 @@ impl Engine {
             id,
             obj(&[
                 ("type", text("settings")),
+                ("automatic_refs", Value::Bool(self.circuit.automatic_refs)),
                 ("min_dt_s", num(self.circuit.settings.min_dt_s)),
                 ("max_dt_s", num(self.circuit.settings.max_dt_s)),
                 ("adaptive", Value::Bool(self.circuit.settings.adaptive)),
@@ -701,6 +706,7 @@ impl Engine {
         document.circuit_id = self.circuit_id.clone();
         document.options.min_time_step_s = self.circuit.settings.min_dt_s;
         document.options.max_time_step_s = self.circuit.settings.max_dt_s;
+        document.options.automatic_refs = self.circuit.automatic_refs;
         document.options.adjust_time_step = self.circuit.settings.adaptive;
         document.options.auto_dc_on_reset = self.auto_dc_on_reset;
         document.elements = self
@@ -1547,6 +1553,27 @@ impl Engine {
             ),
             ("running", Value::Bool(self.running)),
             ("status", text(self.status.clone())),
+            ("automatic_refs", Value::Bool(self.circuit.automatic_refs)),
+            (
+                "reference_node",
+                self.circuit
+                    .node_ids
+                    .first()
+                    .filter(|_| !self.circuit.implicit_zero || self.circuit.automatic_refs)
+                    .map(|node| text(node))
+                    .unwrap_or(Value::Null),
+            ),
+            ("automatic_zero", Value::Bool(self.circuit.implicit_zero)),
+            (
+                "weak_refs",
+                Value::Array(
+                    self.circuit
+                        .weak_refs
+                        .iter()
+                        .map(|&i| text(&self.circuit.node_ids[i]))
+                        .collect(),
+                ),
+            ),
             ("closed_loop", Value::Bool(closed_loop)),
             ("nodes", nodes),
             ("measurements", Value::Array(measurements)),

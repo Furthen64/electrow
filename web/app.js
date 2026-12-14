@@ -327,6 +327,11 @@ transport.onSnapshot((snapshot) => {
   els.sequence.textContent = String(snapshot.sequence);
   els.time.textContent = `${Number(snapshot.simulation_time_s).toPrecision(4)} s`;
   els.dt.textContent = `${Number(snapshot.time_step_s).toPrecision(3)} s`;
+  document.getElementById("automatic-refs").checked = snapshot.automatic_refs !== false;
+  const references = [];
+  if (snapshot.reference_node) references.push(`${snapshot.automatic_zero ? "Automatic" : "Ground"} 0 V: ${snapshot.reference_node}`);
+  for (const node of snapshot.weak_refs || []) references.push(`${node}: 100 MΩ to reference`);
+  document.getElementById("reference-details").textContent = references.join(" · ") || "No voltage reference";
   const settings = snapshot.settings;
   if (settings && els.settings) {
     const adaptive = settings.adaptive === false ? "fixed" : "adaptive";
@@ -1214,6 +1219,10 @@ function applySimulationSettings() {
   const adaptive = document.getElementById("set-adaptive").checked;
   return transport.send("set_settings", { min_dt_s: minDt, max_dt_s: maxDt, adaptive });
 }
+
+document.getElementById("automatic-refs").addEventListener("change", async (event) => {
+  await showResult(transport.send("set_settings", { automatic_refs: event.target.checked }));
+});
 
 bind("btn-apply-settings", async () => await showResult(applySimulationSettings()));
 

@@ -1136,6 +1136,7 @@ fn topology_edits_and_invalid_parameters_are_reported() {
     let fixture = fixture("01-divider-dc.json");
     let mut circuit = build_circuit(fixture.get("circuit").unwrap());
     assert!(circuit.diagnostics.is_empty());
+    circuit.automatic_refs = false;
     circuit
         .apply_operations(vec![
             Operation::Remove {

@@ -641,6 +641,9 @@ pub struct Circuit {
     pub elements: Vec<Element>,
     raw_nodes: HashMap<String, Vec<String>>,
     dpdt_indices: Vec<usize>,
+    pub automatic_refs: bool,
+    pub weak_refs: Vec<usize>,
+    pub implicit_zero: bool,
     pub node_ids: Vec<String>,
     node_index: HashMap<String, usize>,
     voltage_sources: Vec<String>,
@@ -1262,6 +1265,9 @@ impl Circuit {
             elements: Vec::new(),
             raw_nodes: HashMap::new(),
             dpdt_indices: Vec::new(),
+            automatic_refs: true,
+            weak_refs: Vec::new(),
+            implicit_zero: false,
             node_ids: Vec::new(),
             node_index: HashMap::new(),
             voltage_sources: Vec::new(),
@@ -2122,8 +2128,17 @@ impl Circuit {
         {
             nodes.push("gnd".to_string());
         }
-        let ground = explicit_ground
-            .or_else(|| nodes.iter().find(|node| node.as_str() == "gnd").cloned())
+        let ground =
+            explicit_ground.or_else(|| nodes.iter().find(|node| node.as_str() == "gnd").cloned());
+        self.implicit_zero = ground.is_none();
+        let ground = ground
+            .or_else(|| {
+                self.elements
+                    .iter()
+                    .find(|e| e.nodes.len() == 2 && is_source_kind(&e.kind))
+                    .and_then(|e| e.nodes.get(1))
+                    .cloned()
+            })
             .or_else(|| nodes.first().cloned());
 
         let mut ordered = Vec::new();
@@ -2228,7 +2243,8 @@ impl Circuit {
                 });
             }
         }
-        if !self.node_ids.is_empty()
+        if !self.automatic_refs
+            && !self.node_ids.is_empty()
             && !self.elements.iter().any(|e| e.kind == "ground")
             && !self.node_ids.iter().any(|node| node == "gnd")
             && !self
@@ -2243,10 +2259,28 @@ impl Circuit {
 
         let mut adjacency: HashMap<String, Vec<String>> = HashMap::new();
         for element in &self.elements {
-            for (i, a) in element.nodes.iter().enumerate() {
-                for b in element.nodes.iter().skip(i + 1) {
-                    adjacency.entry(a.clone()).or_default().push(b.clone());
-                    adjacency.entry(b.clone()).or_default().push(a.clone());
+            let mut connect = |a: &String, b: &String| {
+                adjacency.entry(a.clone()).or_default().push(b.clone());
+                adjacency.entry(b.clone()).or_default().push(a.clone());
+            };
+            // Magnetic coupling transfers energy without fixing the voltage
+            // of one winding relative to another.
+            let winding_pairs = match element.kind.as_str() {
+                "transformer" => Some(vec![(0, 2), (1, 3)]),
+                "tapped_transformer" | "custom_transformer" => multi_transformer_windings(element)
+                    .ok()
+                    .map(|(pairs, _)| pairs),
+                _ => None,
+            };
+            if let Some(pairs) = winding_pairs {
+                for (a, b) in pairs {
+                    if let (Some(a), Some(b)) = (element.nodes.get(a), element.nodes.get(b)) {
+                        connect(a, b);
+                    }
+                }
+            } else if let Some(first) = element.nodes.first() {
+                for other in element.nodes.iter().skip(1) {
+                    connect(first, other);
                 }
             }
             if is_single_terminal_source(&element.kind) && element.nodes.len() == 1 {
@@ -2263,21 +2297,27 @@ impl Circuit {
                 }
             }
         }
-        if let Some(reference) = self.node_ids.first() {
-            let mut visited = HashSet::new();
-            let mut stack = vec![reference.clone()];
+        self.weak_refs.clear();
+        let mut visited = HashSet::new();
+        for (index, node) in self.node_ids.iter().enumerate() {
+            if visited.contains(node) {
+                continue;
+            }
+            if index != 0 {
+                if !self.automatic_refs {
+                    self.diagnostics.push(Diagnostic::FloatingNode {
+                        node_id: node.clone(),
+                    });
+                    continue;
+                }
+                self.weak_refs.push(index);
+            }
+            let mut stack = vec![node.clone()];
             while let Some(node) = stack.pop() {
                 if visited.insert(node.clone()) {
                     if let Some(neighbors) = adjacency.get(&node) {
                         stack.extend(neighbors.iter().cloned());
                     }
-                }
-            }
-            for node in &self.node_ids {
-                if !visited.contains(node) {
-                    self.diagnostics.push(Diagnostic::FloatingNode {
-                        node_id: node.clone(),
-                    });
                 }
             }
         }
@@ -2833,6 +2873,9 @@ impl Circuit {
         let node_count = self.node_ids.len();
         let size = node_count.saturating_sub(1) + self.voltage_sources.len();
         matrix.reset(size, node_count);
+        for &index in &self.weak_refs {
+            matrix.stamp_conductance(index, 0, 1e-8);
+        }
         let mut meta = HashMap::new();
 
         for element in &self.elements {
@@ -8282,8 +8325,26 @@ mod tests {
     }
 
     #[test]
+    fn automatic_refs_allow_two_independent_source_loops() {
+        let mut circuit = Circuit::new();
+        circuit
+            .apply_operations(vec![
+                op_add("ac", "sine_source", &["out", "return"]),
+                op_add("load", "resistor", &["out", "return"]),
+                op_add("dc", "voltage_source", &["a", "b"]),
+                op_add("load2", "resistor", &["a", "b"]),
+            ])
+            .unwrap();
+        assert_eq!(circuit.node_ids[0], "return");
+        assert_eq!(circuit.weak_refs.len(), 1);
+        assert!(circuit.closed_loop());
+        assert!(!circuit.step(5e-6, 1).failed);
+    }
+
+    #[test]
     fn floating_nodes_and_singular_matrices_are_reported() {
         let mut circuit = Circuit::new();
+        circuit.automatic_refs = false;
         circuit
             .apply_operations(vec![
                 op_add("ground", "ground", &["gnd"]),

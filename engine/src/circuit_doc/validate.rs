@@ -197,7 +197,7 @@ fn validate_options(value: Option<&Value>, diagnostics: &mut Vec<DocDiagnostic>)
             }
         }
     }
-    for key in ["adjust_time_step", "auto_dc_on_reset"] {
+    for key in ["automatic_refs", "adjust_time_step", "auto_dc_on_reset"] {
         if let Some(field) = value.get(key) {
             if !matches!(field, Value::Bool(_)) {
                 diagnostics.push(DocDiagnostic::err(
